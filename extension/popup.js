@@ -36,6 +36,9 @@
   async function renderSites() {
     const s = await perm({ op: 'state' });
     if (!s) return;
+    const closeAll = $('closeAll');
+    closeAll.hidden = !s.openTabs;
+    closeAll.onclick = async (event) => { if (!event.isTrusted) return; await perm({ op: 'closeAll' }); await render(); await renderSites(); };
     const decide = (host, choice) => () => perm({ op: 'decide', host, choice });
     $('askedBox').hidden = !s.asked.length;
     fill($('asked'), s.asked.filter((h) => !s.once.includes(h)).map((host) => siteRow(host, s.kept.includes(host) ? 'kept read-only' : '', [

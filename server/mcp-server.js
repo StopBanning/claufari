@@ -94,6 +94,10 @@ class Hub {
           p({ ok: false, error: { code: 'hub-gone', message: 'The bridge process went away; retry the action.' } });
         }
         if (!ready) reject(new Error('bridge closed the connection'));
+        // The bridge was restarted under a live session (an update, a crash). Reconnect now
+        // rather than at the next tool call, so the extension is told this session still
+        // exists and keeps its window.
+        else if (!this.leaving) setTimeout(() => { if (!this.leaving) this.connect().catch(() => {}); }, 800);
       });
     });
   }
@@ -354,6 +358,6 @@ process.stdin.on('data', (chunk) => {
     handle(msg).catch((e) => { process.stderr.write('claufari: ' + String(e && e.stack || e) + '\n'); });
   }
 });
-process.stdin.on('end', () => { queue.then(() => process.exit(0)); });
-process.on('SIGTERM', () => process.exit(0));
-process.on('SIGINT', () => process.exit(0));
+process.stdin.on('end', () => { hub.leaving = true; queue.then(() => process.exit(0)); });
+process.on('SIGTERM', () => { hub.leaving = true; process.exit(0); });
+process.on('SIGINT', () => { hub.leaving = true; process.exit(0); });

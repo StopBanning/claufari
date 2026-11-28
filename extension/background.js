@@ -1629,6 +1629,30 @@
     await gate(client, tab, tool, args);
   }
 
+  // The person's "close everything Claude has open": every window Claude opened is closed
+  // now, shared tabs are handed back, and open questions are withdrawn. Sessions stay
+  // connected and simply get a new window the next time they need one.
+  async function closeEverything() {
+    note('close-everything', { sessions: state.clients.size });
+    for (const entry of Array.from(approvals.values())) settleApproval(entry.host, 'none');
+    for (const tabId of Array.from(state.shared)) { state.shared.delete(tabId); state.sharedHosts.delete(tabId); hideMarker(tabId); if (!ownerOf(tabId)) state.tabs.delete(tabId); }
+    for (const client of state.clients.values()) {
+      const windowId = client.windowId;
+      const mine = new Set(Array.from(client.tabs).map((id) => currentId(id)));
+      for (const tabId of client.tabs) state.tabs.delete(tabId);
+      client.tabs.clear();
+      client.windowId = null;
+      if (windowId == null) continue;
+      try {
+        const now = await B.tabs.query({ windowId });
+        // A window the person put a tab of their own into keeps that tab.
+        if (now.every((t) => mine.has(t.id))) await B.windows.remove(windowId);
+        else await B.tabs.remove(now.filter((t) => mine.has(t.id)).map((t) => t.id));
+      } catch (e) { /* already closed */ }
+    }
+    updateBadge();
+  }
+
   // Messages from the extension's own pages. A web page's content script can also send
   // messages, so the sender's address decides what is accepted: only approve.html may answer
   // an approval, and only popup.html may change anything else.
@@ -1652,10 +1676,13 @@
           if (msg.op === 'decide') await decide(host, msg.choice);
           else if (msg.op === 'revoke' && host) await perms.revoke(host);
           else if (msg.op === 'allowAll') await perms.setAllowAll(!!msg.on);
+          else if (msg.op === 'closeAll') await closeEverything();
           else if (msg.op === 'addNever' && host) await perms.addNever(host);
           else if (msg.op === 'removeNever' && host) await perms.removeNever(host);
         }
-        return perms.summary();
+        let openTabs = state.shared.size;
+        for (const client of state.clients.values()) openTabs += client.tabs.size;
+        return Object.assign(perms.summary(), { openTabs });
       })();
     }
     return undefined;
@@ -1729,6 +1756,7 @@
         bridge.attempt = 0;
         bridge.since = Date.now();
         applySettings(msg.settings);
+        scheduleReap();
         return;
       }
       if (!bridge.authed) return;
@@ -1747,6 +1775,21 @@
     };
   }
 
+  // After the bridge comes back it announces every session that is still alive. A session
+  // that is not announced within a short while is gone for good (its bridge died with it, so
+  // nobody will ever report it): release it, so its window does not stay open for ever.
+  const REAP_AFTER_MS = 20000;
+  let reapTimer = null;
+  function scheduleReap() {
+    clearTimeout(reapTimer);
+    reapTimer = setTimeout(() => {
+      if (!bridge.authed) return;
+      for (const client of Array.from(state.clients.values())) {
+        if (!client.attached) { note('session-reaped', { tabs: client.tabs.size }); releaseClient(client.id); }
+      }
+    }, REAP_AFTER_MS);
+  }
+
   function detach(client) {
     client.attached = false;
     for (const tabId of client.tabs) hideMarker(tabId);
@@ -1760,6 +1803,8 @@
     if (!client) return;
     detach(client);
     perms.dropClient(id);
+    // A question nobody is waiting on any more is closed rather than left on screen.
+    for (const entry of Array.from(approvals.values())) if (!perms.askers(entry.host).length) settleApproval(entry.host, 'none');
     const windowId = client.windowId;
     const tabs = new Set(client.tabs);
     for (const tabId of client.tabs) if (!state.shared.has(tabId)) state.tabs.delete(tabId);

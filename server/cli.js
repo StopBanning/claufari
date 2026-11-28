@@ -11,6 +11,7 @@
 //   claufari <tool> [key=value ...]       call a tool
 //   claufari <tool> '<json arguments>'    call a tool with JSON arguments
 //   claufari --session NAME <tool> ...    use a separate Safari window (default session: "default")
+//   claufari done                         finished: close this session's Safari window now
 //
 // Each command is a separate process, so the bridge keeps the session's Safari window for ten
 // minutes after the last command. Screenshots are saved to a file and the path is printed.
@@ -33,6 +34,7 @@ function usage() {
     '  claufari <tool> \'<json>\'             for example: claufari computer \'{"action":"left_click","ref":"ref_3"}\'',
     '  claufari tools [name]                list the tools, or show one tool\'s arguments',
     '  claufari --session NAME <tool> ...   a separate Safari window for another task',
+    '  claufari done                        finished: close this session\'s Safari window now',
     '',
     'Start with:  claufari tabs_context createIfEmpty=true',
     'Then:        claufari navigate url=...   claufari read_page   claufari find query="search box"',
@@ -82,9 +84,20 @@ function describe(name) {
   return lines.join('\n');
 }
 
-function call(session, name, args) {
+// Screenshots older than a day are removed, so the folder does not grow for ever.
+function pruneImages() {
+  const dir = path.join(os.tmpdir(), 'claufari');
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { return; }
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try { if (/^shot-/.test(name) && Date.now() - fs.statSync(file).mtimeMs > 24 * 3600 * 1000) fs.rmSync(file, { force: true }); } catch (e) { /* in use or gone */ }
+  }
+}
+
+function call(session, name, args, lingerMs) {
   return new Promise((resolve, reject) => {
-    const env = { ...process.env, CIS_CLIENT_ID: 'cli-' + session, CIS_LINGER_MS: String(LINGER_MS) };
+    const env = { ...process.env, CIS_CLIENT_ID: 'cli-' + session, CIS_LINGER_MS: String(lingerMs === undefined ? LINGER_MS : lingerMs) };
     const proc = spawn(process.execPath, [SERVER], { env, stdio: ['pipe', 'pipe', 'inherit'] });
     const pending = new Map();
     let nextId = 1;
@@ -138,6 +151,14 @@ async function main(argv) {
   const name = args.shift();
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(usage()); return 0; }
   if (name === 'tools') { console.log(describe(args[0])); return 0; }
+  pruneImages();
+  if (name === 'done') {
+    // Connecting once more without asking to be kept tells the bridge this session is over:
+    // its Safari window is closed a few seconds later.
+    const last = await call(session, 'tabs_context', {}, 0);
+    console.log(last.isError ? 'Could not reach Safari, so there was nothing to close.' : `Done: the Safari window of session "${session}" is being closed.`);
+    return 0;
+  }
   const result = await call(session, name, parseArgs(args));
   for (const item of result.content || []) {
     if (item.type === 'text') console.log(item.text);

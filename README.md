@@ -70,6 +70,28 @@ Tell the session: "use the `claufari` command; run `claufari help` first". The c
 its Safari window for ten minutes after the last call, and `--session NAME` gives a separate
 window for a separate task. Site permissions apply exactly as they do to the MCP tools.
 
+## Cleaning up after itself
+
+Claude works in background windows you may never look at, so what it opens has to go away
+without you:
+
+- **Windows.** A session's Safari window closes a few seconds after the session ends. The
+  `claufari` command keeps its window for ten minutes after the last call; `claufari done`
+  closes it at once.
+- **Sessions that vanish.** If the bridge is restarted under a live session, the session
+  reconnects by itself. A session that never comes back is released after 20 seconds and
+  its window closed.
+- **Questions.** An approval window closes when the session that asked has gone.
+- **Processes.** The MCP server exits with its Claude session, each `claufari` command exits
+  when it has answered, and the bridge exits ten minutes after the last session leaves.
+- **Files.** Screenshots saved by the command are deleted after a day.
+- **You.** The toolbar button shows how many tabs Claude has open and has **Close everything
+  Claude has open**.
+
+Not covered: if Safari reloads the extension itself (an update, for instance), the extension
+forgets which windows it had opened and leaves them. They are ordinary Safari windows, so
+you can see and close them.
+
 ## Site permissions
 
 Claude can **read** any site Safari lets the extension touch: open it, read it, search it,
