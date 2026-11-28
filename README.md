@@ -51,6 +51,25 @@ An MCP server with these tools: `navigate`, `computer`, `read_page`, `find`, `fo
 - `confirm()` and `prompt()` are answered Cancel unless Claude first asks for OK with
   `browser_dialogs`. Password and card fields never show their values.
 
+## From a session that is already open
+
+A Claude session only gets MCP tools that were registered before it started, so a session
+that was already open when you installed Claufari will not see `mcp__claufari__*`. It can
+still use Safari through the `claufari` command, which `scripts/install.sh` puts in
+`~/.local/bin`:
+
+```
+claufari tabs_context createIfEmpty=true
+claufari navigate url=https://example.com
+claufari read_page
+claufari computer action=screenshot        # prints the path of the saved image
+claufari help                              # the tools and the rules for using them
+```
+
+Tell the session: "use the `claufari` command; run `claufari help` first". The command keeps
+its Safari window for ten minutes after the last call, and `--session NAME` gives a separate
+window for a separate task. Site permissions apply exactly as they do to the MCP tools.
+
 ## Site permissions
 
 Claude can **read** any site Safari lets the extension touch: open it, read it, search it,
