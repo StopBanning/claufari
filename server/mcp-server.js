@@ -21,7 +21,7 @@ const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 const FROM_CHROME_NAME = Object.fromEntries(Object.entries(CHROME_NAMES).map(([ours, theirs]) => [theirs, ours]));
 const USE_CHROME_NAMES = !!process.env.CIS_CHROME_NAMES;
 // Tools that never change a page or the browser. Clients may use this to ask less often.
-const ONLY_READS = new Set(['tabs_context', 'read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'wait_for', 'safari_status']);
+const ONLY_READS = new Set(['tabs_context', 'read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'wait_for', 'safari_status', 'list_connected_browsers']);
 const LISTED_TOOLS = USE_CHROME_NAMES ? TOOLS.map((t) => (CHROME_NAMES[t.name] ? { ...t, name: CHROME_NAMES[t.name] } : t)) : TOOLS;
 
 // ---------------------------------------------------------------- hub connection
@@ -71,7 +71,9 @@ class Hub {
       socket.setEncoding('utf8');
       socket.once('error', (e) => { if (!ready) reject(e); });
       socket.on('connect', () => {
-        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid, lingerMs: this.lingerMs, noRealClicks: !!process.env.CIS_NO_REAL_CLICKS }) + '\n');
+        // `home` is the Safari profile this session works in, as the bridge last said: after a
+        // bridge restart it brings the session back to the same profile.
+        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid, lingerMs: this.lingerMs, noRealClicks: !!process.env.CIS_NO_REAL_CLICKS, home: this.home || '' }) + '\n');
       });
       socket.on('data', (chunk) => {
         buffer += chunk;
@@ -83,6 +85,7 @@ class Hub {
           let msg;
           try { msg = JSON.parse(line); } catch (e) { continue; }
           if (msg.type === 'hello-ok') { ready = true; this.socket = socket; resolve(); continue; }
+          if (msg.type === 'home' && typeof msg.copy === 'string') { this.home = msg.copy.slice(0, 64); continue; }
           if (msg.type === 'result') {
             const p = this.pending.get(msg.id);
             if (p) { this.pending.delete(msg.id); p(msg); }
@@ -158,6 +161,7 @@ function toolTimeout(name, args) {
   if (name === 'javascript_tool') return 50000;
   if (name === 'file_upload' || name === 'upload_image') return 90000;
   if (name === 'gif_creator') return 180000;
+  if (name === 'switch_browser') return 130000; // waits up to 2 minutes for the person
   if (name === 'wait_for') return Math.min(Math.max(Number(args && args.timeout) || 10, 0.5), 30) * 1000 + 20000;
   return 60000;
 }
@@ -256,7 +260,7 @@ async function status() {
   if (!snapshot.extensionConnected) return { content: [text(await notConnectedHelp())], isError: true };
   const probe = await forward('safari_status', {});
   const head = `Connected. Bridge ${snapshot.hubVersion} on 127.0.0.1:${snapshot.port}; extension ${snapshot.extension && snapshot.extension.version}; ${snapshot.clients} Claude session(s) attached.`
-    + (snapshot.profiles > 1 ? ` Claufari is on in ${snapshot.profiles} Safari profiles; this session works in one of them (the profile has its own sign-ins and tabs).` : '');
+    + (snapshot.profiles > 1 ? ` Claufari is on in ${snapshot.profiles} Safari profiles: ${(snapshot.profileNames || []).join(', ')}. ${snapshot.home ? `This session works in "${snapshot.home}"` : 'This session has not used Safari yet'}; each profile has its own sign-ins and tabs (list_connected_browsers, select_browser).` : '');
   return { content: [text(head), ...probe.content], isError: probe.isError };
 }
 

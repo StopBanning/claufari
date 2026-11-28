@@ -1,6 +1,6 @@
 # Safari profiles
 
-Written 28 Nov 2026, for 0.6.
+Written 28 Nov 2026, for 0.6. Choosing the profile was added the same day.
 
 ## What Safari does
 
@@ -51,18 +51,31 @@ in the other.
 - **Status** says how many profiles are connected (`safari_status`, `claufari doctor`, the
   toolbar popup).
 
+## Choosing the profile (added the same day)
+
+- **Names are the person's.** As far as we found, Safari gives an extension only an
+  identifier for its profile (to the native side), never its name. So each profile's toolbar
+  button lets the person name it, and until then it is "Profile 1", "Profile 2"... in the
+  order the bridge first met the copies. Names, numbers and the choice below are kept in
+  `profiles.json` in the settings folder, written only by the bridge, so it never races the
+  settings file.
+- **"Claude starts here"**, ticked in one profile's toolbar button, is where new sessions
+  start. Without it, the copy connected longest. A fixed choice rather than "the profile the
+  person used last": it is predictable, and another profile is another set of accounts.
+- **Claude's tools follow Claude in Chrome's:** `list_connected_browsers` (deviceId, the
+  person's name, `inUse`, `claudeStartsHere`), `select_browser` (by deviceId or name), and
+  `switch_browser`, which shows "Use this profile" in every profile's toolbar button (the
+  badge shows "?") and waits up to 2 minutes for the person to click it in the one they
+  want. Claude can move a session between profiles where Claufari is on, but only the person
+  names profiles or chooses where sessions start, and only by a real click or key press.
+- **A session's own server remembers its profile.** The bridge tells it whenever it is placed
+  or moved, and the server says so again when it reconnects to a restarted bridge. Before
+  this, a bridge restart could place a session in the other profile without telling it. The
+  command-line client starts a new server for each command, so for it the bridge's memory
+  (kept while the session lingers) is what holds the profile.
+
 ## What is not done
 
-- **Choosing the profile.** A new session goes to the copy connected longest. Picking one
-  ("work in my Work profile") would need names the person recognises, and as far as we found
-  Safari gives an extension only an identifier for its profile (to the native side), never
-  the name. Claude in Chrome's `list_connected_browsers` and `select_browser` are the natural
-  shape for it.
-- **A bridge restart with two profiles.** The bridge keeps "which session works in which
-  copy" in memory. After a restart it learns it again from each copy's record as the copy
-  reconnects, so a session whose next call arrives before its own copy is back can be placed
-  in the other profile without being told. It belongs with choosing the profile: the bridge
-  would then remember the choice.
 - **Sharing a tab from another profile.** A shared tab is visible to sessions working in the
   profile it was shared from.
 - **Permissions are per profile.** Sites allowed from the toolbar, "Allow everything" and
@@ -78,7 +91,14 @@ second profile. For that the rig now fixes its extension's identifier when given
 makes a new one on every launch. `test/e2e.js`, section "Safari profiles", checks that the
 copies stay side by side, that a session keeps its own tab through it, that Stop, Resume and
 Close everything cross over, that a copy going away is noticed and the session told, and
-that a copy restarted or reloaded comes back under its own name.
+that a copy restarted or reloaded comes back under its own name. The same section then
+names a profile by typing in its popup, ticks "Claude starts here" (a script's click must
+not count), starts a session there, moves a session with `select_browser`, answers a
+`switch_browser` with a real click in the other profile, and restarts the bridge under a
+session to check that it stays in the profile it chose.
+
+Writing those checks found that in WebKit a script's click on a checkbox fires a "change"
+event marked as trusted, so the popup's switches now answer the click itself.
 
 Building that test found one more fault, not about profiles: when the rig quit without a
 closing handshake, the bridge never noticed, because the HTTP server keeps half-closed

@@ -129,8 +129,8 @@ async function diagnose() {
       if (/every website/.test(access)) add(true, 'Safari lets the extension work on every website');
       else if (!access) add('warn', 'Could not read which websites Safari lets the extension work on', 'Run claufari doctor again in a moment.');
       else add('warn', `Safari lets the extension work on: ${access}`, 'Claufari can only touch sites allowed here. To allow all: Safari > Settings > Extensions > Claufari > "Always Allow on Every Website".');
-      const profiles = Number((/Claufari is on in (\d+) Safari profiles/.exec(text) || [])[1] || 1);
-      if (profiles > 1) add(true, `Claufari is on in ${profiles} Safari profiles; each Claude session works in one of them`);
+      const prof = /Claufari is on in (\d+) Safari profiles(?:: (.*?)\. This session)?/.exec(text) || [];
+      if (Number(prof[1]) > 1) add(true, `Claufari is on in ${prof[1]} Safari profiles${prof[2] ? ': ' + prof[2] : ''}`, 'Name each one, and choose where Claude starts, from the Claufari toolbar button in that profile.');
       if (/STOPPED/.test(text)) add('warn', 'Claude is stopped: someone pressed Stop', 'Click the Claufari toolbar button in Safari and choose Resume.');
     } else {
       const why = safariRunning ? 'Safari is running but the extension did not connect.' : 'Safari is not running, and doctor does not start it.';

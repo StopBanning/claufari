@@ -286,6 +286,21 @@ const TOOLS = [
     },
   },
   {
+    name: 'list_connected_browsers',
+    description: 'List the Safari profiles where Claufari is turned on. Each profile has its own sign-ins, tabs and site permissions. Returns each one\'s deviceId, the name the user gave it, inUse on the profile this session works in, and claudeStartsHere on the one the user chose for new sessions. When the user wants another profile, use this to present the choices before select_browser.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'select_browser',
+    description: 'Work in a specific Safari profile from now on, by deviceId from list_connected_browsers (its name works too). Use this when the user has said which profile. Tab ids from the previous profile do not apply in the new one: call tabs_context after switching.',
+    inputSchema: { type: 'object', properties: { deviceId: { type: 'string', description: 'The deviceId from list_connected_browsers.' } }, required: ['deviceId'] },
+  },
+  {
+    name: 'switch_browser',
+    description: 'Ask the user to pick the Safari profile to work in, and wait (up to 2 minutes) for them to click "Use this profile" in the Claufari toolbar button of the profile they want. Use this when the user wants to pick it themselves in Safari rather than from a list; otherwise prefer select_browser with a known deviceId.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
     name: 'safari_status',
     description: 'Check whether the Safari extension is connected and working, and get exact steps to fix it when it is not.',
     inputSchema: { type: 'object', properties: { trace: { type: 'boolean', description: 'Return the extension\'s recent event trace (tab ids and event names only) for troubleshooting.' } } },

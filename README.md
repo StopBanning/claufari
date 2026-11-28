@@ -66,6 +66,7 @@ project does not have.
 | Tabs | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window` |
 | Reading | `read_page`, `find`, `get_page_text`, `wait_for`, `read_console_messages`, `read_network_requests` |
 | Acting | `computer` (click, type, keys, scroll, hover, drag, screenshot, zoom), `form_input`, `file_upload`, `upload_image`, `javascript_tool` |
+| Profiles | `list_connected_browsers`, `select_browser`, `switch_browser` |
 | Other | `browser_batch`, `browser_dialogs`, `gif_creator`, `safari_status` |
 
 The names and arguments follow Claude in Chrome, so Claude uses Safari the way it already
@@ -86,6 +87,10 @@ uses Chrome. A few things go further:
   not on screen; a small in-page layer restores them.
 - **Cleans up.** Windows close when their session ends, abandoned ones are found and closed,
   and the toolbar button has "Close everything Claude has open".
+- **Safari profiles.** With Claufari on in several profiles, you name each one and tick
+  "Claude starts here" from its toolbar button. Claude can list the profiles and move to
+  another, or ask you to pick one with a click. Each session stays in one profile, with that
+  profile's sign-ins, and Stop applies to all of them.
 
 ![The six pointer styles: Orb, Needle, Name tag, Classic, Reticle and Arcade](docs/pointers.png)
 
@@ -208,11 +213,8 @@ almost entirely by Claude under one person's direction), and it has been used on
 - CSS `:hover` does not change for the simulated pointer; mouse-over handlers do run.
 - Console and network logs start when a tab enters Claude's scope.
 - Native pop-ups do not open: use `form_input` for `<select>` and `file_upload` for files.
-- Safari profiles: Claufari can be on in several at once, and each Claude session works in
-  one of them, the one connected longest. There is no way yet to choose which. Stop and "Close
-  everything" apply to every profile; sites you allow from the toolbar stay in the profile
-  where you allowed them. Checked with two copies of the extension in the test rig, not yet
-  with real Safari profiles.
+- Safari profiles are tested with two copies of the extension in the test rig, not yet with
+  real profiles. Sites you allow from the toolbar stay in the profile where you allowed them.
 - Tested on macOS 27.2 with Safari 27.2.
 
 ## More

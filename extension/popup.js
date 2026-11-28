@@ -73,11 +73,23 @@
     fill($('never'), s.never.map((host) => siteRow(host, s.fileNever.includes(host) ? 'settings file' : '', s.fileNever.includes(host) ? [] : [['Remove', () => perm({ op: 'removeNever', host })]])));
   }
 
-  $('allowAll').addEventListener('change', async (event) => {
-    if (!event.isTrusted) { event.target.checked = !event.target.checked; return; }
-    await perm({ op: 'allowAll', on: event.target.checked });
-    await renderSites();
+  $('profileName').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || !event.isTrusted || !api) return;
+    api.nameProfile(event.target.value.trim());
+    event.target.value = '';
+    setTimeout(render, 500);
   });
+  // When a script clicks a checkbox, WebKit marks the click untrusted but the "change" event
+  // that follows trusted (measured), so switches answer the click itself, and a click the
+  // person did not make is cancelled, which also undoes the tick.
+  function onRealToggle(box, run) {
+    box.addEventListener('click', (event) => {
+      if (!event.isTrusted) { event.preventDefault(); return; }
+      run(event.target.checked);
+    });
+  }
+  onRealToggle($('profileDefault'), (on) => { if (!api) return; api.setDefaultProfile(on); setTimeout(render, 500); });
+  onRealToggle($('allowAll'), async (on) => { await perm({ op: 'allowAll', on }); await renderSites(); });
   $('neverAdd').addEventListener('keydown', async (event) => {
     if (event.key !== 'Enter' || !event.isTrusted) return;
     const host = event.target.value.trim();
@@ -107,6 +119,19 @@
       $('line').textContent = 'Waiting for Claude';
       $('detail').textContent = 'No Claude session is using Safari. The bridge starts when one does.';
     }
+
+    // A Claude session asked the person to pick the Safari profile it should work in.
+    const prof = s.profile || { count: 1, asks: [] };
+    const ask = prof.asks && prof.asks[0];
+    $('pickBox').hidden = !ask;
+    if (ask) {
+      $('pickText').textContent = `A Claude session${ask.session ? ' (' + ask.session + ')' : ''} asks which Safari profile to work in.`;
+      $('pickHere').onclick = (event) => { if (!event.isTrusted) return; api.pickProfile(ask.id); setTimeout(render, 500); };
+    }
+    // With Claufari on in several profiles: what Claude calls this one, and where it starts.
+    $('profileBox').hidden = !(prof.count > 1);
+    $('profileNow').textContent = prof.name ? `Claude calls this profile "${prof.name}".` : '';
+    $('profileDefault').checked = !!prof.isDefault;
 
     const pause = $('pause');
     pause.hidden = !s.configured;

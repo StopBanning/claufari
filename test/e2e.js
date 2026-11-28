@@ -209,7 +209,7 @@ class Rig {
       check('initialize carries instructions', typeof init.instructions === 'string' && init.instructions.length > 200);
       const list = (await mcp.rpc('tools/list', {})).result.tools.map((t) => t.name);
       const expected = ['tabs_context', 'tabs_create', 'tabs_close', 'navigate', 'computer', 'read_page', 'find', 'form_input', 'get_page_text', 'javascript_tool',
-        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'safari_status', 'wait_for'];
+        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'safari_status', 'wait_for', 'list_connected_browsers', 'select_browser', 'switch_browser'];
       check('tools/list has every tool', expected.every((n) => list.includes(n)), list.join(','));
       // The rig takes from under a second to several to start its extension on a busy Mac
       // (measured 0.5 to 5.8 s), and the extension, having found no bridge yet, retries every
@@ -758,6 +758,12 @@ class Rig {
 
       const neverUrl = never.origin + '/form.html';
       const neverHost = hostOf(never.origin);
+      // A script's click on a checkbox fires a trusted "change" in WebKit; it must still count for nothing.
+      await rig.eval('popup.html', "document.getElementById('allowAll').click(); 1");
+      await sleep(400);
+      await rig.eval('popup.html', 'location.reload(); 1');
+      await sleep(900);
+      check('a scripted click cannot switch "Allow everything" on', (await rig.eval('popup.html', "document.getElementById('allowAll').checked")).value === false);
       check('a real click switches "Allow everything" on', await realClick('popup.html', '#allowAll'));
       await mcp.tool('navigate', { tabId: tab, url: other.innerOrigin + '/inner.html' });
       const code2 = await findRef(tab, 'coupon code field');
@@ -1579,6 +1585,82 @@ class Rig {
         const afterReload = await until(() => profilesNow() === 2, 10000);
         const stillMine = await mcp.tool('get_page_text', { tabId: fresh[0].tabId });
         check('a reloaded copy takes back its own place: two profiles, not three', afterReload && !stillMine.isError, `${profilesNow()} profile(s); ${stillMine.text.slice(0, 160)}`);
+
+        // Choosing the profile. rig1b is the first profile's copy, rig2 the second's.
+        const listOf = async (client) => { const r = await client.tool('list_connected_browsers', {}); try { return JSON.parse(r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1)).browsers; } catch (e) { return { error: r.text }; } };
+        const firstName = namesSeen()[0];
+        const listed = await listOf(mcp);
+        const idOne = (Array.isArray(listed) ? listed : []).map((x) => x.deviceId).find((d) => d.startsWith(firstName)) || '';
+        const idTwo = (Array.isArray(listed) ? listed : []).map((x) => x.deviceId).find((d) => !d.startsWith(firstName)) || '';
+        check('list_connected_browsers lists both profiles, and which one this session is in', Array.isArray(listed) && listed.length === 2 && listed.filter((x) => x.inUse).length === 1 && listed.find((x) => x.inUse).deviceId === idTwo
+          && listed.every((x) => /^Profile \d+$/.test(x.name)), JSON.stringify(listed));
+
+        // The person names the first profile and makes it where Claude starts, from its popup.
+        await popupIn(rig1b);
+        check('the popup shows the profile section when two are connected', !(await rig1b.eval('popup.html', "document.getElementById('profileBox').hidden")).value);
+        const field = await centreIn(rig1b, 'popup.html', '#profileName');
+        await rig1b.cmd({ cmd: 'click', tab: await rig1b.tabFor('popup.html'), x: field[0], y: field[1] });
+        await rig1b.cmd({ cmd: 'type', tab: await rig1b.tabFor('popup.html'), text: 'Work\r' });
+        await sleep(800);
+        const named = await listOf(mcp);
+        check('a name typed in the popup is what Claude sees', Array.isArray(named) && (named.find((x) => x.deviceId === idOne) || {}).name === 'Work', JSON.stringify(named));
+        await popupIn(rig1b);
+        await rig1b.eval('popup.html', "document.getElementById('profileDefault').click(); 1");
+        await sleep(600);
+        check('a scripted click cannot choose where Claude starts', !(await listOf(mcp)).some((x) => x.claudeStartsHere));
+        await popupIn(rig1b);
+        await pressIn(rig1b, '#profileDefault');
+        await sleep(600);
+        const marked = await listOf(mcp);
+        check('a real click on "Claude starts here" marks that profile', Array.isArray(marked) && (marked.find((x) => x.claudeStartsHere) || {}).deviceId === idOne, JSON.stringify(marked));
+
+        const c = new McpClient(env);
+        await c.init();
+        const startsAt = (await listOf(c)).find((x) => x.startsHere) || {};
+        const rig1Count = (await rigTabs(rig1b)).length;
+        const cTabs = JSON.parse((await c.tool('tabs_context', { createIfEmpty: true })).text).tabs;
+        check('a new session starts in the profile marked "Claude starts here"', startsAt.deviceId === idOne && cTabs.length === 1 && (await rigTabs(rig1b)).length === rig1Count + 1, JSON.stringify({ startsAt, cTabs }));
+
+        // Claude picks a profile by name or id.
+        const sel = await mcp.tool('select_browser', { deviceId: 'Work' });
+        const rig1Before2 = (await rigTabs(rig1b)).length;
+        const afterSel = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text).tabs;
+        check('select_browser moves the session, and its next window opens there', !sel.isError && /now works in Safari profile "Work"/.test(sel.text) && afterSel.length === 1 && (await rigTabs(rig1b)).length === rig1Before2 + 1, sel.text + ' ' + JSON.stringify(afterSel));
+        const wrong = await mcp.tool('select_browser', { deviceId: 'nowhere' });
+        check('an unknown profile is refused with the choices', wrong.isError && /Connected: /.test(wrong.text) && /"Work"/.test(wrong.text), wrong.text);
+
+        // The person picks, with a real click in the profile they want (switch_browser).
+        const picking = c.tool('switch_browser', {});
+        await sleep(1200);
+        await popupIn(rig2);
+        const asked = (await rig2.eval('popup.html', "document.getElementById('pickBox').hidden ? '' : document.getElementById('pickText').textContent")).value || '';
+        check('every profile\'s popup shows the session\'s question', /asks which Safari profile to work in/.test(asked), asked);
+        await rig2.eval('popup.html', "document.getElementById('pickHere').click(); 1");
+        await sleep(800);
+        check('a scripted click cannot answer it', /asks which Safari profile/.test((await rig2.eval('popup.html', "document.getElementById('pickBox').hidden ? '' : document.getElementById('pickText').textContent")).value || ''));
+        await pressIn(rig2, '#pickHere');
+        const pickedRes = await picking;
+        const rig2Count = (await rigTabs(rig2)).length;
+        const cAfter = JSON.parse((await c.tool('tabs_context', { createIfEmpty: true })).text).tabs;
+        check('a real click on "Use this profile" moves the session there', !pickedRes.isError && /The user picked Safari profile "Profile \d+"/.test(pickedRes.text) && cAfter.length === 1 && (await rigTabs(rig2)).length === rig2Count + 1, pickedRes.text + ' ' + JSON.stringify(cAfter));
+        c.stop();
+
+        // A bridge restart does not move a session: its own server says where it works. With
+        // every Claude window closed and the session moved to the second profile, only that
+        // memory points there; without it the session would start in "Work".
+        await popupIn(rig2);
+        await pressIn(rig2, '#closeAll');
+        await sleep(1200);
+        await mcp.tool('select_browser', { deviceId: idTwo });
+        const startedBefore = (logText().match(/hub started/g) || []).length;
+        process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM');
+        await until(() => (logText().match(/hub started/g) || []).length > startedBefore, 15000);
+        await until(() => (logText().slice(logText().lastIndexOf('hub started')).match(/extension connected/g) || []).length >= 2, 20000);
+        const rig2Before3 = (await rigTabs(rig2)).length;
+        const afterRestart = await mcp.tool('tabs_context', { createIfEmpty: true });
+        check('after a bridge restart the session is still in the profile it chose', !afterRestart.isError && (await rigTabs(rig2)).length === rig2Before3 + 1, afterRestart.text.slice(0, 300));
+        const kept = await listOf(mcp);
+        check('... and the names and "Claude starts here" survive the restart', Array.isArray(kept) && (kept.find((x) => x.deviceId === idOne) || {}).name === 'Work' && (kept.find((x) => x.deviceId === idOne) || {}).claudeStartsHere === true, JSON.stringify(kept));
       } finally {
         if (b) b.stop();
         if (rig2) rig2.stop();
