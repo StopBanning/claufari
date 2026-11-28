@@ -1,0 +1,87 @@
+# Contributing
+
+Thanks for looking. This page says how Claufari is put together, how to build it and how to
+run its tests. Bug reports with the output of `claufari doctor` are as welcome as code.
+
+## How it fits together
+
+```
+Claude session ── stdio ──> server/mcp-server.js ─┐
+Claude session ── stdio ──> server/mcp-server.js ─┼─ unix socket ─> server/hub.js (the bridge)
+claufari command ─────────> server/cli.js ────────┘                     ▲      │
+                                                                        │      └─ unix socket ─> Claufari Helper (real clicks)
+                              WebSocket on 127.0.0.1, both sides prove  │
+                              they hold the secret made on this Mac     │
+                                                                        │
+                    Safari ── Claufari web extension ───────────────────┘
+                                 background.js    tabs, windows, permissions, screenshots, network log
+                                 permissions.js   which sites Claude may act on
+                                 content.js       reading the page, simulated input, the overlay
+                                 page-hook.js     console log, dialogs, hidden-page layer
+```
+
+- `server/` is plain Node with no dependencies. The bridge starts on demand and exits ten
+  minutes after the last session leaves.
+- `extension/` is a Manifest V2 web extension with a persistent background page.
+- `app/App` is the container app Safari requires; it also shows the approval panel
+  (`--approve <site>`). `app/Helper` is the optional Accessibility helper. `app/Extension`
+  is the stub Safari loads the web extension through.
+- `scripts/build-app.sh` builds and signs everything with the Command Line Tools alone: no
+  Xcode project.
+
+## Build and install
+
+```
+scripts/install.sh       # builds, signs, installs to ~/Applications, registers with Safari
+claufari doctor          # checks the result
+```
+
+`build.local` (not committed) can set `BUNDLE_ID` and `SIGN_IDENTITY` for your Mac. After
+changing server code, stop the running bridge so the new one loads:
+`kill "$(cat ~/Library/'Application Support'/Claufari/hub.pid)"`.
+
+## Tests
+
+```
+scripts/build-rig.sh                   # once: builds the WebKit harness and the helper
+node --test test/permissions.test.js   # the permission store, the page-text label, argument parsing
+node test/e2e.js                       # the whole chain in the harness; touches nothing in Safari
+REAL=0 node test/e2e.js                # the same with real clicks switched off
+node test/live.js                      # the tools in your real Safari, in a background window
+node test/live.js --real-clicks        # also real clicks (after: claufari real-clicks on)
+```
+
+- `test/rig` is a small WebKit host that loads the extension through the same
+  `WKWebExtension` layer Safari uses, parked off screen and never activated. It can send
+  real clicks to its own pages and reload the extension, which is how the "only a real
+  click counts" and "survives a reload" behaviours are tested.
+- `ONLY='part of a section name' node test/e2e.js` runs matching sections.
+- Do not run two harness suites from the same checkout at once: they stop each other's
+  helper.
+- Real clicks in the harness need the program running the tests to have Accessibility
+  permission; without it those checks are skipped with a note.
+- A change should come with a check that fails without it.
+
+## Things that will bite you
+
+- **Extension scripts must be pure ASCII.** WebKit reads them as Latin-1. Run
+  `python3 -I scripts/ascii.py` after editing; `install.sh` refuses to build otherwise.
+- **Tab ids change.** Safari gives a tab a new id when it moves between an extension page and
+  a website, and gives every tab a new id when the extension is reloaded. The background page
+  keeps aliases (`replacedBy`) and finds its windows again from a signed record.
+- **A new window drops early navigations.** `ensureWindow` waits for the first page; `navigate`
+  retries once.
+- **Windows that are not on screen are throttled.** Repeating timers, animation frames and CSS
+  animations freeze. Anything that must keep time runs in the background page, not in the page.
+- **Frames from other sites** each run their own copy of `content.js`. A parent hands a frame a
+  random token by `postMessage`; the background page maps tokens to frame ids and `act()`
+  routes each action to the right frame.
+- **Messages from the bridge are handled strictly in order** in the extension. Handling them
+  concurrently once lost the first call after a reconnect.
+
+## Style
+
+- Comments say why, not what. Messages to the model are plain sentences that say what
+  happened and what to do next.
+- No dependencies in `server/` or `extension/`.
+- Anything that can act for the person is off until they switch it on, and says so.

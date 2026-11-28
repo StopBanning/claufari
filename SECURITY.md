@@ -1,0 +1,57 @@
+# Security
+
+Claufari lets an AI model act in your real, signed-in Safari. This page says what stands
+between a web page (or a confused model) and your accounts, and what does not.
+
+## What is protected
+
+- **Other tabs.** A Claude session sees only the tabs in its own window and tabs you
+  explicitly shared from the toolbar button. Sessions cannot see each other's tabs.
+- **Acting on a site.** Clicking, typing, key presses, dragging, form filling, uploads and
+  `javascript_tool` work only on sites you allowed. The question is asked in a panel of the
+  Claufari app (or, as a fallback, a window of the extension). Its buttons answer only to a
+  real click. No MCP tool can read, add or remove a permission.
+- **Sites that should never be opened.** A never-list (banks, payment providers, password
+  managers, Apple, Google and Microsoft account pages) is enforced when navigating, when
+  opening tabs, and when a page redirects. Nothing overrides it but removing the entry.
+- **The bridge.** The extension and the local bridge prove to each other that they hold a
+  secret created on your Mac (`config.json`, readable only by you) before anything is
+  accepted. The bridge listens on 127.0.0.1 only and refuses WebSocket connections that do
+  not come from a Safari extension. Nothing is sent to any server of this project; there is
+  none.
+- **Stored permissions.** They carry a keyed hash made with the bridge secret, so a script
+  that manages to write into the extension's storage cannot forge a grant.
+- **Secrets on the page.** Password and card fields never show their values in page reads,
+  and values that look like credentials are hidden in `javascript_tool` results.
+- **Dialogs.** `confirm()` and `prompt()` are answered Cancel unless Claude explicitly asked
+  for OK beforehand, and each is reported.
+- **The real-click helper** (optional). It holds macOS Accessibility, which is a broad
+  permission, so it is deliberately narrow: three operations (press, focus, set value), only
+  on an element the extension has just marked with a random class, only inside Safari's
+  windows, only for the bridge after a mutual proof of the secret. It has no operation that
+  takes screen coordinates, a key, a script or another app.
+
+## What is not protected
+
+- **A page lying to the model.** Text from pages is labelled as untrusted, but a model can
+  still be misled by what it reads. Site permissions limit what a misled model can do; they
+  do not stop it from being misled.
+- **Opening addresses.** `navigate` is not gated (apart from the never-list). An injected
+  instruction can make Claude open a link, including one that does something by being
+  opened, or carry text it read into another site's address.
+- **Sites you allowed.** There Claude can do whatever you could. Use a client that asks
+  before sensitive actions.
+- **An agent with a shell.** A model that can run shell commands on your Mac can edit
+  Claufari's settings file (`allowedSites`, `realClicks`) or read the bridge secret. Claufari
+  cannot defend against the account it runs under; that is your MCP client's job.
+- **Screenshots and page reads** can contain anything visible on a page Claude opens, and
+  go to the model provider your client uses.
+- **After a real click**, a page has a genuine user gesture and may do what that allows:
+  play sound, ask for a permission, a passkey or a payment sheet. Those wait for you. A file
+  picker opened by script is stopped.
+
+## Reporting a problem
+
+If you find a way around any of the protections above, please report it privately through
+GitHub's "Report a vulnerability" on this repository's Security tab rather than in a public
+issue. Include the steps and what you expected to be blocked.
