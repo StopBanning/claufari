@@ -3,6 +3,9 @@
 #
 #   scripts/install.sh            build, install to ~/Applications, register with Safari
 #
+#   SKIP_REGISTER=1 (for tests) installs the files but does not tell Safari about this copy and
+#   does not stop a bridge or helper that is running.
+#
 # After this, the only step left is the one Safari reserves for the person at the Mac:
 # Safari > Settings > Extensions > tick "Claufari" and choose which
 # websites it may use.
@@ -29,31 +32,43 @@ rm -rf "$DEST/$APP_NAME"
 /usr/bin/ditto "$BUILD_DIR/$APP_NAME" "$DEST/$APP_NAME"
 codesign --verify --strict --deep "$DEST/$APP_NAME"
 
-LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-"$LSREGISTER" -f -R "$DEST/$APP_NAME" >/dev/null 2>&1 || true
-pluginkit -a "$DEST/$APP_NAME/Contents/PlugIns/Claufari Extension.appex" >/dev/null 2>&1 || true
-
-# The `claufari` command: the same tools from a shell, for sessions that started before the
-# MCP server was registered. Installed only where ~/.local/bin already exists.
-BIN="${BIN_DIR:-$HOME/.local/bin}"
-if [ -d "$BIN" ]; then
-  printf '#!/bin/sh\nexec node "%s" "$@"\n' "$DEST/$APP_NAME/Contents/Resources/server/cli.js" > "$BIN/claufari"
-  chmod 755 "$BIN/claufari"
-  echo "command:   $BIN/claufari"
+if [ -z "${SKIP_REGISTER:-}" ]; then
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  "$LSREGISTER" -f -R "$DEST/$APP_NAME" >/dev/null 2>&1 || true
+  pluginkit -a "$DEST/$APP_NAME/Contents/PlugIns/Claufari Extension.appex" >/dev/null 2>&1 || true
 fi
+
+# The `claufari` command: setup, doctor, update, and the same tools from a shell.
+BIN="${BIN_DIR:-$HOME/.local/bin}"
+mkdir -p "$BIN"
+printf '#!/bin/sh\nexec node "%s" "$@"\n' "$DEST/$APP_NAME/Contents/Resources/server/cli.js" > "$BIN/claufari"
+chmod 755 "$BIN/claufari"
+echo "command:   $BIN/claufari"
+ON_PATH=yes
+case ":$PATH:" in *":$BIN:"*) ;; *) ON_PATH=no ;; esac
 
 # A bridge or helper that is still running is the previous version. Stop them now that the
 # new files are in place: sessions that are open reconnect by themselves and start the new
 # bridge, and the helper starts again when it is next needed. (Stopping the bridge before
 # copying would let those sessions restart the old one.)
 SETTINGS="${CIS_HOME:-$HOME/Library/Application Support/Claufari}"
-if [ -f "$SETTINGS/hub.pid" ]; then kill "$(cat "$SETTINGS/hub.pid")" 2>/dev/null || true; fi
-pkill -f "Claufari Helper.app/Contents/MacOS/ClaufariHelper" 2>/dev/null || true
+if [ -z "${SKIP_REGISTER:-}" ]; then
+  if [ -f "$SETTINGS/hub.pid" ]; then kill "$(cat "$SETTINGS/hub.pid")" 2>/dev/null || true; fi
+  pkill -f "Claufari Helper.app/Contents/MacOS/ClaufariHelper" 2>/dev/null || true
+fi
+
+# Where this copy was built from, so that `claufari update` knows what to update.
+printf '%s\n' "$ROOT" > "$SETTINGS/source"
 
 STATE="$("$DEST/$APP_NAME/Contents/MacOS/Claufari" --state 2>/dev/null || echo unknown)"
 echo "installed: $DEST/$APP_NAME"
 echo "Safari reports the extension as: $STATE"
 echo "MCP server: node \"$DEST/$APP_NAME/Contents/Resources/server/mcp-server.js\""
-echo
-echo "Next: node \"$DEST/$APP_NAME/Contents/Resources/server/cli.js\" setup"
-if [ -x "$BIN/claufari" ]; then echo "  (or simply: claufari setup)"; fi
+if [ "$ON_PATH" = yes ]; then
+  [ -n "${CLAUFARI_FROM_GET:-}" ] || { echo; echo "Next: claufari setup"; }
+else
+  [ -n "${CLAUFARI_FROM_GET:-}" ] || { echo; echo "Next: \"$BIN/claufari\" setup"; }
+  echo
+  echo "note: $BIN is not on your PATH, so the short name \"claufari\" is not found yet. To add it:"
+  echo "        echo 'export PATH=\"$BIN:\$PATH\"' >> ~/.zshrc      (then open a new Terminal window)"
+fi

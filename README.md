@@ -22,7 +22,16 @@ Code and other MCP clients work in the browser you already use.
 ## Quick start
 
 You need a Mac with Safari, [Node](https://nodejs.org) 18 or newer, the Xcode Command Line
-Tools (`xcode-select --install`), and Claude Code.
+Tools (`xcode-select --install`), and Claude Code. Then paste one line into Terminal:
+
+```
+curl -fsSL https://raw.githubusercontent.com/StopBanning/claufari/main/scripts/get.sh | bash
+```
+
+It checks that nothing is missing (and installs nothing if something is), downloads the
+source to `~/.claufari`, builds and installs the app for your user, and starts
+`claufari setup`. No `sudo`. [The script](scripts/get.sh) is short; read it first if you
+like, or do the same by hand:
 
 ```
 git clone https://github.com/StopBanning/claufari.git
@@ -36,17 +45,19 @@ page for each: ticking the extension in Safari, which websites it may touch, whe
 asks you per site or may act everywhere, whether to use real clicks, and registering with
 Claude Code. Then start a new Claude session and ask it to do something in Safari.
 
-If `claufari` is not found, your shell has no `~/.local/bin` on its path; run
-`node ~/Applications/Claufari.app/Contents/Resources/server/cli.js setup` instead. If
-anything misbehaves later, `claufari doctor` checks every link and says how to fix the first
-thing that is wrong.
+Later, `claufari update` gets the newest version and installs it, and `claufari doctor`
+checks every link and says how to fix the first thing that is wrong. If `claufari` is not
+found, `~/.local/bin` is not on your shell's path; the installer prints the line that adds
+it.
 
-**About signing.** Safari only loads an extension that is properly signed. `install.sh`
-signs with an "Apple Development" certificate if your keychain has one; a free Apple ID can
-create it in Xcode (Settings > Accounts > Manage Certificates). Without one the build is
-signed ad hoc, and Safari then needs **Develop > Allow Unsigned Extensions** switched on
-after every launch. There is no ready-made download: handing out a signed build needs a paid
-Apple developer account, which this project does not have.
+**About signing.** Safari only loads an extension that is properly signed. The build signs
+with an "Apple Development" certificate if your keychain has one; a free Apple ID can create
+it in Xcode (Settings > Accounts > Manage Certificates). Without one the build is signed ad
+hoc, which Safari calls unsigned: the extension stays out of Safari's list until you tick
+**Settings > Developer > Allow unsigned extensions**, and Safari forgets that tick whenever
+it quits. `claufari setup` notices this and walks you through it. There is no ready-made
+download: handing out a signed build needs a paid Apple developer account, which this
+project does not have.
 
 ## What Claude can do with it
 
@@ -157,7 +168,7 @@ Claufari is not the first of its kind, and you should pick what fits you:
 
 What Claufari cares about most: per-site permission by a real click, a session that cannot
 see your other tabs, leaving nothing behind, and staying out of your way. Where it is
-behind: it has to be built and signed on your Mac, it is young (written from 27 Nov 2026,
+behind: it is built and signed on your Mac (one pasted line, but not a download), it is young (written from 27 Nov 2026,
 almost entirely by Claude under one person's direction), and it has been used on few Macs.
 
 ## Limits

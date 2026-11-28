@@ -73,15 +73,37 @@ async function main() {
   // 2. Safari's switch
   step(2, "Safari's switch");
   let state = (await run(binary, ['--state'])).out.trim();
+  // A copy built without an Apple certificate is what Safari calls unsigned: it is not even
+  // in the Extensions list until the person allows unsigned extensions, so "tick Claufari"
+  // alone would be a dead end.
+  const unsigned = (await doctor.signature(app)).adhoc;
+  const again = '   Safari forgets that permission whenever it quits, so b and c are needed again after each restart of Safari.';
+  const explained = unsigned && state !== 'enabled';
+  if (explained) {
+    say('   This copy was built without an Apple certificate, so Safari counts its extension as unsigned');
+    say('   and keeps it out of its list until you allow unsigned extensions. Three ticks, in this order:');
+    doctor.UNSIGNED_STEPS.forEach((line, i) => say(`     ${'abc'[i]}. ${line}`));
+    say(again);
+    say('   A free Apple ID certificate avoids that for good: see "About signing" in the README.');
+  }
   for (let tries = 0; state !== 'enabled' && tries < 3; tries++) {
-    say('   The extension is not switched on in Safari yet.');
-    if (!q.canAsk) { say('   Do this: Safari > Settings > Extensions > tick "Claufari".'); break; }
-    await run(binary, ['--show-settings'], 20000);
-    await q.ask('   Safari\'s Extensions settings should be open. Tick "Claufari", then press Return here.', '');
+    if (!unsigned || tries > 0) say('   The extension is not switched on in Safari yet.');
+    if (!q.canAsk) { if (!unsigned) say('   Do this: Safari > Settings > Extensions > tick "Claufari".'); break; }
+    if (unsigned) {
+      await q.ask(tries ? '   Check a, b and c above, then press Return here.' : '   Press Return here when all three are ticked.', '');
+    } else {
+      await run(binary, ['--show-settings'], 20000);
+      await q.ask('   Safari\'s Extensions settings should be open. Tick "Claufari", then press Return here.', '');
+    }
     state = (await run(binary, ['--state'])).out.trim();
   }
-  if (state === 'enabled') say('   The extension is switched on.');
-  else problems++;
+  if (state === 'enabled') {
+    say('   The extension is switched on.');
+    if (unsigned && !explained) {
+      say('   This copy is unsigned (built without an Apple certificate). After each restart of Safari it needs:');
+      doctor.UNSIGNED_STEPS.slice(1).forEach((line) => say(`     ${line}`));
+    }
+  } else problems++;
 
   // 3. Websites
   step(3, 'Which websites Safari lets the extension touch');
