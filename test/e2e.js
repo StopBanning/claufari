@@ -86,7 +86,10 @@ class McpClient {
 
 class Rig {
   constructor(extDir) {
-    this.proc = spawn(RIG, ['--extension', extDir, '--size', '1280x900'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    // A fresh storage identifier per run: extension storage survives a reload, as in Safari,
+    // and nothing carries over from one test run to the next.
+    this.storageId = crypto.randomUUID().toUpperCase();
+    this.proc = spawn(RIG, ['--extension', extDir, '--size', '1280x900', '--persist', this.storageId], { stdio: ['pipe', 'pipe', 'pipe'] });
     this.waiters = new Map();
     this.events = [];
     this.nextId = 1;
@@ -880,6 +883,44 @@ class Rig {
       check('... and the session simply gets a new window when it next needs one', fresh.length === 1, JSON.stringify(fresh));
       tab = fresh[0].tabId;
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+    });
+
+    await section('extension reload', async () => {
+      // Safari can restart the extension (an update, a crashed background page). A live
+      // session must keep its tabs, and a session that is gone must not leave a window.
+      const countTabs = async (part) => (await rig.cmd({ cmd: 'tabs' })).tabs.filter((t) => t.url.includes(part)).length;
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      const email = await findRef(tab, 'email address field');
+      await mcp.tool('form_input', { tabId: tab, ref: email, value: 'before@example.com' });
+
+      const leaver = new McpClient(env);
+      await leaver.init();
+      const leaverTab = JSON.parse((await leaver.tool('tabs_context', { createIfEmpty: true })).text).tabs[0].tabId;
+      await leaver.tool('navigate', { tabId: leaverTab, url: U('/long.html') });
+      await sleep(900); // the record of open tabs is written a moment after each change
+      leaver.stop();   // its window would close 6 s from now...
+      await sleep(300);
+      const reloaded = await rig.cmd({ cmd: 'reload-extension' }); // ...but the extension forgets everything first
+      check('the harness reloaded the extension', reloaded.ok === true, JSON.stringify(reloaded));
+      await sleep(2500);
+
+      const status = await mcp.tool('safari_status');
+      check('the bridge and the extension find each other again', !status.isError && /Connected\./.test(status.text), status.text);
+      const ctx = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs;
+      check('a live session still has its tab after the reload', ctx.length === 1 && /form\.html/.test(ctx[0].url), JSON.stringify(ctx));
+      const oldId = tab; // Safari hands out new ids on a reload; the one the session knew must keep working
+      const text = await mcp.tool('find', { tabId: oldId, query: 'email address field' });
+      check('... and can read the page it was on, using the tab id it had before', !text.isError && /ref_\d+/.test(text.text), text.text);
+      const typed = await mcp.tool('form_input', { tabId: tab, ref: refOf(text), value: 'after@example.com' });
+      check('... and act on it', !typed.isError && (await pageValue('/form.html', "document.getElementById('email').value")) === 'after@example.com', typed.text);
+      check('nothing else was opened to make that work', (await countTabs('/form.html')) === 1);
+
+      const stillThere = await countTabs('/long.html');
+      await sleep(30000);
+      check('the window of a session that ended around the reload is closed', stillThere === 1 && (await countTabs('/long.html')) === 0, `at reload ${stillThere}, later ${await countTabs('/long.html')}`);
+      const alive = await mcp.tool('get_page_text', { tabId: tab });
+      check('... and the live session is untouched by that', !alive.isError && /Test form/.test(alive.text), alive.text.slice(0, 160));
+      if (ctx[0]) tab = ctx[0].tabId;
     });
 
     await section('stop button', async () => {

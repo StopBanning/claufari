@@ -537,6 +537,18 @@ final class Rig: NSObject, WKWebExtensionControllerDelegate {
         case "action":
             context.performAction(for: tab(cmd["tab"] as? Int))
             emit(["event": "result", "id": id, "ok": true])
+        case "reload-extension":
+            // What Safari does on an extension update: the background page is thrown away and
+            // started again, while windows and tabs stay as they are.
+            do {
+                try controller.unload(context)
+                try controller.load(context)
+                context.loadBackgroundContent { error in
+                    emit(["event": "result", "id": id, "ok": error == nil, "error": error.map { String(describing: $0) } ?? NSNull()])
+                }
+            } catch {
+                emit(["event": "result", "id": id, "error": String(describing: error)])
+            }
         case "errors":
             emit(["event": "result", "id": id, "errors": context.errors.map { String(describing: $0) }])
         case "key-window":
@@ -587,6 +599,7 @@ func start() async {
     var extensionPath: String?
     var urls: [URL] = []
     var earlyLoad = false
+    var persistId: UUID?
     let rig = Rig()
     var args = Array(CommandLine.arguments.dropFirst())
     while !args.isEmpty {
@@ -602,6 +615,7 @@ func start() async {
         case "--onscreen": rig.onscreen = true
         case "--activate": break
         case "--early-load": earlyLoad = true
+        case "--persist": persistId = args.isEmpty ? nil : UUID(uuidString: args.removeFirst())
         default: emit(["event": "warning", "message": "unknown argument \(a)"])
         }
     }
@@ -610,7 +624,9 @@ func start() async {
         exit(2)
     }
 
-    let configuration = WKWebExtensionController.Configuration.nonPersistent()
+    // With --persist <uuid> extension storage is kept on disk under that identifier, so it
+    // survives the "reload-extension" command the way it survives a reload in Safari.
+    let configuration = persistId.map { WKWebExtensionController.Configuration(identifier: $0) } ?? WKWebExtensionController.Configuration.nonPersistent()
     rig.controller = WKWebExtensionController(configuration: configuration)
     rig.controller.delegate = rig
 
