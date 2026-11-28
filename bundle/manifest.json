@@ -1,0 +1,31 @@
+{
+  "manifest_version": "0.3",
+  "name": "claufari",
+  "display_name": "Claufari",
+  "version": "__VERSION__",
+  "description": "Let Claude use your real Safari, signed in as you. Needs the Claufari app on this Mac. Unofficial.",
+  "long_description": "Claufari gives Claude browser tools in the Safari you already use: open pages, read them, click, type, fill forms, take screenshots. Claude reads any site but acts only on sites you allowed with a real click, and works in a Safari window of its own.\n\nThis extension is the doorway only. The tools live in the Claufari app, which holds the Safari extension and is built on your Mac; if it is not installed yet, the extension tells you the one line that installs it.\n\nUnofficial. Not made by, or affiliated with, Anthropic or Apple.",
+  "author": { "name": "StopBanning", "url": "https://github.com/StopBanning" },
+  "repository": { "type": "git", "url": "https://github.com/StopBanning/claufari" },
+  "homepage": "https://github.com/StopBanning/claufari",
+  "documentation": "https://github.com/StopBanning/claufari#readme",
+  "support": "https://github.com/StopBanning/claufari/issues",
+  "icon": "icon.png",
+  "license": "MIT",
+  "keywords": ["safari", "browser", "macos"],
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/index.js"],
+      "env": {}
+    }
+  },
+  "tools": [],
+  "tools_generated": true,
+  "compatibility": {
+    "platforms": ["darwin"],
+    "runtimes": { "node": ">=18.0.0" }
+  }
+}

@@ -1172,6 +1172,69 @@ class Rig {
       await git(work, 'push', '-q', origin, 'main');
       const upBusy = await up();
       check('claufari update leaves a folder with changes of its own alone', upBusy.code === 1 && /left alone/.test(upBusy.text) && !/stand-in install ran/.test(upBusy.text) && fs.readFileSync(path.join(lab, 'got', 'note.txt'), 'utf8') === 'three\n', upBusy.text);
+
+      // The bundle for the Claude desktop app: a launcher that starts the installed app's
+      // server, or says how to install Claufari when it is not there.
+      const talk = (envFor, calls) => new Promise((resolve) => {
+        const proc = spawn(process.execPath, [path.join(ROOT, 'bundle', 'server', 'index.js')], { env: envFor, stdio: ['pipe', 'pipe', 'ignore'] });
+        const answers = {};
+        let buffer = '';
+        const finish = () => { clearTimeout(timer); try { proc.kill(); } catch (e) { /* gone */ } resolve(answers); };
+        const timer = setTimeout(finish, 20000);
+        proc.stdout.setEncoding('utf8');
+        proc.stdout.on('data', (chunk) => {
+          buffer += chunk;
+          let nl;
+          while ((nl = buffer.indexOf('\n')) >= 0) {
+            let msg;
+            try { msg = JSON.parse(buffer.slice(0, nl)); } catch (e) { msg = null; }
+            buffer = buffer.slice(nl + 1);
+            if (msg && msg.id) answers[msg.id] = msg.result || msg.error;
+            if (Object.keys(answers).length === calls.length) finish();
+          }
+        });
+        proc.on('error', finish);
+        calls.forEach((call, i) => proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: call[0], params: call[1] || {} }) + '\n'));
+      });
+      const hello = ['initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'bundle test', version: '1' } }];
+      const nobody = path.join(lab, 'nobody');
+      fs.mkdirSync(nobody);
+      const without = await talk({ PATH: process.env.PATH, HOME: nobody }, [hello, ['tools/list'], ['tools/call', { name: 'safari_status', arguments: {} }]]);
+      const withoutText = (((without[3] || {}).content || [])[0] || {}).text || '';
+      check('the Claude app bundle, without Claufari installed, offers one tool that says how to install it', !!without[1] && ((without[2] || {}).tools || []).length === 1 && (without[3] || {}).isError === true
+        && /not installed on this Mac yet/.test(withoutText) && /scripts\/get\.sh \| bash/.test(withoutText), JSON.stringify(without).slice(0, 600));
+      const inst = path.join(lab, 'Inst', 'Claufari.app');
+      fs.mkdirSync(path.join(inst, 'Contents', 'Resources'), { recursive: true });
+      fs.symlinkSync(path.join(ROOT, 'server'), path.join(inst, 'Contents', 'Resources', 'server'));
+      const withApp = await talk({ ...env, CIS_APP: inst }, [hello, ['tools/list'], ['tools/call', { name: 'safari_status', arguments: {} }]]);
+      const withNames = ((withApp[2] || {}).tools || []).map((t) => t.name);
+      check('... and with Claufari installed, it is the same server: every tool, connected to Safari', withNames.length === require('../server/lib/tools.js').TOOLS.length && withNames.includes('navigate')
+        && /Connected\./.test(JSON.stringify(withApp[3] || {})), JSON.stringify(withApp).slice(0, 600));
+      const built = await run('/bin/bash', [path.join(ROOT, 'scripts', 'build-bundle.sh'), path.join(lab, 'out')]);
+      const mcpb = path.join(lab, 'out', 'Claufari.mcpb');
+      const listing = await run('/usr/bin/unzip', ['-Z1', mcpb]);
+      const shown = await run('/usr/bin/unzip', ['-p', mcpb, 'manifest.json']);
+      let made = {};
+      try { made = JSON.parse(shown.text); } catch (e) { made = {}; }
+      check('the bundle file holds a manifest for this version, the launcher it names, and an icon', built.code === 0 && made.version === JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8')).version
+        && made.name === 'claufari' && (made.tools || []).length === withNames.length && listing.text.split('\n').includes(made.server.entry_point) && listing.text.split('\n').includes(made.icon)
+        && made.server.mcp_config.args[0] === '${__dirname}/' + made.server.entry_point, built.text + listing.text);
+
+      // setup's step for the Claude app: offered when that app is on this Mac, never installed
+      // from here (the Install button is Claude's own).
+      const claudeApp = path.join(lab, 'Claude.app');
+      const claudeExt = path.join(lab, 'claude-extensions');
+      fs.mkdirSync(claudeApp);
+      fs.mkdirSync(claudeExt);
+      fs.mkdirSync(path.join(fake, 'Contents', 'Resources'), { recursive: true });
+      fs.copyFileSync(mcpb, path.join(fake, 'Contents', 'Resources', 'Claufari.mcpb'));
+      const appEnv = { ...setupEnv, CIS_CLAUDE_APP: claudeApp, CIS_CLAUDE_EXTENSIONS: claudeExt };
+      const offered = await run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: appEnv });
+      check('setup offers the Claude app bundle and, unanswered, leaves it out and says where it is', offered.code === 0 && /7\. The Claude app/.test(offered.text) && /Left out\. To add it later, double-click: .*Claufari\.mcpb/.test(offered.text), offered.text);
+      fs.mkdirSync(path.join(claudeExt, 'local.claufari'));
+      fs.writeFileSync(path.join(claudeExt, 'local.claufari', 'manifest.json'), JSON.stringify({ name: 'claufari' }));
+      const already = await run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: appEnv });
+      check('... and says so when the Claude app already has it', already.code === 0 && /Already added to the Claude app/.test(already.text), already.text);
       fs.rmSync(lab, { recursive: true, force: true });
       const wrong = await cli(['no_such_tool']);
       check('an unknown tool fails with a clear message and exit code 1', wrong.code === 1 && /Unknown tool/.test(wrong.out), wrong.out);
