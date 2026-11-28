@@ -14,6 +14,8 @@
 - **In the Claude desktop app.** `Claufari.mcpb`, inside the installed app, is an extension
   for the Claude app that starts the same local server; setup offers it. Nothing new runs and
   nothing goes through a server outside the Mac.
+- **Other AI tools.** Setup offers to register Claufari with Codex, Gemini CLI, Antigravity
+  and Cursor when they are on the Mac, each only after a yes.
 - Fix: the README and `claufari doctor` named the wrong place for Safari's unsigned switch.
   In Safari 27 it is Settings > Developer.
 

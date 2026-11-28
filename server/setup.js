@@ -174,17 +174,18 @@ async function main() {
   }
 
   // 6. Claude Code
-  step(6, 'Claude Code');
+  step(6, 'Claude Code and other AI tools');
   const server = path.join(app, 'Contents', 'Resources', 'server', 'mcp-server.js');
   if (process.env.CIS_DOCTOR_SKIP_CLAUDE) say('   (Skipped.)');
   else {
     const reg = await run('claude', ['mcp', 'get', 'claufari'], 20000);
     if (reg.missing) say(`   The claude command was not found. If you use Claude Code, register Claufari with:\n   claude mcp add claufari -s user -- node "${server}"`);
-    else if (/claufari/.test(reg.out) && reg.ok) say('   Registered. New Claude sessions get the Safari tools.');
+    else if (/claufari/.test(reg.out) && reg.ok) say('   Claude Code: registered. New sessions get the Safari tools.');
     else if (q.canAsk && /^y/i.test(await q.ask('   Not registered with Claude Code yet. Register it now? [Y/n]', 'y'))) {
       const added = await run('claude', ['mcp', 'add', 'claufari', '-s', 'user', '--', 'node', server], 30000);
-      say(added.ok ? '   Registered. New Claude sessions get the Safari tools.' : '   That did not work. Run: claufari doctor');
-    } else say(`   Not registered. To do it yourself:\n   claude mcp add claufari -s user -- node "${server}"`);
+      say(added.ok ? '   Claude Code: registered. New sessions get the Safari tools.' : '   That did not work. Run: claufari doctor');
+    } else say(`   Claude Code: not registered. To do it yourself:\n   claude mcp add claufari -s user -- node "${server}"`);
+    await require('./clients.js').offer(q, say, server);
   }
 
   // 7. The Claude desktop app
