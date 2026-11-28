@@ -88,9 +88,12 @@ without you:
 - **You.** The toolbar button shows how many tabs Claude has open and has **Close everything
   Claude has open**.
 
-Not covered: if Safari reloads the extension itself (an update, for instance), the extension
-forgets which windows it had opened and leaves them. They are ordinary Safari windows, so
-you can see and close them.
+- **Extension reloads.** When Safari restarts the extension (an update, for instance) every
+  window and tab gets a new id. The extension keeps a small signed record of which session
+  has which window, described by its place on screen, its size and its tabs' addresses, and
+  finds the windows again from that. A live session carries on with the tab ids it already
+  had; a session that does not come back within 45 seconds is released and its window
+  closed. If no window, or more than one, fits a record, nothing is touched.
 
 ## Site permissions
 

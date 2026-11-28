@@ -54,6 +54,9 @@ function log(...parts) {
 // ---------------------------------------------------------------- extension side
 
 let extension = null; // { conn, info, since }
+// Which session has which Safari tabs, as last told by the extension. Kept only in memory and
+// handed back when the extension reconnects, so a reloaded extension can carry on. Never logged.
+let openRecord = '';
 let nextRequest = 1;
 const pending = new Map(); // hub request id -> { client, clientRequestId, timer }
 const extensionWaiters = new Set();
@@ -98,7 +101,7 @@ function onExtensionConnection(conn, req) {
       }
       authed = true;
       clearTimeout(authTimer);
-      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: currentSettings() }));
+      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: currentSettings(), open: openRecord }));
       if (extension && extension.conn !== conn) {
         log('a newer extension connection replaces the previous one');
         const old = extension.conn;
@@ -120,6 +123,8 @@ function onExtensionConnection(conn, req) {
       clearTimeout(p.timer);
       pending.delete(msg.id);
       sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: !!msg.ok, result: msg.result, error: msg.error });
+    } else if (msg.type === 'open-record') {
+      openRecord = typeof msg.doc === 'string' && msg.doc.length < 200000 ? msg.doc : '';
     } else if (msg.type === 'event') {
       log('extension event', msg.name, msg.detail || '');
     } else if (msg.type === 'ping') {

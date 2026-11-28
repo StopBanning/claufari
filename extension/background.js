@@ -100,6 +100,7 @@
   }
 
   function updateBadge() {
+    touchOpen();
     try {
       const count = Array.from(state.clients.values()).reduce((n, c) => n + c.tabs.size, 0) + state.shared.size;
       const label = state.paused ? 'II' : count ? String(count) : '';
@@ -1688,6 +1689,118 @@
     return undefined;
   });
 
+
+  // ---------------------------------------------------------------- surviving a reload
+  //
+  // Safari can reload the extension (an update, a crash of the background page). Everything
+  // above lives in memory, so without help the new background page would not know which
+  // windows Claude had opened: live sessions would lose their tabs and the windows would
+  // stay open for ever. A small signed record of "which session has which tabs" is kept in
+  // extension storage; on start it is read back, sessions that are still alive carry on, and
+  // sessions that never return are released, which closes their windows.
+
+  const OPEN_KEY = 'cisOpen';
+  const RESTORE_GRACE_MS = 45000;
+  let openReady = false;
+  let openTimer = null;
+
+  function touchOpen() {
+    if (!openReady) return;
+    clearTimeout(openTimer);
+    openTimer = setTimeout(() => { saveOpen().catch((e) => note('open-save-failed', { message: String((e && e.message) || e).slice(0, 120) })); }, 400);
+  }
+
+  // The record is kept in two places: extension storage (survives the bridge going away) and
+  // the bridge's memory (survives when storage does not). Either is enough to pick up again.
+  //
+  // A reload gives every window and tab a new id, so ids alone cannot say which window was
+  // Claude's. Each session's window is therefore described by what stays the same: where it
+  // is on screen, its size, and the addresses of its tabs in order.
+  async function saveOpen() {
+    const clients = [];
+    for (const client of state.clients.values()) {
+      if (client.windowId == null || !client.tabs.size) continue;
+      let win = null;
+      try { win = await B.windows.get(client.windowId, { populate: true }); } catch (e) { win = null; }
+      if (!win || !Array.isArray(win.tabs) || !win.tabs.length) continue;
+      const tabs = win.tabs.slice().sort((x, y) => x.index - y.index);
+      clients.push({
+        id: client.id,
+        name: client.name,
+        shape: [win.left, win.top, win.width, win.height],
+        urls: tabs.map((t) => t.url || ''),
+        ids: tabs.map((t) => t.id),
+        mine: tabs.map((t, i) => (client.tabs.has(t.id) ? i : -1)).filter((i) => i >= 0),
+      });
+    }
+    const doc = JSON.stringify({ v: 2, clients });
+    try { if (bridge.ws && bridge.authed) bridge.ws.send(JSON.stringify({ type: 'open-record', doc })); } catch (e) { /* the bridge is away */ }
+    await B.storage.local.set({ [OPEN_KEY]: { doc, mac: await hmac(CFG.token, 'open|' + doc) } });
+  }
+
+  // Finds each recorded window again and gives its tabs back to its session. A window is
+  // taken only when exactly one window matches the record in place, size and tab addresses;
+  // if none or several do, nothing is touched. Old tab ids keep working as aliases.
+  async function applyOpenRecord(doc, source) {
+    let restored = 0;
+    const seen = { source, recorded: 0, matched: 0, ambiguous: 0 };
+    try {
+      const data = JSON.parse(doc);
+      const records = data && data.v === 2 && Array.isArray(data.clients) ? data.clients : [];
+      const wins = records.length ? await B.windows.getAll({ populate: true }) : [];
+      const urlsOf = (w) => (w.tabs || []).slice().sort((x, y) => x.index - y.index);
+      const claimed = new Set();
+      const taken = (w) => claimed.has(w.id) || Array.from(state.clients.values()).some((c) => c.windowId === w.id);
+      for (const rec of records) {
+        seen.recorded++;
+        if (!Array.isArray(rec.urls) || !rec.urls.length || !Array.isArray(rec.mine) || !Array.isArray(rec.shape)) continue;
+        const fits = wins.filter((w) => {
+          if (taken(w)) return false;
+          const tabs = urlsOf(w);
+          if (tabs.length !== rec.urls.length || tabs.some((t, i) => (t.url || '') !== rec.urls[i])) return false;
+          return [w.left, w.top, w.width, w.height].every((v, i) => Math.abs(Number(v) - Number(rec.shape[i])) <= 2);
+        });
+        if (fits.length !== 1) { if (fits.length > 1) seen.ambiguous++; continue; }
+        const win = fits[0];
+        const tabs = urlsOf(win);
+        claimed.add(win.id);
+        seen.matched++;
+        const known = state.clients.has(String(rec.id)); // it may have announced itself already
+        const client = clientFor(String(rec.id), rec.name);
+        if (!known) client.attached = false;
+        if (client.windowId == null) client.windowId = win.id;
+        for (const i of rec.mine) {
+          const tab = tabs[i];
+          if (!tab) continue;
+          const old = Array.isArray(rec.ids) ? rec.ids[i] : null;
+          if (Number.isInteger(old) && old !== tab.id) replacedBy.set(old, tab.id);
+          adopt(client, tab.id);
+        }
+        restored++;
+      }
+    } catch (e) { /* an unreadable record is the same as none */ }
+    if (seen.recorded) note('restored', Object.assign({ sessions: restored }, seen));
+    if (restored) {
+      // Whoever does not come back is released, which closes its window.
+      setTimeout(() => {
+        for (const client of Array.from(state.clients.values())) {
+          if (!client.attached) { note('session-reaped', { tabs: client.tabs.size, after: 'reload' }); releaseClient(client.id); }
+        }
+      }, RESTORE_GRACE_MS);
+    }
+    return restored;
+  }
+
+  async function restoreOpen() {
+    try {
+      const stored = ((await B.storage.local.get(OPEN_KEY)) || {})[OPEN_KEY] || null;
+      const genuine = !!(stored && typeof stored.doc === 'string' && CFG.token && stored.mac === await hmac(CFG.token, 'open|' + stored.doc));
+      if (genuine) await applyOpenRecord(stored.doc, 'storage');
+    } catch (e) { /* no record */ }
+    openReady = true;
+    touchOpen();
+  }
+
   // ---------------------------------------------------------------- bridge connection
 
   const bridge = { ws: null, authed: false, attempt: 0, since: 0 };
@@ -1756,6 +1869,8 @@
         bridge.attempt = 0;
         bridge.since = Date.now();
         applySettings(msg.settings);
+        // The bridge hands back the record this extension last sent it (see saveOpen).
+        if (typeof msg.open === 'string' && msg.open) await applyOpenRecord(msg.open, 'bridge');
         scheduleReap();
         return;
       }
@@ -1843,6 +1958,7 @@
   B.windows.onRemoved.addListener((windowId) => {
     for (const client of state.clients.values()) if (client.windowId === windowId) client.windowId = null;
     approvalWindowClosed(windowId);
+    touchOpen();
   });
 
   // A tab that appears inside one of Claude's windows (a link the page opened, or one the
@@ -1885,6 +2001,7 @@
     if (host !== meta.host) { meta.console = []; meta.network = []; meta.dialogs = []; meta.dialogPolicy = null; meta.host = host; }
     if (bounceIfNever(d.tabId, d.url)) return;
     noteVisit(d.tabId, d.url);
+    touchOpen();
     // Get the recorder in as early as Safari allows, so startup logs and dialogs are caught.
     if (/^https?:/i.test(d.url)) {
       injectHook(d.tabId)
@@ -1978,5 +2095,6 @@
   };
 
   updateBadge();
+  restoreOpen();
   connect();
 })();
