@@ -284,15 +284,18 @@
     meta.expectNavigation = false;
     const begun = Date.now();
     const since = meta.actionStart || begun;
-    const floor = begun + (expected ? 3000 : 180);
+    const quick = !!meta.noNavigation && !expected;
+    meta.noNavigation = false;
+    const floor = begun + (expected ? 3000 : quick ? 30 : 180);
     let tab = null;
     let started = false;
     let lastCount = null;
+    let firstReading = true;
     let lastChange = begun;
     let restFrom = begun; // the page gets DOM_CEILING_MS to go quiet, counted again after each request lands
     let hadRequests = false;
     for (;;) {
-      await sleep(45);
+      await sleep(quick ? 25 : 45);
       tab = await followTab(tabId, windowId);
       if (!tab) return 'The tab closed.';
       if (metaFor(tab.id).nav.seq !== seqBefore || tab.status === 'loading' || (tab.url && urlBefore && tab.url.split('#')[0] !== urlBefore.split('#')[0])) { started = true; break; }
@@ -301,11 +304,13 @@
       if (/^https?:/i.test(tab.url || '')) {
         try { count = (await page(tab.id, 'pulse', {}, 1500)).n; } catch (e) { count = null; }
       }
-      if (count !== lastCount) { lastCount = count; lastChange = Date.now(); }
+      // The first reading only sets the baseline; a later, different one means the page changed.
+      if (firstReading) { firstReading = false; lastCount = count; }
+      else if (count !== lastCount) { lastCount = count; lastChange = Date.now(); }
       const waiting = now - begun < NETWORK_CEILING_MS && openRequests(metaFor(tab.id), since).length > 0;
       if (waiting) hadRequests = true;
       else if (hadRequests) { hadRequests = false; restFrom = Date.now(); lastChange = Date.now(); }
-      const quiet = count === null || Date.now() - lastChange >= QUIET_MS || Date.now() - restFrom >= DOM_CEILING_MS;
+      const quiet = count === null || Date.now() - lastChange >= (quick ? 60 : QUIET_MS) || Date.now() - restFrom >= DOM_CEILING_MS;
       if (Date.now() >= floor && quiet && !waiting) break;
       if (Date.now() - begun > NETWORK_CEILING_MS + DOM_CEILING_MS) break;
     }
@@ -822,7 +827,7 @@
   function targetParams(tabId, args) {
     if (args.ref) return { ref: String(args.ref) };
     if (args.coordinate) return { point: toPage(tabId, args.coordinate) };
-    throw new ToolError('This action needs "ref" (from read_page or find) or "coordinate": [x, y].');
+    throw new ToolError('This action needs "ref" (from read_page or find), "coordinate": [x, y], or "target": the element described in words.');
   }
 
   // ---------------------------------------------------------------- session recording
@@ -911,6 +916,53 @@
     }
   }
 
+  // Search a tab for elements matching a description, in every frame. Used by find and by
+  // actions that name their target in words.
+  async function searchPage(tab, query) {
+    const r = await page(tab.id, 'find', { query }, 30000);
+    let matches = r.matches.slice();
+    let total = r.total;
+    if (r.foreignFrames) {
+      // Also look inside frames embedded from other sites.
+      const registry = await mapFrames(tab.id);
+      for (const entry of Array.from(registry.byKey.values()).slice(0, 12)) {
+        if (entry.frameId == null) continue;
+        try {
+          const inner = await page(tab.id, 'find', { query }, 15000, entry.frameId);
+          if (!inner.matches.length) continue;
+          const origin = await originOf(tab.id, entry, false);
+          for (const m of inner.matches) matches.push(Object.assign({}, m, { x: m.x + origin.x, y: m.y + origin.y, inFrame: true }));
+          total += inner.total;
+        } catch (e) { /* a frame that cannot be searched is skipped */ }
+      }
+      matches.sort((x, y) => (y.score || 0) - (x.score || 0));
+      matches = matches.slice(0, 20);
+    }
+    return { matches, total };
+  }
+
+  const describeMatch = (tab, m) => {
+    const at = fromPage(tab.id, m.x, m.y);
+    return `${m.ref}: ${m.role}${m.name ? ' ' + JSON.stringify(m.name) : ''} at (${at[0]}, ${at[1]})${m.visible ? '' : ' offscreen'}`;
+  };
+
+  // An action may name its element in words ("target") instead of a ref or a coordinate,
+  // which saves the separate find call. It is used only when one element clearly fits best;
+  // otherwise the candidates are listed and nothing is done.
+  async function resolveNamedTarget(tab, args) {
+    if (args.ref || args.coordinate || typeof args.target !== 'string' || !args.target.trim()) return args;
+    const query = args.target.trim();
+    const { matches } = await searchPage(tab, query);
+    if (!matches.length) throw new ToolError(`Nothing on the page matches "${query}", so nothing was done. Try other words, or use find or read_page to see what is there.`);
+    const best = matches[0].score || 0;
+    let top = matches.filter((m) => (m.score || 0) >= best - 0.25); // names of similar length score within hundredths of each other
+    if (top.length > 1 && top.some((m) => m.visible)) top = top.filter((m) => m.visible); // what is on screen wins a tie
+    if (top.length > 1) {
+      throw new ToolError(`${top.length} elements fit "${query}" equally well, so nothing was done. Name one by ref:\n` + top.slice(0, 6).map((m) => describeMatch(tab, m)).join('\n'));
+    }
+    return Object.assign({}, args, { ref: top[0].ref });
+  }
+
   // ---------------------------------------------------------------- the computer tool
 
   async function afterAction(client, tab, seqBefore, lines, opened, point) {
@@ -953,6 +1005,9 @@
     const tab = await scopedTab(client, args.tabId);
     const meta = metaFor(tab.id);
     const seq = meta.nav.seq;
+    if (['left_click', 'right_click', 'double_click', 'triple_click', 'hover', 'scroll_to'].includes(action)) args = await resolveNamedTarget(tab, args);
+    // Moving the pointer or the page does not navigate: no need to wait and watch for it.
+    if (action === 'hover' || action === 'scroll' || action === 'scroll_to') meta.noNavigation = true;
 
     switch (action) {
       case 'screenshot': return screenshot(tab, args);
@@ -1325,7 +1380,7 @@
       const maxChars = Math.max(500, Math.min(Number(args.max_chars) || 50000, 400000));
       let frameId = 0;
       if (args.ref_id && keyOfRef(args.ref_id)) frameId = (await entryForKey(tab.id, keyOfRef(args.ref_id))).frameId;
-      const r = await page(tab.id, 'readPage', { filter: args.filter, depth: args.depth, maxChars, refId: args.ref_id }, 30000, frameId);
+      const r = await page(tab.id, 'readPage', { filter: args.filter, depth: args.depth, maxChars, refId: args.ref_id, scope: args.scope === 'viewport' ? 'viewport' : 'page' }, 30000, frameId);
       let body = r.body == null ? r.text : r.body;
       const notes = (r.notes || []).slice();
       if (body.includes('{{cis-frame:')) {
@@ -1343,25 +1398,7 @@
       const tab = await scopedTab(client, args.tabId);
       const query = String(args.query || '').trim();
       if (!query) throw new ToolError('find needs "query".');
-      const r = await page(tab.id, 'find', { query }, 30000);
-      let matches = r.matches.slice();
-      let total = r.total;
-      if (r.foreignFrames) {
-        // Also look inside frames embedded from other sites.
-        const registry = await mapFrames(tab.id);
-        for (const entry of Array.from(registry.byKey.values()).slice(0, 12)) {
-          if (entry.frameId == null) continue;
-          try {
-            const inner = await page(tab.id, 'find', { query }, 15000, entry.frameId);
-            if (!inner.matches.length) continue;
-            const origin = await originOf(tab.id, entry, false);
-            for (const m of inner.matches) matches.push(Object.assign({}, m, { x: m.x + origin.x, y: m.y + origin.y, inFrame: true }));
-            total += inner.total;
-          } catch (e) { /* a frame that cannot be searched is skipped */ }
-        }
-        matches.sort((a, b) => (b.score || 0) - (a.score || 0));
-        matches = matches.slice(0, 20);
-      }
+      const { matches, total } = await searchPage(tab, query);
       if (!matches.length) {
         return done(`Nothing on the page matches "${query}". Try fewer or different words, scroll, or use read_page to see what is there.`);
       }
@@ -1375,7 +1412,8 @@
 
     async form_input(client, args) {
       const tab = await scopedTab(client, args.tabId);
-      if (!args.ref) throw new ToolError('form_input needs "ref".');
+      args = await resolveNamedTarget(tab, args);
+      if (!args.ref) throw new ToolError('form_input needs "ref" (or "target": the field described in words).');
       if (args.value === undefined || args.value === null) throw new ToolError('form_input needs "value".');
       const seq = metaFor(tab.id).nav.seq;
       let r = null;

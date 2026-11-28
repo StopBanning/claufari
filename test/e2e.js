@@ -917,6 +917,43 @@ class Rig {
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
     });
 
+    await section('fewer round trips, smaller answers', async () => {
+      const out = () => pageValue('/slow.html', "document.getElementById('out').textContent");
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+
+      // Naming the element in words instead of calling find first.
+      const named = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Plain button' });
+      check('a click can name its element in words', !named.isError && /Clicked button "Plain button"/.test(named.text) && (await out()) === 'plain clicked', named.text);
+      const vague = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'More info link' });
+      check('words that fit several elements equally do nothing and list the candidates', vague.isError && /2 elements fit "More info link" equally well/.test(vague.text) && (vague.text.match(/ref_\d+/g) || []).length === 2 && (await pageValue('/slow.html', 'location.hash')) === '', vague.text);
+      const none = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'purple elephant' });
+      check('words that fit nothing say so', none.isError && /Nothing on the page matches "purple elephant"/.test(none.text), none.text);
+      const filled = await mcp.tool('form_input', { tabId: tab, target: 'Notes box', value: 'by name' });
+      check('form_input can name its field in words', !filled.isError && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'by name', filled.text);
+      const hovered = await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Jump link' });
+      check('hover can name its element in words', !hovered.isError && /Jump link/.test(hovered.text), hovered.text);
+
+      // Moving the pointer or the page does not wait to see whether a navigation starts.
+      const times = [];
+      for (let i = 0; i < 3; i++) times.push((await mcp.tool('computer', { action: 'scroll', tabId: tab, coordinate: [400, 300], scroll_direction: i % 2 ? 'up' : 'down', scroll_amount: 1 })).ms);
+      for (let i = 0; i < 3; i++) times.push((await mcp.tool('computer', { action: 'hover', tabId: tab, coordinate: [300 + i * 20, 200] })).ms);
+      check('scroll and hover answer in well under the 180 ms a click waits', Math.min(...times) < 175, times.join(', '));
+      console.log(`      (scroll and hover: ${times.join(', ')} ms)`);
+
+      // Reading only what is on screen.
+      await mcp.tool('navigate', { tabId: tab, url: U('/long.html') });
+      const whole = await mcp.tool('read_page', { tabId: tab });
+      const screen = await mcp.tool('read_page', { tabId: tab, scope: 'viewport' });
+      check('read_page with scope "viewport" is much smaller on a long page', !screen.isError && screen.text.length < whole.text.length * 0.5 && /only what is on screen is listed/.test(screen.text), `${screen.text.length} vs ${whole.text.length} chars`);
+      console.log(`      (read_page: ${whole.text.length} chars for the page, ${screen.text.length} for the viewport)`);
+      const firstRef = refOf(screen);
+      check('... and what it lists can be used', !!firstRef && !/offscreen/.test(screen.text.split('\n\n')[0]), screen.text.slice(0, 300));
+      await mcp.tool('computer', { action: 'scroll', tabId: tab, coordinate: [400, 300], scroll_direction: 'down', scroll_amount: 10 });
+      const lower = await mcp.tool('read_page', { tabId: tab, scope: 'viewport' });
+      check('... and follows the page when it scrolls', !lower.isError && lower.text.split('\n\n')[0] !== screen.text.split('\n\n')[0], lower.text.slice(0, 200));
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+    });
+
     await section('command line', async () => {
       // The same tools as a shell command, for sessions that never got the MCP tools.
       const cli = (args) => new Promise((resolve) => {

@@ -186,6 +186,7 @@ const SLOW = `${head('Slow page')}<body><h1>Slow page</h1>
 <button id="hide" type="button">Hide banner</button>
 <button id="plain" type="button">Plain button</button>
 <a id="jump" href="#here">Jump link</a>
+<a href="#first">More info</a> <a href="#second">More info</a>
 <div id="tile" tabindex="-1" style="padding:8px;border:1px solid #999;width:200px">Tile without a role</div>
 <label>Notes box <input id="box" type="text"></label>
 <input id="pick" type="file" hidden><button id="choose" type="button">Choose file</button>
