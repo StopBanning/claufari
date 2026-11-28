@@ -64,6 +64,9 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 # The web extension itself, and the bridge + MCP server that Claude runs.
 /usr/bin/ditto "$EXT_SRC" "$APPEX/Contents/Resources"
 /usr/bin/ditto "$ROOT/server" "$APP/Contents/Resources/server"
+# The extension bundle for the Claude desktop app, so that setup can offer it.
+"$ROOT/scripts/build-bundle.sh" "$OUT" >/dev/null
+cp "$OUT/Claufari.mcpb" "$APP/Contents/Resources/Claufari.mcpb"
 find "$APP" -name ".DS_Store" -delete
 
 # App icon.

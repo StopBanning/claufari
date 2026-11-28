@@ -42,8 +42,8 @@ claufari setup
 
 `claufari setup` asks the few things there are to decide, once, and opens the right settings
 page for each: ticking the extension in Safari, which websites it may touch, whether Claude
-asks you per site or may act everywhere, whether to use real clicks, and registering with
-Claude Code. Then start a new Claude session and ask it to do something in Safari.
+asks you per site or may act everywhere, whether to use real clicks, registering with
+Claude Code, and adding it to the Claude desktop app. Then start a new Claude session and ask it to do something in Safari.
 
 Later, `claufari update` gets the newest version and installs it, and `claufari doctor`
 checks every link and says how to fix the first thing that is wrong. If `claufari` is not
@@ -113,6 +113,18 @@ press keys, drag, fill forms, upload, run script) only on a site you allowed.
 This narrows what an instruction hidden in a web page can make Claude do. It does not stop a
 page from lying to the model, and once you allow a site Claude can do there whatever you
 could. See [SECURITY.md](SECURITY.md) for exactly what is and is not covered.
+
+## In the Claude desktop app
+
+Claude Code gets the Safari tools from `claufari setup`. The Claude desktop app's own chats
+can have them too: setup offers it, or double-click
+`~/Applications/Claufari.app/Contents/Resources/Claufari.mcpb` and press Install in the
+dialog Claude shows.
+
+That file is a small extension for the Claude app. It holds no tools of its own: it starts
+the Claufari already installed on your Mac, so the app, Claude Code and the `claufari`
+command always run the same version, and everything stays local. Without Claufari installed
+it offers a single tool that says how to install it.
 
 ## From a session that is already open
 

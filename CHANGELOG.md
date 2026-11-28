@@ -11,6 +11,9 @@
   was not there. It now gives the three steps and says what a restart of Safari needs.
 - The `claufari` command is always installed (it used to be skipped when `~/.local/bin` did
   not exist), and the installer says how to put it on the path.
+- **In the Claude desktop app.** `Claufari.mcpb`, inside the installed app, is an extension
+  for the Claude app that starts the same local server; setup offers it. Nothing new runs and
+  nothing goes through a server outside the Mac.
 - Fix: the README and `claufari doctor` named the wrong place for Safari's unsigned switch.
   In Safari 27 it is Settings > Developer.
 
