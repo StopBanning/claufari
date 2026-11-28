@@ -264,18 +264,50 @@
   // After a click or key press: did the page start going somewhere? Safari begins a
   // navigation some time after the event that caused it, so wait briefly for it to start,
   // and for longer when the page itself signalled that a form or link is on its way.
+  // Requests an action set off that have not come back yet. Pictures, styles, fonts and
+  // beacons are left out: nobody waits for those.
+  function openRequests(meta, since) {
+    return meta.network.filter((e) => e.started >= since - 30 && e.started <= since + 1500 && e.status == null && !e.error &&
+      !/image|stylesheet|font|media|ping|beacon|csp_report/i.test(e.type || ''));
+  }
+
+  // After an action: did the page navigate, and has it finished reacting? "Finished" means
+  // the page has stopped changing for a moment and the requests the action started have come
+  // back, each with a ceiling so a page that never rests cannot hold a call for long.
+  const QUIET_MS = 100;
+  const DOM_CEILING_MS = 1800;
+  const NETWORK_CEILING_MS = 5000;
+
   async function settle(tabId, seqBefore, urlBefore, windowId) {
     const meta = metaFor(currentId(tabId));
     const expected = !!meta.expectNavigation;
     meta.expectNavigation = false;
-    const waitUntil = Date.now() + (expected ? 3000 : 180);
+    const begun = Date.now();
+    const since = meta.actionStart || begun;
+    const floor = begun + (expected ? 3000 : 180);
     let tab = null;
     let started = false;
-    while (Date.now() < waitUntil) {
+    let lastCount = null;
+    let lastChange = begun;
+    let restFrom = begun; // the page gets DOM_CEILING_MS to go quiet, counted again after each request lands
+    let hadRequests = false;
+    for (;;) {
       await sleep(45);
       tab = await followTab(tabId, windowId);
       if (!tab) return 'The tab closed.';
       if (metaFor(tab.id).nav.seq !== seqBefore || tab.status === 'loading' || (tab.url && urlBefore && tab.url.split('#')[0] !== urlBefore.split('#')[0])) { started = true; break; }
+      const now = Date.now();
+      let count = null;
+      if (/^https?:/i.test(tab.url || '')) {
+        try { count = (await page(tab.id, 'pulse', {}, 1500)).n; } catch (e) { count = null; }
+      }
+      if (count !== lastCount) { lastCount = count; lastChange = Date.now(); }
+      const waiting = now - begun < NETWORK_CEILING_MS && openRequests(metaFor(tab.id), since).length > 0;
+      if (waiting) hadRequests = true;
+      else if (hadRequests) { hadRequests = false; restFrom = Date.now(); lastChange = Date.now(); }
+      const quiet = count === null || Date.now() - lastChange >= QUIET_MS || Date.now() - restFrom >= DOM_CEILING_MS;
+      if (Date.now() >= floor && quiet && !waiting) break;
+      if (Date.now() - begun > NETWORK_CEILING_MS + DOM_CEILING_MS) break;
     }
     if (!tab) tab = await followTab(tabId, windowId);
     if (!tab) return 'The tab closed.';
@@ -287,6 +319,25 @@
     }
     if (tab.url !== urlBefore) return `The address changed to ${tab.url}.`;
     return '';
+  }
+
+  // What went wrong on the page since the action began: console errors and failed requests.
+  // One line each, so Claude learns about a failure without having to go and look.
+  function changeNotes(tabId) {
+    const meta = metaFor(currentId(tabId));
+    const since = meta.actionStart;
+    if (!since) return [];
+    const notes = [];
+    const clipTo = (t, n) => (t.length > n ? t.slice(0, n) + '...' : t);
+    const errors = meta.console.filter((e) => e.time >= since && (e.level === 'error' || e.level === 'exception' || e.level === 'rejection'));
+    if (errors.length) {
+      notes.push(`Console error${errors.length === 1 ? '' : 's'} since this action (${errors.length}): ` + errors.slice(0, 3).map((e) => JSON.stringify(clipTo(String(e.text || ''), 160))).join('; ') + (errors.length > 3 ? '; ...' : ''));
+    }
+    const failed = meta.network.filter((e) => e.started >= since - 30 && (e.error || (typeof e.status === 'number' && e.status >= 400)));
+    if (failed.length) {
+      notes.push(`Request${failed.length === 1 ? '' : 's'} that failed since this action (${failed.length}): ` + failed.slice(0, 3).map((e) => `${e.method} ${clipTo(String(e.url || ''), 120)} (${e.error || e.status})`).join('; ') + (failed.length > 3 ? '; ...' : ''));
+    }
+    return notes;
   }
 
   // ---------------------------------------------------------------- talking to the page
@@ -880,6 +931,7 @@
     if (bounced) notes.push(bounced);
     const found = await drain(tab.id);
     for (const n of dialogNotes(found)) notes.push(n);
+    for (const n of changeNotes(tab.id)) notes.push(n);
     if (metaFor(tab.id).recording) {
       const current = await tabOrNull(tab.id);
       if (current) await recordFrame(current, lines[0], point || null);
@@ -1406,6 +1458,44 @@
       throw new ToolError('browser_dialogs action must be "list", "accept_next" or "dismiss_next".');
     },
 
+    // Waits until some text is on the page, or has left it. The waiting loop runs here, in
+    // the background page, and looks into every frame of the tab.
+    async wait_for(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const text = typeof args.text === 'string' ? args.text.trim() : '';
+      const gone = typeof args.textGone === 'string' ? args.textGone.trim() : '';
+      if (!text && !gone) throw new ToolError('wait_for needs "text" (wait until it is on the page) or "textGone" (wait until it has left the page).');
+      const seconds = Math.min(Math.max(Number(args.timeout) || 10, 0.5), 30);
+      const began = Date.now();
+      const present = async (tabId, needle) => {
+        let frames = [{ frameId: 0 }];
+        try { const all = await B.webNavigation.getAllFrames({ tabId }); if (Array.isArray(all) && all.length) frames = all; } catch (e) { /* top frame only */ }
+        for (const frame of frames) {
+          try { if ((await page(tabId, 'hasText', { text: needle }, 3000, frame.frameId)).found) return true; } catch (e) { /* a frame that cannot be asked has no text for us */ }
+        }
+        return false;
+      };
+      for (;;) {
+        const current = (await followTab(tab.id, tab.windowId)) || tab;
+        const here = !text || await present(current.id, text);
+        const left = !gone || !(await present(current.id, gone));
+        const took = ((Date.now() - began) / 1000).toFixed(1);
+        if (here && left) {
+          const parts = [];
+          if (text) parts.push(`${JSON.stringify(text)} appeared`);
+          if (gone) parts.push(`${JSON.stringify(gone)} is gone`);
+          return done(`${parts.join(' and ')} after ${took} s.\nNow at ${current.url}`);
+        }
+        if (Date.now() - began >= seconds * 1000) {
+          const parts = [];
+          if (!here) parts.push(`${JSON.stringify(text)} did not appear within ${seconds} s`);
+          if (!left) parts.push(`${JSON.stringify(gone)} was still there after ${seconds} s`);
+          throw new ToolError(`${parts.join(', and ')}. The page is at ${current.url}. Read it to see what it shows instead.`);
+        }
+        await sleep(200);
+      }
+    },
+
     async safari_status(client, args) {
       if (args && args.trace) return done(trace.slice(-120).map((e) => JSON.stringify(e)).join('\n') || '(no events yet)');
       const tabs = await listTabs(client);
@@ -1623,6 +1713,7 @@
     if (tool === 'computer' && args.action === 'wait') return;
     let tab;
     try { tab = await scopedTab(client, args.tabId); } catch (e) { return; } // the tool explains its own tab errors
+    metaFor(tab.id).actionStart = Date.now();
     if (tool !== 'navigate') {
       const host = PERM.hostKey(tab.url);
       if (host && perms.isNever(host)) { bounceIfNever(tab.id, tab.url); throw new ToolError(neverText(host)); }
@@ -1817,7 +1908,7 @@
     try { ws.send(JSON.stringify(ok ? { type: 'response', id, ok: true, result: payload } : { type: 'response', id, ok: false, error: payload })); } catch (e) { /* the socket closed meanwhile */ }
   }
 
-  const READ_ONLY_TOOLS = new Set(['read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'safari_status', 'browser_dialogs', 'gif_creator', 'resize_window']);
+  const READ_ONLY_TOOLS = new Set(['wait_for', 'read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'safari_status', 'browser_dialogs', 'gif_creator', 'resize_window']);
 
   async function handleRequest(ws, msg) {
     try {

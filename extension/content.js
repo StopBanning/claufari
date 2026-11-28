@@ -1883,8 +1883,33 @@
     return { target: describe(el), x: box.x, y: box.y, w: box.w, h: box.h, visible: inViewport(box) };
   }
 
+  // ---- waiting
+  // The background page asks these two repeatedly to learn when a page has gone quiet or
+  // when some text has shown up. The waiting itself happens there: timers in a page that is
+  // not on screen are throttled by Safari, timers in the background page are not.
+  let mutationCount = 0;
+  let mutationWatcher = null;
+  function pulse() {
+    if (!mutationWatcher && document.documentElement) {
+      mutationWatcher = new MutationObserver((list) => {
+        for (const m of list) if (m.target !== overlay.host && !(overlay.host && overlay.host.contains(m.target))) mutationCount++;
+      });
+      mutationWatcher.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+    }
+    return { n: mutationCount };
+  }
+
+  function hasText(params) {
+    const want = collapse(params && params.text).toLowerCase();
+    const body = document.body;
+    if (!want || !body) return { found: false };
+    if (collapse(body.innerText).toLowerCase().includes(want)) return { found: true };
+    // Text inside shadow roots is not part of innerText.
+    return { found: composedText(body, []).join(' ').toLowerCase().includes(want) };
+  }
+
   const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor,
-    locate, listFrames, frameToken, setFrame, frameOrigin };
+    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText };
 
   globalThis.__cis = {
     version: VERSION,

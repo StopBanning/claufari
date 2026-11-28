@@ -171,7 +171,7 @@ class Rig {
       check('initialize carries instructions', typeof init.instructions === 'string' && init.instructions.length > 200);
       const list = (await mcp.rpc('tools/list', {})).result.tools.map((t) => t.name);
       const expected = ['tabs_context', 'tabs_create', 'tabs_close', 'navigate', 'computer', 'read_page', 'find', 'form_input', 'get_page_text', 'javascript_tool',
-        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'safari_status'];
+        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'safari_status', 'wait_for'];
       check('tools/list has every tool', expected.every((n) => list.includes(n)), list.join(','));
       const status = await mcp.tool('safari_status');
       check('safari_status: extension connected through the bridge', !status.isError && /Connected\./.test(status.text), status.text);
@@ -757,6 +757,56 @@ class Rig {
       check('the extension\'s own status is not labelled as page text, and explains site permissions', !/untrusted-page-content/.test(status.raw) && /Site permissions:/.test(status.raw), status.raw);
     });
 
+    await section('waiting and change reports', async () => {
+      const out = () => pageValue('/slow.html', "document.getElementById('out').textContent");
+      const press = async (label) => {
+        const ref = await findRef(tab, label + ' button');
+        return mcp.tool('computer', { action: 'left_click', tabId: tab, ref });
+      };
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+
+      const plain = await press('Plain');
+      check('an ordinary click still answers quickly', !plain.isError && plain.ms < 1200 && (await out()) === 'plain clicked', `${plain.ms} ms ${plain.text}`);
+
+      const fetched = await press('Fetch slowly');
+      check('a click that starts a request returns once the request has landed', !fetched.isError && (await out()) === 'Fetched result ready', `${fetched.ms} ms, page shows "${await out()}"`);
+
+      const steps = await press('Render in steps');
+      check('a click that renders in steps returns when the page has gone quiet', !steps.isError && (await out()) === 'Steps finished', `${steps.ms} ms, page shows "${await out()}"`);
+
+      await press('Load later');
+      const appeared = await mcp.tool('wait_for', { tabId: tab, text: 'late result ready' });
+      check('wait_for returns when the text appears', !appeared.isError && /appeared/.test(appeared.text) && appeared.ms < 4000 && (await out()) === 'Late result ready', `${appeared.ms} ms ${appeared.text}`);
+
+      await press('Hide banner');
+      const gone = await mcp.tool('wait_for', { tabId: tab, textGone: 'Loading banner' });
+      check('wait_for can wait for text to go away', !gone.isError && /gone/.test(gone.text) && (await pageValue('/slow.html', "!!document.getElementById('banner')")) === false, gone.text);
+
+      const never = await mcp.tool('wait_for', { tabId: tab, text: 'this never shows up', timeout: 1 });
+      check('wait_for gives up after its timeout and says so', never.isError && /did not appear within 1 s/.test(never.text) && never.ms >= 900 && never.ms < 4000, `${never.ms} ms ${never.text}`);
+      const neither = await mcp.tool('wait_for', { tabId: tab });
+      check('wait_for needs something to wait for', neither.isError && /text/.test(neither.text), neither.text);
+
+      const broke = await press('Break things');
+      check('the result of an action reports a console error it caused', !broke.isError && /Console errors? since this action/.test(broke.text) && /widget exploded/.test(broke.text), broke.text);
+      check('... and a request that failed', /failed/.test(broke.text) && /\/api\/missing/.test(broke.text) && /404/.test(broke.text), broke.text);
+      const calm = await press('Plain');
+      check('... and says nothing of the kind when nothing went wrong', !/Console error|failed/.test(calm.text), calm.text);
+
+      await mcp.tool('navigate', { tabId: tab, url: U('/outer.html') });
+      const framed = await mcp.tool('wait_for', { tabId: tab, text: 'Coupon code' });
+      check('wait_for sees text inside a frame from another site', !framed.isError && /appeared/.test(framed.text), framed.text);
+
+      await mcp.tool('navigate', { tabId: tab, url: other.origin + '/slow.html' });
+      const readOnly = await mcp.tool('wait_for', { tabId: tab, text: 'Slow page' });
+      check('wait_for is reading, so it works on a site nobody allowed', !readOnly.isError, readOnly.text);
+
+      const listed = (await mcp.rpc('tools/list', {})).result.tools;
+      const hint = (name) => { const t = listed.find((x) => x.name === name); return t && t.annotations ? t.annotations.readOnlyHint : undefined; };
+      check('tools say whether they only read', hint('read_page') === true && hint('wait_for') === true && hint('get_page_text') === true && hint('form_input') === false && hint('javascript_tool') === false, JSON.stringify(listed.map((x) => [x.name, x.annotations])));
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+    });
+
     await section('command line', async () => {
       // The same tools as a shell command, for sessions that never got the MCP tools.
       const cli = (args) => new Promise((resolve) => {
@@ -786,6 +836,15 @@ class Rig {
       check('the window is kept between commands', later.code === 0 && /Test form/.test(later.out), later.out.slice(0, 300));
       const stranger = await cli(['--session', 'someone-else', 'tabs_context']);
       check('another session name does not see those tabs', stranger.code === 0 && /"tabs": \[\]/.test(stranger.out), stranger.out);
+      // doctor, pointed at an app that is not there (the harness has no installed app).
+      const doctorRun = await new Promise((resolve) => {
+        const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'doctor'], { env: { ...env, CIS_APP: path.join(home, 'Nowhere.app'), CIS_DOCTOR_SKIP_CLAUDE: '1' } });
+        let text = '';
+        proc.stdout.on('data', (d) => { text += d; });
+        proc.on('exit', (code) => resolve({ code, text }));
+      });
+      check('claufari doctor names what is missing and how to fix it', doctorRun.code === 1 && /FAIL  The app is not installed/.test(doctorRun.text) && /scripts\/install\.sh/.test(doctorRun.text) && /Start with the first FAIL/.test(doctorRun.text), doctorRun.text);
+      check('... and confirms the parts that work', /ok {4}Bridge settings are in place/.test(doctorRun.text) && /ok {4}The bridge reaches the extension/.test(doctorRun.text), doctorRun.text);
       const wrong = await cli(['no_such_tool']);
       check('an unknown tool fails with a clear message and exit code 1', wrong.code === 1 && /Unknown tool/.test(wrong.out), wrong.out);
       const bad = await cli(['navigate', 'just-a-word']);

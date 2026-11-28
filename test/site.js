@@ -175,6 +175,27 @@ const outerPage = (innerOrigin) => `${head('Outer page')}<body><h1>Outer page</h
   document.getElementById('outerButton').addEventListener('click', function () { document.getElementById('out').textContent += 'outer clicked\\n'; });
 </script></body></html>`;
 
+// Things that finish after the click that started them: a timer, a slow request, a render in
+// steps, a failure. Used to test waiting and the "what changed" report.
+const SLOW = `${head('Slow page')}<body><h1>Slow page</h1>
+<p id="banner">Loading banner</p>
+<button id="later" type="button">Load later</button>
+<button id="fetch" type="button">Fetch slowly</button>
+<button id="steps" type="button">Render in steps</button>
+<button id="break" type="button">Break things</button>
+<button id="hide" type="button">Hide banner</button>
+<button id="plain" type="button">Plain button</button>
+<pre id="out"></pre>
+<script>
+const out = document.getElementById('out');
+document.getElementById('later').onclick = () => { setTimeout(() => { out.textContent = 'Late result ready'; }, 900); };
+document.getElementById('fetch').onclick = async () => { const r = await fetch('/api/slow'); const j = await r.json(); out.textContent = j.ok ? 'Fetched result ready' : 'failed'; };
+document.getElementById('steps').onclick = () => { let n = 0; const t = setInterval(() => { out.textContent = 'step ' + (++n); if (n >= 12) { clearInterval(t); out.textContent = 'Steps finished'; } }, 40); };
+document.getElementById('break').onclick = () => { console.error('widget exploded'); fetch('/api/missing').catch(() => {}); };
+document.getElementById('hide').onclick = () => { setTimeout(() => { document.getElementById('banner').remove(); }, 700); };
+document.getElementById('plain').onclick = () => { out.textContent = 'plain clicked'; };
+</script></body></html>`;
+
 function start() {
   const hits = [];
   let innerOrigin = '';
@@ -193,6 +214,9 @@ function start() {
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });
     if (url === '/csp.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(CSP_JS); }
+    if (url === '/slow.html') return html(SLOW);
+    if (url === '/api/slow') { setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true })); }, 900); return undefined; }
+    if (url === '/api/missing') { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{}'); }
     if (url === '/api/echo') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: true })); }
     if (url === '/missing.png') { res.writeHead(404); return res.end(); }
     res.writeHead(404, { 'content-type': 'text/plain' });
