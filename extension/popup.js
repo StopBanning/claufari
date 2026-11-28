@@ -37,7 +37,8 @@
     const s = await perm({ op: 'state' });
     if (!s) return;
     const closeAll = $('closeAll');
-    closeAll.hidden = !s.openTabs;
+    // With Claufari on in several Safari profiles, Claude may have windows in another one.
+    closeAll.hidden = !s.openTabs && !(s.profiles > 1);
     closeAll.onclick = async (event) => { if (!event.isTrusted) return; await perm({ op: 'closeAll' }); await render(); await renderSites(); };
     const decide = (host, choice) => () => perm({ op: 'decide', host, choice });
     $('askedBox').hidden = !s.asked.length;
@@ -100,7 +101,8 @@
       $('detail').textContent = 'Claude cannot act in Safari until you resume.';
     } else if (s.connected) {
       $('line').textContent = s.sessions.length ? `Connected: ${s.sessions.length} Claude session${s.sessions.length === 1 ? '' : 's'}` : 'Connected, idle';
-      $('detail').textContent = tabs + s.sharedCount ? `${tabs} tab${tabs === 1 ? '' : 's'} in Claude's windows, ${s.sharedCount} shared by you.` : 'Claude has no tabs right now.';
+      $('detail').textContent = (tabs + s.sharedCount ? `${tabs} tab${tabs === 1 ? '' : 's'} in Claude's windows, ${s.sharedCount} shared by you.` : 'Claude has no tabs right now.')
+        + (s.profiles > 1 ? ` Claufari is on in ${s.profiles} Safari profiles; each Claude session works in one of them, and Stop applies to all.` : '');
     } else {
       $('line').textContent = 'Waiting for Claude';
       $('detail').textContent = 'No Claude session is using Safari. The bridge starts when one does.';

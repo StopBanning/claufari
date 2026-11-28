@@ -89,11 +89,13 @@ class McpClient {
 }
 
 class Rig {
-  constructor(extDir) {
+  constructor(extDir, storageId) {
     // A fresh storage identifier per run: extension storage survives a reload, as in Safari,
-    // and nothing carries over from one test run to the next.
-    this.storageId = crypto.randomUUID().toUpperCase();
+    // and nothing carries over from one test run to the next. Two rigs with different storage
+    // stand in for two Safari profiles; the same storage again is the same profile coming back.
+    this.storageId = storageId || crypto.randomUUID().toUpperCase();
     this.proc = spawn(RIG, ['--extension', extDir, '--size', '1280x900', '--persist', this.storageId], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc.stdin.on('error', () => { /* the rig has quit (a test stopped it) */ });
     this.waiters = new Map();
     this.events = [];
     this.nextId = 1;
@@ -209,6 +211,11 @@ class Rig {
       const expected = ['tabs_context', 'tabs_create', 'tabs_close', 'navigate', 'computer', 'read_page', 'find', 'form_input', 'get_page_text', 'javascript_tool',
         'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'safari_status', 'wait_for'];
       check('tools/list has every tool', expected.every((n) => list.includes(n)), list.join(','));
+      // The rig takes from under a second to several to start its extension on a busy Mac
+      // (measured 0.5 to 5.8 s), and the extension, having found no bridge yet, retries every
+      // few seconds. The chain is what is tested here, so wait until the bridge has it.
+      const hubLog = () => { try { return fs.readFileSync(path.join(home, 'hub.log'), 'utf8'); } catch (e) { return ''; } };
+      for (let i = 0; i < 120 && !/extension connected/.test(hubLog()); i++) await sleep(250);
       const status = await mcp.tool('safari_status');
       check('safari_status: extension connected through the bridge', !status.isError && /Connected\./.test(status.text), status.text);
       const empty = await mcp.tool('tabs_context', {});
@@ -1449,6 +1456,134 @@ class Rig {
       check('a real click on Stop pauses everything', blocked.isError && /pressed Stop/.test(blocked.text), blocked.text);
       const status = await mcp.tool('safari_status');
       check('safari_status still answers and says it is stopped', /STOPPED/.test(status.text), status.text);
+    });
+
+    // Last, because it stops and restarts the rig.
+    await section('Safari profiles', async () => {
+      // Safari runs a separate copy of the extension in every profile where it is turned on,
+      // each with its own storage, windows and tab numbers. A second rig with storage of its
+      // own is a second profile's copy, connecting to the same bridge with the same secret.
+      const logText = () => { try { return fs.readFileSync(path.join(home, 'hub.log'), 'utf8'); } catch (e) { return ''; } };
+      // Before 0.6 two copies replaced each other about once a second ("replaces the previous one").
+      const pushes = () => (logText().match(/replaces the previous one|replaces its old one/g) || []).length;
+      const namesSeen = () => Array.from(logText().matchAll(/extension connected \{"profile":"([a-z0-9]+)"/g), (m) => m[1]);
+      // The bridge logs how many profiles are connected each time one connects or goes.
+      const profilesNow = () => { const all = logText().match(/"profiles":(\d+)/g) || []; return all.length ? Number(all[all.length - 1].replace(/\D/g, '')) : 0; };
+      const until = async (test, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await test()) return true; await sleep(250); } return !!(await test()); };
+      const baseOf = (r) => (r.events.find((ev) => ev.event === 'extension-loaded') || {}).baseURL || '';
+      const centreIn = async (r, urlPart, selector) => (await r.eval(urlPart, `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e || e.hidden) return null; e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`)).value;
+      const popupText = async (r) => (await r.eval('popup.html', "document.getElementById('line').textContent + ' | ' + document.getElementById('pause').textContent")).value || '';
+      // A real click in the popup. Stop and Resume redraw the popup, so for those it waits
+      // until the button has changed (on a busy Mac a click can land before the popup is ready).
+      const pressIn = async (r, selector) => {
+        const p = await centreIn(r, 'popup.html', selector);
+        const t = await r.tabFor('popup.html');
+        if (!p || t == null) return false;
+        const before = await popupText(r);
+        await r.cmd({ cmd: 'click', tab: t, x: p[0], y: p[1] });
+        if (selector === '#pause') return until(async () => (await popupText(r)) !== before, 5000);
+        await sleep(700);
+        return true;
+      };
+      // The person's toolbar popup in one profile, freshly drawn.
+      const popupIn = async (r) => {
+        if ((await r.tabFor('popup.html')) == null) await r.cmd({ cmd: 'open', url: baseOf(r) + 'popup.html' });
+        else await r.eval('popup.html', 'location.reload(); 1');
+        await sleep(300);
+        await until(async () => { const s = await popupText(r); return !/Checking/.test(s) && !/\| $/.test(s); }, 8000);
+        return popupText(r);
+      };
+      const rigTabs = async (r, part) => ((await r.cmd({ cmd: 'tabs' })).tabs || []).filter((t) => !part || t.url.includes(part));
+      let rig2 = null;
+      let rig1b = null;
+      let b = null;
+      try {
+        // Whatever ran before (the stop button), start from "not stopped": a real click on Resume.
+        if (/Resume Claude/.test(await popupIn(rig))) await pressIn(rig, '#pause');
+        const mine = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text).tabs;
+        const aTab = mine[0].tabId;
+        await mcp.tool('navigate', { tabId: aTab, url: U('/form.html') });
+
+        const pushedBefore = pushes();
+        rig2 = new Rig(extDir);
+        const two = await until(() => profilesNow() === 2, 12000);
+        check('a second profile\'s copy connects next to the first', two, logText().split('\n').slice(-6).join('\n'));
+        const seen = [];
+        for (let i = 0; i < 6; i++) { seen.push(JSON.parse((await mcp.tool('tabs_context', {})).text).tabs.map((t) => t.tabId).join(',')); await sleep(700); }
+        check('the session keeps seeing its own tab the whole time', seen.every((s) => s === String(aTab)), JSON.stringify(seen));
+        const slow = await mcp.tool('computer', { action: 'wait', tabId: aTab, duration: 3 });
+        check('an action that takes a few seconds is not cut off', !slow.isError, slow.text);
+        check('the two copies never push each other off the bridge', pushes() === pushedBefore, `pushed off ${pushes() - pushedBefore} time(s)`);
+
+        b = new McpClient(env);
+        await b.init();
+        const rig1Before = (await rigTabs(rig)).length;
+        const rig2Before = (await rigTabs(rig2)).length; // each rig has a blank tab of its own
+        const bTabs = JSON.parse((await b.tool('tabs_context', { createIfEmpty: true })).text).tabs;
+        check('a new session starts in the profile connected longest', bTabs.length === 1 && (await rigTabs(rig)).length === rig1Before + 1 && (await rigTabs(rig2)).length === rig2Before,
+          JSON.stringify({ bTabs, rig1: (await rigTabs(rig)).length, rig1Before, rig2: await rigTabs(rig2) }));
+        b.stop();
+        b = null;
+
+        // Stop pressed in the other profile's popup stops this session too.
+        await popupIn(rig2);
+        await pressIn(rig2, '#pause');
+        const blocked = await mcp.tool('find', { tabId: aTab, query: 'email' });
+        check('Stop pressed in one profile stops Claude in the other', blocked.isError && /pressed Stop/.test(blocked.text), blocked.text);
+        const line1 = await popupIn(rig);
+        check('... and the first profile\'s popup shows it stopped', /^Stopped/.test(line1), line1);
+        await pressIn(rig, '#pause');
+        const going = await mcp.tool('find', { tabId: aTab, query: 'email' });
+        check('Resume pressed there resumes it', !going.isError, going.text);
+
+        // "Close everything Claude has open", pressed where Claude has nothing, closes its windows in the other profile.
+        await popupIn(rig2);
+        const offered = await centreIn(rig2, 'popup.html', '#closeAll');
+        check('a profile without Claude windows still offers "Close everything"', !!offered);
+        await pressIn(rig2, '#closeAll');
+        await sleep(800);
+        const left = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs;
+        check('... and it closes Claude\'s windows in the other profile', left.length === 0 && (await rigTabs(rig, '/form.html')).length === 0, JSON.stringify(left));
+
+        // The first profile goes away (Claufari turned off there): the session is told, not silently moved.
+        const again = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text).tabs;
+        await mcp.tool('navigate', { tabId: again[0].tabId, url: U('/form.html') });
+        const stoppedAt = Date.now();
+        rig.stop();
+        const noticed = await until(() => profilesNow() === 1, 15000);
+        check('the bridge notices that profile\'s copy is gone', noticed, `after ${Date.now() - stoppedAt} ms; ` + logText().split('\n').slice(-4).join('\n'));
+        const moved = await mcp.tool('tabs_context', {});
+        check('when its profile goes away, the session is told so and not moved silently', moved.isError && /no longer connected/.test(moved.text) && /own sign-ins/.test(moved.text), moved.text);
+        const fresh = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text).tabs;
+        check('... and after that it works in the profile that is left', fresh.length === 1 && (await rigTabs(rig2)).length >= 1, JSON.stringify({ fresh, rig2: await rigTabs(rig2) }));
+        await mcp.tool('navigate', { tabId: fresh[0].tabId, url: U('/form.html') });
+
+        // Stop while the first profile is away; it comes back (same storage, same name) and is stopped too.
+        await popupIn(rig2);
+        await pressIn(rig2, '#pause');
+        const pushedNow = pushes();
+        rig1b = new Rig(extDir, rig.storageId);
+        const back = await until(() => profilesNow() === 2, 12000);
+        const names = namesSeen();
+        check('the first profile comes back under its own name, into its own place', back && pushes() === pushedNow && names.length > 1 && names[names.length - 1] === names[0],
+          JSON.stringify(names) + '\n' + logText().split('\n').slice(-6).join('\n'));
+        const line1b = await popupIn(rig1b);
+        check('... and learns that Claude was stopped meanwhile', /^Stopped/.test(line1b), line1b);
+        await pressIn(rig1b, '#pause');
+        const working = await mcp.tool('find', { tabId: fresh[0].tabId, query: 'email' });
+        check('Resume pressed in the profile that came back reaches the other', !working.isError, working.text);
+
+        // Safari reloading one copy: it reconnects under its own name, so there are still two.
+        await rig2.cmd({ cmd: 'reload-extension' });
+        await sleep(4000);
+        const afterReload = await until(() => profilesNow() === 2, 10000);
+        const stillMine = await mcp.tool('get_page_text', { tabId: fresh[0].tabId });
+        check('a reloaded copy takes back its own place: two profiles, not three', afterReload && !stillMine.isError, `${profilesNow()} profile(s); ${stillMine.text.slice(0, 160)}`);
+      } finally {
+        if (b) b.stop();
+        if (rig2) rig2.stop();
+        if (rig1b) rig1b.stop();
+      }
     });
   } finally {
     const failed = results.filter((r) => !r.ok);

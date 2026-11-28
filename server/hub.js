@@ -58,38 +58,79 @@ function log(...parts) {
 
 // ---------------------------------------------------------------- extension side
 
-let extension = null; // { conn, info, since }
-// Which session has which Safari tabs, as last told by the extension. Kept only in memory and
-// handed back when the extension reconnects, so a reloaded extension can carry on. Never logged.
-let openRecord = '';
+// Safari runs a separate copy of the extension in every profile where it is turned on, each
+// with its own storage, windows and tab numbers. Every copy keeps one connection here, under
+// a random name it keeps in its own storage. A copy that comes back under the same name
+// (Safari reloaded it) replaces its earlier connection; copies with different names stay
+// side by side. A copy from before 0.6 sends no name and counts as one old-style copy.
+const copies = new Map(); // copy name -> { key, conn, origin, since, info }
+// Which session has which Safari tabs, as last told by each copy. Kept only in memory and
+// handed back when that same copy reconnects, so a reloaded extension can carry on. Never logged.
+const records = new Map(); // copy name -> record
+// A Claude session works in one copy for its whole life: its window is there, and its tab
+// numbers mean something only in that copy. Another copy is another profile, with other
+// sign-ins, so a session is moved only when its own copy is gone and it is told so.
+const homes = new Map(); // Claude session id -> copy name
+const HOME_WAIT_MS = 10000;
+// Stop and Resume apply to every copy. The newest press wins, whichever profile it was in.
+let stop = { on: false, at: 0 };
 let nextRequest = 1;
-const pending = new Map(); // hub request id -> { client, clientRequestId, timer }
-const extensionWaiters = new Set();
+const pending = new Map(); // hub request id -> { client, clientRequestId, timer, copy }
+const copyWaiters = new Set();
 
-function extensionReady() { return !!(extension && extension.conn.open); }
+const copyName = (v) => (typeof v === 'string' && /^[a-f0-9]{32}$/.test(v) ? v : 'legacy');
 
-function waitForExtension(ms) {
-  if (extensionReady()) return Promise.resolve(true);
+function liveCopies() {
+  return Array.from(copies.values()).filter((c) => c.conn.open).sort((a, b) => a.since - b.since);
+}
+
+function extensionReady() { return liveCopies().length > 0; }
+
+function isLive(key) { const c = copies.get(key); return !!(c && c.conn.open); }
+
+// Resolves true as soon as test() holds, or false after ms.
+function waitUntil(test, ms) {
+  if (test()) return Promise.resolve(true);
   return new Promise((resolve) => {
-    const entry = { resolve: null };
-    const timer = setTimeout(() => { extensionWaiters.delete(entry); resolve(false); }, ms);
-    entry.resolve = () => { clearTimeout(timer); extensionWaiters.delete(entry); resolve(true); };
-    extensionWaiters.add(entry);
+    const entry = { check: null };
+    const timer = setTimeout(() => { copyWaiters.delete(entry); resolve(false); }, ms);
+    entry.check = () => { if (!test()) return; clearTimeout(timer); copyWaiters.delete(entry); resolve(true); };
+    copyWaiters.add(entry);
   });
 }
 
-function failPending(reason) {
+function copiesChanged() {
+  for (const w of [...copyWaiters]) w.check();
+  sendAll({ type: 'profiles', count: liveCopies().length });
+}
+
+// Fails the requests waiting on one copy (or on all of them, without a name).
+function failPending(reason, key) {
   for (const [id, p] of pending) {
+    if (key !== undefined && p.copy !== key) continue;
     clearTimeout(p.timer);
     sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: false, error: { code: 'disconnected', message: reason } });
     pending.delete(id);
   }
 }
 
+// Whether a copy's record of open windows lists this session.
+function recordNames(doc, clientId) {
+  if (!doc) return false;
+  try { const data = JSON.parse(doc); return Array.isArray(data.clients) && data.clients.some((c) => c && String(c.id) === clientId); } catch (e) { return false; }
+}
+
+// A time a copy reports, trusted only if it is not in the future (all on this Mac's clock).
+function pressTime(v) {
+  const t = Number(v);
+  return Number.isFinite(t) && t > 0 && t <= Date.now() + 5000 ? t : 0;
+}
+
 function onExtensionConnection(conn, req) {
   const origin = req.headers.origin || '';
   const nonce = crypto.randomBytes(16).toString('hex');
   let authed = false;
+  let key = null;
   const authTimer = setTimeout(() => { if (!authed) conn.close(4001, 'handshake timeout'); }, 5000);
 
   conn.send(JSON.stringify({ type: 'challenge', nonce, hubVersion: VERSION }));
@@ -106,19 +147,27 @@ function onExtensionConnection(conn, req) {
       }
       authed = true;
       clearTimeout(authTimer);
-      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: currentSettings(), open: openRecord }));
-      if (extension && extension.conn !== conn) {
-        log('a newer extension connection replaces the previous one');
-        const old = extension.conn;
-        extension = null;
-        failPending('The Safari extension reconnected; retry the action.');
-        old.close(4000, 'replaced');
+      key = copyName(msg.profile);
+      // This copy may have seen a Stop or Resume the bridge has not (the bridge restarted).
+      const pressed = pressTime(msg.stoppedAt);
+      const newerStop = pressed > stop.at;
+      if (newerStop) stop = { on: !!msg.stopped, at: pressed };
+      const old = copies.get(key);
+      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: currentSettings(), open: records.get(key) || '', stop, profiles: liveCopies().filter((c) => c !== old).length + 1 }));
+      if (old && old.conn !== conn) {
+        log('this profile\'s extension reconnected; the new connection replaces its old one');
+        copies.delete(key);
+        failPending('The Safari extension reconnected; retry the action.', key);
+        old.conn.close(4000, 'replaced');
       }
-      extension = { conn, origin, since: Date.now(), info: { version: msg.version, userAgent: msg.userAgent, browser: msg.browser } };
-      log('extension connected', extension.info);
-      for (const w of [...extensionWaiters]) w.resolve();
-      for (const c of clients) sendExtension({ type: 'client-here', client: c.id, name: c.name, noRealClicks: !!c.noRealClicks });
-      for (const id of lingering.keys()) sendExtension({ type: 'client-here', client: id });
+      const info = { version: msg.version, userAgent: msg.userAgent, browser: msg.browser };
+      copies.set(key, { key, conn, origin, since: Date.now(), info });
+      log('extension connected', Object.assign({ profile: key.slice(0, 6), profiles: liveCopies().length }, info));
+      if (newerStop) sendAll({ type: 'stop', stop }, conn);
+      // Every copy hears about every session, so each can tidy up when one ends.
+      for (const c of clients) sendTo(copies.get(key), { type: 'client-here', client: c.id, name: c.name, noRealClicks: !!c.noRealClicks });
+      for (const id of lingering.keys()) sendTo(copies.get(key), { type: 'client-here', client: id });
+      copiesChanged();
       return;
     }
 
@@ -158,7 +207,18 @@ function onExtensionConnection(conn, req) {
       axRequest({ op: 'act', action: 'press', marker: msg.marker, bounds: msg.bounds })
         .then(answer, (e) => answer({ ok: false, reason: (e && e.message) || 'helper-unavailable' }));
     } else if (msg.type === 'open-record') {
-      openRecord = typeof msg.doc === 'string' && msg.doc.length < 200000 ? msg.doc : '';
+      records.set(key, typeof msg.doc === 'string' && msg.doc.length < 200000 ? msg.doc : '');
+    } else if (msg.type === 'stop') {
+      // The person pressed Stop or Resume in this profile: every other profile follows.
+      const at = pressTime(msg.at) || Date.now();
+      if (at >= stop.at) {
+        stop = { on: !!msg.on, at };
+        log(stop.on ? 'stopped by the person' : 'resumed by the person', { profiles: liveCopies().length });
+        sendAll({ type: 'stop', stop }, conn);
+      }
+    } else if (msg.type === 'close-all') {
+      // "Close everything Claude has open", pressed in this profile, closes it in the others too.
+      sendAll({ type: 'close-all' }, conn);
     } else if (msg.type === 'event') {
       log('extension event', msg.name, msg.detail || '');
     } else if (msg.type === 'ping') {
@@ -168,17 +228,23 @@ function onExtensionConnection(conn, req) {
 
   conn.on('close', (code) => {
     clearTimeout(authTimer);
-    if (extension && extension.conn === conn) {
-      extension = null;
-      log('extension disconnected', code);
-      failPending('The Safari extension disconnected while the action was running.');
+    const copy = key && copies.get(key);
+    if (copy && copy.conn === conn) {
+      copies.delete(key);
+      log('extension disconnected', code, { profile: key.slice(0, 6), profiles: liveCopies().length });
+      failPending('The Safari extension disconnected while the action was running.', key);
+      copiesChanged();
     }
   });
 }
 
-function sendExtension(msg) {
-  if (!extensionReady()) return false;
-  return extension.conn.send(JSON.stringify(msg));
+function sendTo(copy, msg) {
+  if (!copy || !copy.conn.open) return false;
+  return copy.conn.send(JSON.stringify(msg));
+}
+
+function sendAll(msg, exceptConn) {
+  for (const copy of liveCopies()) if (copy.conn !== exceptConn) sendTo(copy, msg);
 }
 
 // ---------------------------------------------------------------- the approval panel
@@ -324,16 +390,25 @@ function sendClient(client, msg) {
   client.socket.write(JSON.stringify(msg) + '\n');
 }
 
-function statusSnapshot() {
+function statusSnapshot(client) {
+  const live = liveCopies();
+  const home = client && homes.has(client.id) ? copies.get(homes.get(client.id)) : null;
+  const shown = home && home.conn.open ? home : live[0];
   return {
     hubVersion: VERSION,
     port: config.port,
-    extensionConnected: extensionReady(),
-    extension: extension ? { ...extension.info, origin: extension.origin.replace(/\/\/.*/, '://…'), connectedForMs: Date.now() - extension.since } : null,
+    extensionConnected: live.length > 0,
+    extension: shown ? { ...shown.info, origin: shown.origin.replace(/\/\/.*/, '://…'), connectedForMs: Date.now() - shown.since } : null,
+    // How many Safari profiles have Claufari turned on and connected right now.
+    profiles: live.length,
     clients: clients.size,
     pid: process.pid,
   };
 }
+
+const PROFILE_GONE = 'The Safari profile this session was working in is no longer connected to Claufari. '
+  + 'This session now works in another Safari profile, which has its own sign-ins and its own tabs: '
+  + 'tell the user, then call tabs_context to start again there.';
 
 async function onClientMessage(client, msg) {
   if (msg.type === 'hello') {
@@ -342,21 +417,41 @@ async function onClientMessage(client, msg) {
     client.lingerMs = Math.min(Math.max(Number(msg.lingerMs) || 0, 0), 60 * 60 * 1000);
     client.noRealClicks = !!msg.noRealClicks;
     if (lingering.has(client.id)) { clearTimeout(lingering.get(client.id)); lingering.delete(client.id); }
-    sendClient(client, { type: 'hello-ok', status: statusSnapshot() });
-    sendExtension({ type: 'settings', settings: currentSettings() });
-    sendExtension({ type: 'client-here', client: client.id, name: client.name, noRealClicks: client.noRealClicks });
+    sendClient(client, { type: 'hello-ok', status: statusSnapshot(client) });
+    sendAll({ type: 'settings', settings: currentSettings() });
+    sendAll({ type: 'client-here', client: client.id, name: client.name, noRealClicks: client.noRealClicks });
     return;
   }
   if (msg.type === 'status') {
-    if (msg.waitMs) await waitForExtension(Math.min(Number(msg.waitMs) || 0, 30000));
-    sendClient(client, { type: 'result', id: msg.id, ok: true, result: statusSnapshot() });
+    if (msg.waitMs) await waitUntil(extensionReady, Math.min(Number(msg.waitMs) || 0, 30000));
+    sendClient(client, { type: 'result', id: msg.id, ok: true, result: statusSnapshot(client) });
     return;
   }
   if (msg.type === 'call') {
-    const ready = await waitForExtension(Math.min(Number(msg.waitMs) || 0, 30000));
-    if (!ready) {
-      sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'not-connected', message: 'The Safari extension is not connected to the bridge.' } });
-      return;
+    const waitMs = Math.min(Number(msg.waitMs) || 0, 30000);
+    const answer = (error) => sendClient(client, { type: 'result', id: msg.id, ok: false, error });
+    const notConnected = () => answer({ code: 'not-connected', message: 'The Safari extension is not connected to the bridge.' });
+    let key = homes.get(client.id);
+    if (key && !isLive(key)) {
+      // This session's copy is away; Safari reloading the extension takes a few seconds. When
+      // another profile is connected, wait longer before giving up on this one.
+      const back = await waitUntil(() => isLive(key), liveCopies().length ? Math.max(waitMs, HOME_WAIT_MS) : waitMs);
+      if (!back) {
+        const other = liveCopies()[0];
+        if (!other) { notConnected(); return; }
+        homes.set(client.id, other.key);
+        log('a session moved to another profile; its own is gone');
+        answer({ code: 'profile-gone', message: PROFILE_GONE });
+        return;
+      }
+    } else if (!key) {
+      if (!(await waitUntil(extensionReady, waitMs))) { notConnected(); return; }
+      // A session the bridge does not know yet (it is new, or the bridge restarted under it)
+      // works in the copy whose record says it has a window there, otherwise in the profile
+      // that has been connected longest.
+      const live = liveCopies();
+      key = (live.find((c) => recordNames(records.get(c.key), client.id)) || live[0]).key;
+      homes.set(client.id, key);
     }
     const id = nextRequest++;
     const timeoutMs = Math.min(Math.max(Number(msg.timeoutMs) || 60000, 1000), 10 * 60 * 1000);
@@ -364,8 +459,8 @@ async function onClientMessage(client, msg) {
       pending.delete(id);
       sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'timeout', message: `Safari did not answer within ${Math.round(timeoutMs / 1000)} s.` } });
     }, timeoutMs);
-    pending.set(id, { client, clientRequestId: msg.id, timer });
-    sendExtension({ type: 'request', id, client: client.id, tool: msg.tool, args: msg.args || {} });
+    pending.set(id, { client, clientRequestId: msg.id, timer, copy: key });
+    sendTo(copies.get(key), { type: 'request', id, client: client.id, tool: msg.tool, args: msg.args || {} });
   }
 }
 
@@ -397,13 +492,14 @@ function onClientConnection(socket) {
       clearTimeout(lingering.get(client.id));
       const timer = setTimeout(() => {
         lingering.delete(client.id);
-        if (!Array.from(clients).some((c) => c.id === client.id)) sendExtension({ type: 'client-gone', client: client.id });
+        if (!Array.from(clients).some((c) => c.id === client.id)) { sendAll({ type: 'client-gone', client: client.id }); homes.delete(client.id); }
         armIdleExit();
       }, client.lingerMs);
       lingering.set(client.id, timer);
       return;
     }
-    sendExtension({ type: 'client-gone', client: client.id });
+    sendAll({ type: 'client-gone', client: client.id });
+    homes.delete(client.id);
     armIdleExit();
   };
   socket.on('close', gone);

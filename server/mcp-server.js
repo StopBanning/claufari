@@ -255,7 +255,8 @@ async function status() {
   }
   if (!snapshot.extensionConnected) return { content: [text(await notConnectedHelp())], isError: true };
   const probe = await forward('safari_status', {});
-  const head = `Connected. Bridge ${snapshot.hubVersion} on 127.0.0.1:${snapshot.port}; extension ${snapshot.extension && snapshot.extension.version}; ${snapshot.clients} Claude session(s) attached.`;
+  const head = `Connected. Bridge ${snapshot.hubVersion} on 127.0.0.1:${snapshot.port}; extension ${snapshot.extension && snapshot.extension.version}; ${snapshot.clients} Claude session(s) attached.`
+    + (snapshot.profiles > 1 ? ` Claufari is on in ${snapshot.profiles} Safari profiles; this session works in one of them (the profile has its own sign-ins and tabs).` : '');
   return { content: [text(head), ...probe.content], isError: probe.isError };
 }
 

@@ -37,6 +37,8 @@
     screenshots: new Map(), // id -> { data, mimeType }
     shotSeq: 0,
     paused: false,
+    pausedAt: 0, // when the person last pressed Stop or Resume, in any profile
+    profiles: 1, // Safari profiles with Claufari connected, as the bridge last said
     lastActivity: 0,
   };
 
@@ -1881,8 +1883,10 @@
   // The person's "close everything Claude has open": every window Claude opened is closed
   // now, shared tabs are handed back, and open questions are withdrawn. Sessions stay
   // connected and simply get a new window the next time they need one.
-  async function closeEverything() {
-    note('close-everything', { sessions: state.clients.size });
+  async function closeEverything(opts) {
+    note('close-everything', { sessions: state.clients.size, fromBridge: !!(opts && opts.fromBridge) });
+    // Pressed here, it applies to Claude's windows in the person's other Safari profiles too.
+    if (!(opts && opts.fromBridge)) tellBridge({ type: 'close-all' });
     for (const entry of Array.from(approvals.values())) settleApproval(entry.host, 'none');
     for (const tabId of Array.from(state.shared)) { state.shared.delete(tabId); state.sharedHosts.delete(tabId); hideMarker(tabId); if (!ownerOf(tabId)) state.tabs.delete(tabId); }
     for (const client of state.clients.values()) {
@@ -1932,7 +1936,7 @@
         }
         let openTabs = state.shared.size;
         for (const client of state.clients.values()) openTabs += client.tabs.size;
-        return Object.assign(perms.summary(), { openTabs, pointer: settings.pointer });
+        return Object.assign(perms.summary(), { openTabs, pointer: settings.pointer, profiles: state.profiles });
       })();
     }
     return undefined;
@@ -2056,6 +2060,33 @@
   // ---------------------------------------------------------------- bridge connection
 
   const bridge = { ws: null, authed: false, attempt: 0, since: 0 };
+
+  // Safari runs a separate copy of this extension in every profile where it is turned on, each
+  // with its own storage, windows and tab numbers. A random name kept in this copy's storage
+  // lets the bridge keep the copies apart instead of letting them push each other off.
+  const PROFILE_KEY = 'cisProfile';
+  const profileName = B.storage.local.get(PROFILE_KEY).then(async (got) => {
+    const kept = got && got[PROFILE_KEY];
+    if (typeof kept === 'string' && /^[a-f0-9]{32}$/.test(kept)) return kept;
+    const made = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    await B.storage.local.set({ [PROFILE_KEY]: made });
+    return made;
+  }).catch(() => '');
+
+  function tellBridge(msg) {
+    try { if (bridge.ws && bridge.authed) bridge.ws.send(JSON.stringify(msg)); } catch (e) { /* the bridge is away */ }
+  }
+
+  // Stop and Resume from the bridge: pressed in another profile, or before the bridge restarted.
+  function applyStop(s) {
+    const at = Number(s && s.at);
+    if (!Number.isFinite(at) || at < state.pausedAt) return;
+    state.pausedAt = at;
+    if (!!s.on === state.paused) return;
+    state.paused = !!s.on;
+    updateBadge();
+    refreshMarkers();
+  }
   const PAUSED_TEXT = 'The person at the Mac pressed Stop in Safari, so Claufari is paused and nothing was done. Do not retry: tell them, and continue only after they resume it from the extension\'s toolbar button.';
 
   const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -2111,7 +2142,10 @@
       let msg;
       try { msg = JSON.parse(event.data); } catch (e) { return; }
       if (msg.type === 'challenge') {
-        ws.send(JSON.stringify({ type: 'hello', proof: await hmac(CFG.token, 'ext|' + msg.nonce), nonce, version: MANIFEST.version, userAgent: navigator.userAgent, browser: 'Safari' }));
+        ws.send(JSON.stringify({
+          type: 'hello', proof: await hmac(CFG.token, 'ext|' + msg.nonce), nonce, version: MANIFEST.version, userAgent: navigator.userAgent, browser: 'Safari',
+          profile: await profileName, stopped: state.paused, stoppedAt: state.pausedAt,
+        }));
         return;
       }
       if (msg.type === 'welcome') {
@@ -2121,13 +2155,20 @@
         bridge.attempt = 0;
         bridge.since = Date.now();
         applySettings(msg.settings);
-        // The bridge hands back the record this extension last sent it (see saveOpen).
+        applyStop(msg.stop);
+        if (Number.isInteger(msg.profiles) && msg.profiles > 0) state.profiles = msg.profiles;
+        // The bridge hands back the record this copy last sent it (see saveOpen), and gets the
+        // current one at once: after a restart it uses it to send each session to its own copy.
         if (typeof msg.open === 'string' && msg.open) await applyOpenRecord(msg.open, 'bridge');
+        if (openReady) saveOpen().catch(() => {});
         scheduleReap();
         return;
       }
       if (!bridge.authed) return;
       if (msg.type === 'settings') { applySettings(msg.settings); return; }
+      if (msg.type === 'stop') { applyStop(msg.stop); return; }
+      if (msg.type === 'close-all') { closeEverything({ fromBridge: true }).catch(() => {}); return; }
+      if (msg.type === 'profiles') { if (Number.isInteger(msg.count) && msg.count >= 0) state.profiles = Math.max(1, msg.count); return; }
       if (msg.type === 'approval-shown') { const waiter = nativeWaiting.get(msg.id); if (waiter) waiter(msg.ok); return; }
       if (msg.type === 'approval-answer') { nativeAnswer(msg); return; }
       if (msg.type === 'ax-result') { const waiter = axWaiting.get(msg.id); if (waiter) { axWaiting.delete(msg.id); waiter(msg); } return; }
@@ -2306,10 +2347,14 @@
     setPaused(true);
   });
 
+  // The person pressed Stop (on the page or in the popup) or Resume (in the popup). It applies
+  // to every Safari profile Claude works in, so the bridge passes it on to the other copies.
   function setPaused(value) {
     state.paused = !!value;
+    state.pausedAt = Math.max(Date.now(), state.pausedAt + 1);
     updateBadge();
     refreshMarkers();
+    tellBridge({ type: 'stop', on: state.paused, at: state.pausedAt });
   }
 
   // ---------------------------------------------------------------- toolbar popup
@@ -2322,6 +2367,7 @@
         connected: bridge.authed,
         configured: !!(CFG.port && CFG.token),
         paused: state.paused,
+        profiles: state.profiles,
         version: MANIFEST.version,
         sessions: Array.from(state.clients.values()).filter((c) => c.attached).map((c) => ({ name: c.name, tabs: c.tabs.size })),
         sharedCount: state.shared.size,
