@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>Claufari: allow Claude to act?</title>
+<style>
+  html, body { height: 100%; }
+  body { margin: 0; padding: 22px 24px; box-sizing: border-box; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: #1c1e26; background: #fff; }
+  h1 { font-size: 13px; font-weight: 600; margin: 0 0 12px; color: #8a8d9c; letter-spacing: .02em; }
+  p { margin: 0 0 6px; }
+  #host { font-size: 19px; font-weight: 650; margin: 2px 0 10px; word-break: break-all; }
+  small { display: block; color: #6c6f80; margin-bottom: 16px; }
+  .row { display: flex; gap: 8px; }
+  button { flex: 1; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid #c9ccd8; background: #fff; color: inherit; cursor: pointer; }
+  button.primary { background: #ff8a3d; border-color: #ff8a3d; font-weight: 600; color: #1c1e26; }
+  button:disabled { opacity: .45; cursor: default; }
+  @media (prefers-color-scheme: dark) { body { color: #eef0f6; background: #1e2029; } small { color: #a9adbf; } button { background: #2a2d3a; border-color: #3c4052; } button.primary { color: #1c1e26; } }
+</style>
+</head>
+<body>
+  <h1>CLAUFARI</h1>
+  <p>Claude wants to click and type on</p>
+  <div id="host">&hellip;</div>
+  <small id="hint">Until you allow it, Claude can only read this site.</small>
+  <div class="row">
+    <button id="keep" disabled>Keep read-only</button>
+    <button id="once" disabled>Once</button>
+    <button id="always" class="primary" disabled>Always</button>
+  </div>
+  <script src="approve.js"></script>
+</body>
+</html>

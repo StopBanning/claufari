@@ -12,6 +12,7 @@ const { spawn, execFile } = require('child_process');
 const { VERSION, paths, ensureHome, readConfig } = require('./lib/config.js');
 const os = require('os');
 const { TOOLS, INSTRUCTIONS, CHROME_NAMES } = require('./lib/tools.js');
+const untrusted = require('./lib/untrusted.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const text = (t) => ({ type: 'text', text: String(t) });
@@ -205,7 +206,11 @@ async function forward(name, args) {
     return { content: [text(message)], isError: true };
   }
   const result = res.result || {};
-  const content = Array.isArray(result.content) && result.content.length ? result.content.slice() : [text('Done.')];
+  let content = Array.isArray(result.content) && result.content.length ? result.content.slice() : [text('Done.')];
+  // What a page says is data, and is labelled so.
+  if (!result.isError && !untrusted.PLAIN_TOOLS.has(name)) {
+    content = content.map((c) => (c && c.type === 'text' ? text(untrusted.wrap(c.text)) : c));
+  }
   // Files the extension produced (a recording, for instance) are written here, on the Mac.
   for (const file of Array.isArray(result.files) ? result.files : []) {
     try {

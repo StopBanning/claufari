@@ -14,7 +14,7 @@ const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const ws = require('./lib/ws.js');
-const { VERSION, paths, ensureHome, loadOrCreateConfig, hmac, safeEqual } = require('./lib/config.js');
+const { VERSION, paths, ensureHome, readConfig, loadOrCreateConfig, hmac, safeEqual } = require('./lib/config.js');
 
 const IDLE_EXIT_MS = Number(process.env.CIS_IDLE_EXIT_MS || 10 * 60 * 1000);
 const EXTENSION_ORIGINS = /^(safari-web-extension|webkit-extension):\/\//;
@@ -22,6 +22,22 @@ const P = paths();
 
 ensureHome();
 const config = loadOrCreateConfig();
+
+// Options the extension follows. The file is read again each time a Claude session connects,
+// so an edit takes effect without restarting anything. Port and secret stay as loaded.
+function currentSettings() {
+  const fresh = readConfig() || config;
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.length < 300).slice(0, 500) : []);
+  const settings = {
+    keepAlive: fresh.keepAlive !== false,
+    keepWindows: !!fresh.keepWindows,
+    // Sites Claude may act on without asking, and extra sites it may never open.
+    allowedSites: list(fresh.allowedSites),
+    neverSites: list(fresh.neverSites),
+  };
+  if (Number.isFinite(fresh.approvalWaitMs)) settings.approvalWaitMs = fresh.approvalWaitMs;
+  return settings;
+}
 
 let logStream = null;
 function log(...parts) {
@@ -82,7 +98,7 @@ function onExtensionConnection(conn, req) {
       }
       authed = true;
       clearTimeout(authTimer);
-      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: { keepAlive: config.keepAlive !== false, keepWindows: !!config.keepWindows } }));
+      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: currentSettings() }));
       if (extension && extension.conn !== conn) {
         log('a newer extension connection replaces the previous one');
         const old = extension.conn;
@@ -159,6 +175,7 @@ async function onClientMessage(client, msg) {
     client.id = String(msg.clientId || client.id);
     client.name = String(msg.name || 'client');
     sendClient(client, { type: 'hello-ok', status: statusSnapshot() });
+    sendExtension({ type: 'settings', settings: currentSettings() });
     sendExtension({ type: 'client-here', client: client.id, name: client.name });
     return;
   }

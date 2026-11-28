@@ -10,7 +10,7 @@ const os = require('os');
 const path = require('path');
 
 const DEFAULT_PORT = 47821;
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function homeDir() {
   return process.env.CIS_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'Claufari');

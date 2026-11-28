@@ -32,6 +32,7 @@
   const state = {
     clients: new Map(), // client id -> { id, name, windowId, tabs:Set<number>, attached }
     shared: new Set(), // tab ids the person shared from the toolbar
+    sharedHosts: new Map(), // shared tab id -> the site it showed when it was shared
     tabs: new Map(), // tab id -> meta
     screenshots: new Map(), // id -> { data, mimeType }
     shotSeq: 0,
@@ -76,6 +77,7 @@
   function forgetTab(tabId) {
     for (const c of state.clients.values()) c.tabs.delete(tabId);
     state.shared.delete(tabId);
+    state.sharedHosts.delete(tabId);
     state.tabs.delete(tabId);
     updateBadge();
   }
@@ -91,6 +93,7 @@
     if (replacedBy.size > 500) replacedBy.delete(replacedBy.keys().next().value);
     for (const c of state.clients.values()) if (c.tabs.delete(oldId)) c.tabs.add(newId);
     if (state.shared.delete(oldId)) state.shared.add(newId);
+    if (state.sharedHosts.has(oldId)) { state.sharedHosts.set(newId, state.sharedHosts.get(oldId)); state.sharedHosts.delete(oldId); }
     const meta = state.tabs.get(oldId);
     if (meta) { state.tabs.delete(oldId); if (!state.tabs.has(newId)) state.tabs.set(newId, meta); }
     updateBadge();
@@ -323,7 +326,7 @@
 
   // Settings the bridge sends along (config.json on this Mac): { "keepAlive": false } turns
   // off the layer that keeps background pages running.
-  const settings = { keepAlive: true, keepWindows: false };
+  const settings = { keepAlive: true, keepWindows: false, approvalWaitMs: 30000 };
 
   async function injectHook(tabId) {
     const options = { keepAlive: settings.keepAlive };
@@ -491,6 +494,7 @@
   // Runs a page action where it belongs: in the top page, or in the embedded frame that a
   // ref, a point, or the keyboard focus leads to. Positions come back in top-page pixels.
   async function act(tab, method, params, timeoutMs, kind) {
+    if (ACT_METHODS.has(method)) await recheck(tab);
     const meta = metaFor(tab.id);
     let p = Object.assign({}, params);
     let entry = null;
@@ -855,7 +859,9 @@
 
   async function afterAction(client, tab, seqBefore, lines, opened, point) {
     const notes = [];
-    if (opened) {
+    if (opened && perms.isNever(PERM.hostKey(opened))) {
+      notes.push(`The link wanted a new tab on ${PERM.hostKey(opened)}, which is on the person's never-list for Claude, so it was not opened.`);
+    } else if (opened) {
       try {
         const created = await B.tabs.create({ windowId: tab.windowId, url: opened, active: true });
         if (!state.shared.has(tab.id) || ownerOf(tab.id)) adopt(ownerOf(tab.id) || client, created.id);
@@ -869,6 +875,8 @@
     }
     const moved = await settle(tab.id, seqBefore, tab.url, tab.windowId);
     if (moved) notes.push(moved);
+    const bounced = takeBounce(tab.id);
+    if (bounced) notes.push(bounced);
     const found = await drain(tab.id);
     for (const n of dialogNotes(found)) notes.push(n);
     if (metaFor(tab.id).recording) {
@@ -1108,6 +1116,7 @@
     const seq = metaFor(tab.id).nav.seq;
     await page(tab.id, 'info'); // makes sure the page is reachable and prepared, with a clear error if not
     const LONG = 'The script did not finish within 40 s.';
+    await recheck(tab);
     let world = 'page';
     let res;
     try {
@@ -1146,6 +1155,7 @@
 
     async tabs_create(client, args) {
       const url = args.url ? normalizeUrl(args.url) : START_URL;
+      refuseNever(url);
       let tab = await ensureWindow(client, url);
       if (!tab) {
         tab = await B.tabs.create({ windowId: client.windowId, url, active: true });
@@ -1163,6 +1173,7 @@
       const tab = await scopedTab(client, args.tabId);
       if (state.shared.has(tab.id) && !client.tabs.has(tab.id)) {
         state.shared.delete(tab.id);
+        state.sharedHosts.delete(tab.id);
         hideMarker(tab.id);
         state.tabs.delete(tab.id);
         updateBadge();
@@ -1183,6 +1194,7 @@
       if (lower === 'back' || lower === 'forward') {
         const to = meta.at + (lower === 'back' ? -1 : 1);
         const wanted = to >= 0 && to < meta.trail.length ? meta.trail[to] : null;
+        if (wanted) refuseNever(wanted);
         if (!wanted) {
           return done(`There is nothing to go ${lower} to in this tab.\nStill at ${tab.url}\nTitle: ${tab.title || ''}`);
         }
@@ -1212,6 +1224,7 @@
         await B.tabs.reload(tab.id);
       } else {
         const wanted = normalizeUrl(target);
+        refuseNever(wanted);
         const updated = await B.tabs.update(tab.id, { url: wanted });
         note('navigate-requested', { tab: tab.id, returned: updated ? updated.id : null, status: updated ? updated.status : null });
         // Safari sometimes ignores a navigation (for example while the tab is still busy
@@ -1230,6 +1243,8 @@
       const lines = [`Now at ${fresh.url}`, `Title: ${fresh.title || ''}`];
       if (fresh.id !== tab.id) lines.push(`Safari gave this tab a new id: use tabId ${fresh.id} from now on (${tab.id} still works as an alias).`);
       if (outcome === 'timeout') lines.push('The page is still loading after 45 s; you can keep going or wait.');
+      const bounced = takeBounce(fresh.id);
+      if (bounced) lines.push(bounced);
       const found = await drain(fresh.id);
       await recordFrame(fresh, 'Opened ' + fresh.url, null);
       return done(lines.concat(dialogNotes(found)).join('\n'));
@@ -1403,6 +1418,9 @@
         `Extension ${MANIFEST.version} in ${navigator.userAgent.replace(/^.*?\((.*?)\).*?(Version\/[\d.]+)?.*$/, (m, os, v) => (v ? v.replace('Version/', 'Safari ') + ', ' : '') + os)}.`,
         `Website access granted in Safari: ${access}.`,
         state.paused ? 'Claude is STOPPED: the person pressed Stop. They can resume from the toolbar button.' : 'Not stopped.',
+        perms.summary().allowAll
+          ? 'Site permissions: the person switched on "Allow everything", so you may act on any site except those on their never-list.'
+          : 'Site permissions: you may read any site, but click, type, upload or run script only on sites the person allowed. The first such action on a new site asks them in Safari.',
         `Your tabs: ${tabs.length ? tabs.map((t) => `${t.tabId}${t.shared ? ' (shared)' : ''}`).join(', ') : 'none'}. Sessions attached: ${Array.from(state.clients.values()).filter((c) => c.attached).length}.`,
       ].join('\n'));
     },
@@ -1441,10 +1459,207 @@
       }
     }
     const seq = metaFor(tab.id).nav.seq;
+    await recheck(tab);
     const r = await page(tab.id, 'uploadCommit', Object.assign({ ids }, params), 30000, frameId);
     const how = r.how === 'drop' ? `Dropped onto ${r.target}` : `Attached to ${r.target}`;
     return afterAction(client, tab, seq, [`${how}: ${r.files.join(', ')}.`]);
   }
+
+
+  // ---------------------------------------------------------------- site permissions
+  //
+  // Claude may read any site. Acting (click, type, key, drag, form_input, uploads,
+  // javascript_tool) needs the person's yes for that site, given by a real click in a window
+  // that belongs to the extension. Sites on the never-list are not opened at all.
+
+  const PERM = globalThis.CISPermissions;
+  const perms = PERM.create({ storage: B.storage.local, secret: CFG.token, subtle: crypto.subtle });
+  const permsReady = perms.load().catch(() => false);
+  // Where Safari offers it, keep page content scripts out of extension storage altogether.
+  try { if (B.storage.local.setAccessLevel) Promise.resolve(B.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })).catch(() => {}); } catch (e) { /* not offered */ }
+
+  const APPROVE_URL = B.runtime.getURL('approve.html');
+  const POPUP_URL = B.runtime.getURL('popup.html');
+  const ACT_METHODS = new Set(['click', 'type', 'key', 'drag', 'formInput']);
+  const NO_TAB_TOOLS = new Set(['tabs_context', 'tabs_create', 'tabs_close', 'safari_status']);
+  const approvals = new Map(); // site -> { id, host, windowId, waiters:Set<function> }
+  const bounces = new Map(); // tab id -> note for the next tool result
+
+  const keptText = (host) => `The person chose to keep ${host} read-only, so nothing was done. You can still read the page. Do not retry; tell them if this blocks the task.`;
+  const waitingText = (host) => `${host} is read-only for you until the person at the Mac allows it. A window in Safari is asking them now and they have not answered yet, so nothing was done. ` +
+    'Tell them, and try again when they say they have answered. (They can also answer from the Claufari toolbar button.)';
+  const neverText = (host) => `${host} is on the person's never-list for Claude, so it was not opened and nothing was done there. Do not look for another way in; tell them if the task needs it.`;
+
+  function applySettings(incoming) {
+    if (!incoming || typeof incoming !== 'object') return;
+    settings.keepAlive = incoming.keepAlive !== false;
+    settings.keepWindows = !!incoming.keepWindows;
+    const wait = Number(incoming.approvalWaitMs);
+    settings.approvalWaitMs = Number.isFinite(wait) && wait >= 500 && wait <= 120000 ? wait : 30000;
+    perms.setFileGrants(incoming.allowedSites);
+    perms.setFileNever(incoming.neverSites);
+  }
+
+  function refuseNever(url) {
+    const host = PERM.hostKey(url);
+    if (host && perms.isNever(host)) throw new ToolError(neverText(host));
+  }
+
+  function takeBounce(tabId) {
+    const id = currentId(tabId);
+    const text = bounces.get(id) || bounces.get(tabId) || '';
+    bounces.delete(id);
+    bounces.delete(tabId);
+    return text;
+  }
+
+  // A tab in Claude's scope has landed on a never-listed site (a redirect, a link, history).
+  // Claude's own tab goes back to the start page. A tab the person shared is theirs: it stays
+  // where it is and stops being shared.
+  function bounceIfNever(tabId, url) {
+    const host = PERM.hostKey(url);
+    if (!host || !perms.isNever(host)) return false;
+    note('never-list', { tab: tabId, shared: state.shared.has(tabId) && !ownerOf(tabId) });
+    if (state.shared.has(tabId) && !ownerOf(tabId)) {
+      state.shared.delete(tabId);
+      state.sharedHosts.delete(tabId);
+      hideMarker(tabId);
+      state.tabs.delete(tabId);
+      updateBadge();
+      return true;
+    }
+    bounces.set(tabId, `The page went to ${host}, which is on the person's never-list for Claude, so the tab was sent back to Claude's start page.`);
+    if (bounces.size > 50) bounces.delete(bounces.keys().next().value);
+    B.tabs.update(tabId, { url: START_URL }).catch(() => {});
+    return true;
+  }
+
+  const sharedHere = (tab, host) => state.shared.has(tab.id) && state.sharedHosts.get(tab.id) === host;
+
+  async function openApproval(host) {
+    let entry = approvals.get(host);
+    if (entry) return entry;
+    entry = { id: hex(crypto.getRandomValues(new Uint8Array(8))), host, windowId: null, waiters: new Set() };
+    approvals.set(host, entry);
+    const data = { url: `${APPROVE_URL}?id=${entry.id}`, type: 'popup', width: 460, height: 250, focused: true };
+    let win = null;
+    try { win = await B.windows.create(data); } catch (e) {
+      try { delete data.type; win = await B.windows.create(data); } catch (e2) { win = null; }
+    }
+    entry.windowId = win ? win.id : null;
+    note('approval-opened', { window: entry.windowId });
+    return entry;
+  }
+
+  function settleApproval(host, choice) {
+    const entry = approvals.get(host);
+    if (!entry) return;
+    approvals.delete(host);
+    for (const waiter of Array.from(entry.waiters)) waiter(choice);
+    if (entry.windowId != null) B.windows.remove(entry.windowId).catch(() => {});
+  }
+
+  function approvalWindowClosed(windowId) {
+    for (const entry of approvals.values()) {
+      if (entry.windowId !== windowId) continue;
+      entry.windowId = null;
+      settleApproval(entry.host, 'none'); // closed without a choice: that is not a no
+      return;
+    }
+  }
+
+  // The person's answer, from the approval window or from the toolbar popup.
+  async function decide(host, choice) {
+    if (!host) return;
+    // The answer is for the sessions still waiting on this site, not for one already allowed.
+    const clients = perms.askers(host).filter((id) => perms.mode(host, id) !== 'full');
+    if (choice === 'always') await perms.grant(host, 'always', clients);
+    else if (choice === 'once') await perms.grant(host, 'once', clients);
+    else if (choice === 'keep') perms.keep(host, clients);
+    else return;
+    note('approval-answer', { choice });
+    settleApproval(host, choice);
+  }
+
+  async function gate(client, tab, tool, args) {
+    if (PERM.kindOf(tool, args) !== 'act') return;
+    const host = PERM.hostKey(tab.url);
+    if (!host) return;
+    const meta = metaFor(tab.id);
+    if (sharedHere(tab, host)) { meta.actHost = host; return; }
+    let mode = perms.mode(host, client.id);
+    if (mode === 'read') {
+      perms.noteAsked(host, client.id);
+      const entry = await openApproval(host);
+      await new Promise((resolve) => {
+        const waiter = () => { clearTimeout(timer); entry.waiters.delete(waiter); resolve(); };
+        const timer = setTimeout(waiter, settings.approvalWaitMs);
+        entry.waiters.add(waiter);
+      });
+      mode = perms.mode(host, client.id);
+      if (mode === 'read') throw new ToolError(waitingText(host));
+    }
+    if (mode === 'kept') throw new ToolError(keptText(host));
+    meta.actHost = host;
+  }
+
+  // Runs right before an action is handed to the page: the tab must still be on the site the
+  // check was made for. A page that moves somewhere else in between is caught here.
+  async function recheck(tab) {
+    const id = currentId(tab.id);
+    const now = await tabOrNull(id);
+    const host = now ? PERM.hostKey(now.url) : '';
+    if (!host) return;
+    if (perms.isNever(host)) throw new ToolError(neverText(host));
+    if (metaFor(id).actHost !== host) {
+      throw new ToolError(`The tab is now on ${host}, not the site the action was allowed for, so nothing was done. Read the page again before acting.`);
+    }
+  }
+
+  async function precheck(client, tool, args) {
+    await permsReady;
+    if (NO_TAB_TOOLS.has(tool)) return;
+    if (tool === 'computer' && args.action === 'wait') return;
+    let tab;
+    try { tab = await scopedTab(client, args.tabId); } catch (e) { return; } // the tool explains its own tab errors
+    if (tool !== 'navigate') {
+      const host = PERM.hostKey(tab.url);
+      if (host && perms.isNever(host)) { bounceIfNever(tab.id, tab.url); throw new ToolError(neverText(host)); }
+    }
+    await gate(client, tab, tool, args);
+  }
+
+  // Messages from the extension's own pages. A web page's content script can also send
+  // messages, so the sender's address decides what is accepted: only approve.html may answer
+  // an approval, and only popup.html may change anything else.
+  B.runtime.onMessage.addListener((msg, sender) => {
+    if (!msg || typeof msg.type !== 'string') return undefined;
+    const from = String((sender && sender.url) || '');
+    if (msg.type === 'cis-approval-info' && from.startsWith(APPROVE_URL)) {
+      const entry = Array.from(approvals.values()).find((e) => e.id === msg.id);
+      return Promise.resolve(entry ? { host: entry.host } : { host: '' });
+    }
+    if (msg.type === 'cis-approval-answer' && from.startsWith(APPROVE_URL)) {
+      const entry = Array.from(approvals.values()).find((e) => e.id === msg.id);
+      if (!entry || !['once', 'always', 'keep'].includes(msg.choice)) return Promise.resolve({ ok: false });
+      return decide(entry.host, msg.choice).then(() => ({ ok: true }));
+    }
+    if (msg.type === 'cis-perm' && (from.startsWith(POPUP_URL) || (msg.op === 'state' && from.startsWith(START_URL)))) {
+      return (async () => {
+        await permsReady;
+        const host = PERM.hostKey('https://' + String(msg.host || '').replace(/^[a-z]+:\/\//i, ''));
+        if (from.startsWith(POPUP_URL)) {
+          if (msg.op === 'decide') await decide(host, msg.choice);
+          else if (msg.op === 'revoke' && host) await perms.revoke(host);
+          else if (msg.op === 'allowAll') await perms.setAllowAll(!!msg.on);
+          else if (msg.op === 'addNever' && host) await perms.addNever(host);
+          else if (msg.op === 'removeNever' && host) await perms.removeNever(host);
+        }
+        return perms.summary();
+      })();
+    }
+    return undefined;
+  });
 
   // ---------------------------------------------------------------- bridge connection
 
@@ -1471,6 +1686,7 @@
       if (!fn) throw new ToolError(`The Safari extension has no tool named "${msg.tool}".`);
       if (state.paused && msg.tool !== 'safari_status' && msg.tool !== 'tabs_context') throw new ToolError(PAUSED_TEXT);
       state.lastActivity = Date.now();
+      await precheck(client, msg.tool, msg.args || {});
       if (!READ_ONLY_TOOLS.has(msg.tool)) await armEarly();
       const result = await fn(client, msg.args || {});
       reply(ws, msg.id, true, result);
@@ -1507,13 +1723,11 @@
         bridge.authed = true;
         bridge.attempt = 0;
         bridge.since = Date.now();
-        if (msg.settings && typeof msg.settings === 'object') {
-          settings.keepAlive = msg.settings.keepAlive !== false;
-          settings.keepWindows = !!msg.settings.keepWindows;
-        }
+        applySettings(msg.settings);
         return;
       }
       if (!bridge.authed) return;
+      if (msg.type === 'settings') { applySettings(msg.settings); return; }
       if (msg.type === 'request') handleRequest(ws, msg);
       else if (msg.type === 'client-here') clientFor(String(msg.client), msg.name);
       else if (msg.type === 'client-gone') releaseClient(String(msg.client));
@@ -1540,6 +1754,7 @@
     const client = state.clients.get(id);
     if (!client) return;
     detach(client);
+    perms.dropClient(id);
     const windowId = client.windowId;
     const tabs = new Set(client.tabs);
     for (const tabId of client.tabs) if (!state.shared.has(tabId)) state.tabs.delete(tabId);
@@ -1577,6 +1792,7 @@
 
   B.windows.onRemoved.addListener((windowId) => {
     for (const client of state.clients.values()) if (client.windowId === windowId) client.windowId = null;
+    approvalWindowClosed(windowId);
   });
 
   // A tab that appears inside one of Claude's windows (a link the page opened, or one the
@@ -1617,6 +1833,7 @@
     let host = '';
     try { host = new URL(d.url).host; } catch (e) { /* keep empty */ }
     if (host !== meta.host) { meta.console = []; meta.network = []; meta.dialogs = []; meta.dialogPolicy = null; meta.host = host; }
+    if (bounceIfNever(d.tabId, d.url)) return;
     noteVisit(d.tabId, d.url);
     // Get the recorder in as early as Safari allows, so startup logs and dialogs are caught.
     if (/^https?:/i.test(d.url)) {
@@ -1686,18 +1903,25 @@
         version: MANIFEST.version,
         sessions: Array.from(state.clients.values()).filter((c) => c.attached).map((c) => ({ name: c.name, tabs: c.tabs.size })),
         sharedCount: state.shared.size,
-        tab: active ? { id: active.id, title: active.title || '', shared: state.shared.has(active.id), claudes: !!owner, scriptable: /^https?:/i.test(active.url || '') } : null,
+        tab: active ? { id: active.id, title: active.title || '', shared: state.shared.has(active.id), claudes: !!owner, scriptable: /^https?:/i.test(active.url || ''), never: perms.isNever(PERM.hostKey(active.url || '')) } : null,
       };
     },
     setPaused,
-    share(tabId) {
+    async share(tabId) {
+      const tab = await tabOrNull(tabId);
+      const host = tab ? PERM.hostKey(tab.url) : '';
+      if (!host || perms.isNever(host)) return false;
       state.shared.add(tabId);
+      // Sharing is the person's own click: Claude may act in this tab on the site it shows now.
+      state.sharedHosts.set(tabId, host);
       metaFor(tabId);
       updateBadge();
       showMarker(tabId);
+      return true;
     },
     unshare(tabId) {
       state.shared.delete(tabId);
+      state.sharedHosts.delete(tabId);
       if (!ownerOf(tabId)) { hideMarker(tabId); state.tabs.delete(tabId); }
       updateBadge();
     },
