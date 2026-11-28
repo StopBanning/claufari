@@ -1470,13 +1470,26 @@ class Rig {
       const until = async (test, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await test()) return true; await sleep(250); } return !!(await test()); };
       const baseOf = (r) => (r.events.find((ev) => ev.event === 'extension-loaded') || {}).baseURL || '';
       const centreIn = async (r, urlPart, selector) => (await r.eval(urlPart, `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e || e.hidden) return null; e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`)).value;
-      const pressIn = async (r, selector) => { const p = await centreIn(r, 'popup.html', selector); const t = await r.tabFor('popup.html'); if (!p || t == null) return false; await r.cmd({ cmd: 'click', tab: t, x: p[0], y: p[1] }); await sleep(700); return true; };
+      const popupText = async (r) => (await r.eval('popup.html', "document.getElementById('line').textContent + ' | ' + document.getElementById('pause').textContent")).value || '';
+      // A real click in the popup. Stop and Resume redraw the popup, so for those it waits
+      // until the button has changed (on a busy Mac a click can land before the popup is ready).
+      const pressIn = async (r, selector) => {
+        const p = await centreIn(r, 'popup.html', selector);
+        const t = await r.tabFor('popup.html');
+        if (!p || t == null) return false;
+        const before = await popupText(r);
+        await r.cmd({ cmd: 'click', tab: t, x: p[0], y: p[1] });
+        if (selector === '#pause') return until(async () => (await popupText(r)) !== before, 5000);
+        await sleep(700);
+        return true;
+      };
       // The person's toolbar popup in one profile, freshly drawn.
       const popupIn = async (r) => {
         if ((await r.tabFor('popup.html')) == null) await r.cmd({ cmd: 'open', url: baseOf(r) + 'popup.html' });
         else await r.eval('popup.html', 'location.reload(); 1');
-        await sleep(900);
-        return (await r.eval('popup.html', "document.getElementById('line').textContent + ' | ' + document.getElementById('pause').textContent")).value || '';
+        await sleep(300);
+        await until(async () => { const s = await popupText(r); return !/Checking/.test(s) && !/\| $/.test(s); }, 8000);
+        return popupText(r);
       };
       const rigTabs = async (r, part) => ((await r.cmd({ cmd: 'tabs' })).tabs || []).filter((t) => !part || t.url.includes(part));
       let rig2 = null;
