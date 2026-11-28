@@ -227,8 +227,18 @@ class Rig {
       tab = parsed.tabs[0].tabId;
       const foreign = await mcp.tool('navigate', { tabId: 987654, url: U('/form.html') });
       check('a tab outside the scope is refused', foreign.isError && /not one of your tabs/.test(foreign.text), foreign.text);
+      // Claude's start page is a page of the extension itself. A script there could load the
+      // toolbar popup's page into the same tab and switch on "Allow everything" without the
+      // person (it did, before this was closed). Claude's tools work only in websites.
       const blank = await mcp.tool('read_page', { tabId: tab });
-      check('the blank start page is harmless to read', /start page/.test(blank.text) || /This window belongs to Claude/.test(blank.text), blank.text);
+      check('the blank start page is not read: Claude\'s tools work only in websites', blank.isError && /start page/.test(blank.text) && !/This window belongs to Claude/.test(blank.text), blank.text);
+      const hijack = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "location.href = browser.runtime.getURL('popup.html'); 'moved'" });
+      check('... and no script runs there', hijack.isError && /start page/.test(hijack.text), hijack.text);
+      await sleep(500);
+      const still = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs.find((t) => t.tabId === tab);
+      check('... so the tab is still on the start page, not the popup\'s', !!still && /start\.html$/.test(still.url), JSON.stringify(still));
+      const pressed = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: [200, 200] });
+      check('... and clicks there are refused too', pressed.isError && /start page/.test(pressed.text), pressed.text);
       const nav = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
       check('navigate loads the page', !nav.isError && /Title: Test form/.test(nav.text), nav.text);
       console.log(`      (navigate took ${nav.ms} ms)`);
