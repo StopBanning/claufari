@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (28 Nov 2026)
 
 - **Install in one line.** `curl -fsSL .../scripts/get.sh | bash` checks for Node and Apple's
   command line tools first, downloads the source, builds, installs and starts setup.
