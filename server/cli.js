@@ -12,6 +12,7 @@
 //   claufari <tool> '<json arguments>'    call a tool with JSON arguments
 //   claufari --session NAME <tool> ...    use a separate Safari window (default session: "default")
 //   claufari done                         finished: close this session's Safari window now
+//   claufari doctor                       check the whole setup and say how to fix what is wrong
 //
 // Each command is a separate process, so the bridge keeps the session's Safari window for ten
 // minutes after the last command. Screenshots are saved to a file and the path is printed.
@@ -35,6 +36,7 @@ function usage() {
     '  claufari tools [name]                list the tools, or show one tool\'s arguments',
     '  claufari --session NAME <tool> ...   a separate Safari window for another task',
     '  claufari done                        finished: close this session\'s Safari window now',
+    '  claufari doctor                      check the whole setup and say how to fix what is wrong',
     '',
     'Start with:  claufari tabs_context createIfEmpty=true',
     'Then:        claufari navigate url=...   claufari read_page   claufari find query="search box"',
@@ -151,6 +153,12 @@ async function main(argv) {
   const name = args.shift();
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(usage()); return 0; }
   if (name === 'tools') { console.log(describe(args[0])); return 0; }
+  if (name === 'doctor') {
+    const doctor = require('./doctor.js');
+    const report = doctor.format(await doctor.diagnose());
+    console.log(report.text);
+    return report.failed ? 1 : 0;
+  }
   pruneImages();
   if (name === 'done') {
     // Connecting once more without asking to be kept tells the bridge this session is over:

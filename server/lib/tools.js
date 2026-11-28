@@ -267,6 +267,20 @@ const TOOLS = [
     },
   },
   {
+    name: 'wait_for',
+    description: 'Wait until some text is on the page, or until some text has left it, instead of guessing with a fixed wait. Matching ignores case and looks into every frame. Returns as soon as the condition holds; fails after the timeout. Clicks and other actions already wait for the page to go quiet and for the requests they started, so use this for things that take longer: a job that finishes later, a spinner that has to go away.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId,
+        text: { type: 'string', description: 'Wait until this text is on the page.' },
+        textGone: { type: 'string', description: 'Wait until this text is no longer on the page.' },
+        timeout: { type: 'number', description: 'Seconds to wait at most (default 10, maximum 30).' },
+      },
+      required: ['tabId'],
+    },
+  },
+  {
     name: 'safari_status',
     description: 'Check whether the Safari extension is connected and working, and get exact steps to fix it when it is not.',
     inputSchema: { type: 'object', properties: { trace: { type: 'boolean', description: 'Return the extension\'s recent event trace (tab ids and event names only) for troubleshooting.' } } },

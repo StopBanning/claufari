@@ -35,7 +35,7 @@ trademark.
 An MCP server with these tools: `navigate`, `computer`, `read_page`, `find`, `form_input`,
 `get_page_text`, `javascript_tool`, `tabs_context`, `tabs_create`, `tabs_close`,
 `read_console_messages`, `read_network_requests`, `resize_window`, `file_upload`,
-`upload_image`, `gif_creator`, `browser_batch`, `browser_dialogs`, `safari_status`.
+`upload_image`, `gif_creator`, `browser_batch`, `browser_dialogs`, `wait_for`, `safari_status`.
 
 - Claude works in its own Safari window, in the background. It never takes focus and works
   while Safari is hidden.
@@ -48,6 +48,9 @@ An MCP server with these tools: `navigate`, `computer`, `read_page`, `find`, `fo
   from other sites.
 - Pages in a hidden window keep running: Safari freezes timers, animation frames and CSS
   animations there, and a small in-page layer restores them.
+- Actions wait for the page: a click returns once the page has stopped changing and the
+  requests it started have come back, and its result says if it caused a console error or a
+  failed request. `wait_for` waits for text to appear or go away when something takes longer.
 - `confirm()` and `prompt()` are answered Cancel unless Claude first asks for OK with
   `browser_dialogs`. Password and card fields never show their values.
 
@@ -143,6 +146,10 @@ claude mcp add claufari -s user -- node "$HOME/Applications/Claufari.app/Content
 
 Then, in Safari > Settings > Extensions, tick **Claufari** and choose which websites it may
 use. Start a new Claude session; the tools appear as `mcp__claufari__*`.
+
+If something does not work, run `claufari doctor`. It checks each link of the chain (the app
+and its signature, Safari's switch, the bridge, website access, the Claude Code registration)
+and says how to fix the first thing that is wrong. It only looks; it changes nothing.
 
 `scripts/install.sh` creates a random secret for this Mac in
 `~/Library/Application Support/Claufari/config.json` and builds it into the extension, so

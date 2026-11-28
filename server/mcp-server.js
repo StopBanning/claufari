@@ -20,6 +20,8 @@ const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 const FROM_CHROME_NAME = Object.fromEntries(Object.entries(CHROME_NAMES).map(([ours, theirs]) => [theirs, ours]));
 const USE_CHROME_NAMES = !!process.env.CIS_CHROME_NAMES;
+// Tools that never change a page or the browser. Clients may use this to ask less often.
+const ONLY_READS = new Set(['tabs_context', 'read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'wait_for', 'safari_status']);
 const LISTED_TOOLS = USE_CHROME_NAMES ? TOOLS.map((t) => (CHROME_NAMES[t.name] ? { ...t, name: CHROME_NAMES[t.name] } : t)) : TOOLS;
 
 // ---------------------------------------------------------------- hub connection
@@ -156,6 +158,7 @@ function toolTimeout(name, args) {
   if (name === 'javascript_tool') return 50000;
   if (name === 'file_upload' || name === 'upload_image') return 90000;
   if (name === 'gif_creator') return 180000;
+  if (name === 'wait_for') return Math.min(Math.max(Number(args && args.timeout) || 10, 0.5), 30) * 1000 + 20000;
   return 60000;
 }
 
@@ -326,7 +329,7 @@ async function handle(msg) {
       return;
     }
     case 'ping': return reply({});
-    case 'tools/list': return reply({ tools: LISTED_TOOLS });
+    case 'tools/list': return reply({ tools: LISTED_TOOLS.map((t) => ({ ...t, annotations: { readOnlyHint: ONLY_READS.has(FROM_CHROME_NAME[t.name] || t.name) } })) });
     case 'tools/call': {
       const name = params && params.name;
       const args = params && params.arguments;
