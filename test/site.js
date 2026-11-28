@@ -206,6 +206,54 @@ window.seen = [];
 for (const id of ['plain', 'jump', 'tile', 'box', 'choose']) for (const type of ['mousedown', 'mouseup', 'click', 'focus', 'input']) document.getElementById(id).addEventListener(type, (e) => window.seen.push(id + ' ' + type + ' ' + (e.isTrusted ? 'real' : 'scripted')));
 </script></body></html>`;
 
+// A small made-up shop, used for the picture at the top of the README. Everything on it is
+// ours: no real site's content appears in the repository.
+const DEMO = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Lakeside Bakery: order for pickup</title>
+<style>
+  body { margin: 0; font: 16px/1.5 "Avenir Next", "Segoe UI", sans-serif; color: #2b2622; background: #fbf7f0; }
+  header { display: flex; align-items: baseline; gap: 28px; padding: 22px 56px; border-bottom: 1px solid #e6dccb; background: #fffdf9; }
+  header b { font: 600 24px/1 "Iowan Old Style", Georgia, serif; letter-spacing: 0.01em; }
+  header a { color: #6b5f52; text-decoration: none; font-size: 15px; }
+  main { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 48px; padding: 40px 56px; max-width: 1120px; }
+  h1 { font: 600 38px/1.15 "Iowan Old Style", Georgia, serif; margin: 0 0 10px; }
+  .lede { color: #6b5f52; margin: 0 0 26px; max-width: 34em; }
+  .loaf { display: flex; gap: 16px; align-items: center; padding: 14px 0; border-top: 1px solid #e6dccb; }
+  .loaf i { width: 54px; height: 54px; border-radius: 50% 50% 46% 46%; background: #c98b4a; flex: none; box-shadow: inset -6px -8px 0 rgba(0,0,0,0.12); }
+  .loaf:nth-of-type(2) i { background: #8a5a36; } .loaf:nth-of-type(3) i { background: #e0b874; }
+  .loaf div { flex: 1; } .loaf small { color: #6b5f52; display: block; }
+  .loaf span { font-variant-numeric: tabular-nums; }
+  form { background: #fffdf9; border: 1px solid #e6dccb; border-radius: 14px; padding: 26px 28px; align-self: start; }
+  form h2 { font: 600 20px/1.2 "Iowan Old Style", Georgia, serif; margin: 0 0 16px; }
+  label { display: block; font-size: 14px; color: #6b5f52; margin: 12px 0 4px; }
+  input, select { width: 100%; box-sizing: border-box; font: inherit; padding: 9px 11px; border: 1px solid #cfc3b0; border-radius: 8px; background: #fff; color: inherit; }
+  aside { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; border-top: 1px solid #e6dccb; padding-top: 26px; color: #6b5f52; font-size: 15px; }
+  aside b { display: block; color: #2b2622; font: 600 17px/1.6 "Iowan Old Style", Georgia, serif; }
+  button { margin-top: 20px; width: 100%; font: 600 16px/1 inherit; padding: 13px; border: 0; border-radius: 9px; background: #2b2622; color: #fbf7f0; }
+</style></head><body>
+<header><b>Lakeside Bakery</b><a href="#bread">Bread</a><a href="#pastry">Pastry</a><a href="#hours">Hours</a></header>
+<main>
+  <section>
+    <h1>Order today, pick up warm tomorrow.</h1>
+    <p class="lede">We bake from four in the morning. Tell us what to set aside and when you will come by.</p>
+    <div class="loaf"><i></i><div>Country sourdough<small>Wheat and rye, 800 g</small></div><span>7.50</span></div>
+    <div class="loaf"><i></i><div>Dark seeded rye<small>Sunflower, flax, caraway</small></div><span>8.00</span></div>
+    <div class="loaf"><i></i><div>Butter brioche<small>Six rolls</small></div><span>6.00</span></div>
+  </section>
+  <form onsubmit="return false">
+    <h2>Your order</h2>
+    <label for="name">Name</label><input id="name" type="text" autocomplete="off">
+    <label for="what">What should we set aside?</label>
+    <select id="what"><option>Country sourdough</option><option>Dark seeded rye</option><option>Butter brioche</option></select>
+    <label for="when">Pickup time</label><input id="when" type="text" placeholder="e.g. 8:30" autocomplete="off">
+    <button id="place" type="submit">Place order</button>
+  </form>
+  <aside>
+    <div><b>Hours</b>Tuesday to Sunday<br>7:00 to 14:00, or until the shelves are empty</div>
+    <div><b>Find us</b>12 Harbour Lane<br>Two doors down from the ferry</div>
+    <div><b>This week</b>Walnut loaf on Thursday<br>Cardamom buns all weekend</div>
+  </aside>
+</main></body></html>`;
+
 function start() {
   const hits = [];
   let innerOrigin = '';
@@ -224,6 +272,7 @@ function start() {
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });
     if (url === '/csp.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(CSP_JS); }
+    if (url === '/demo.html') return html(DEMO);
     if (url === '/slow.html') return html(SLOW);
     if (url === '/api/slow') { setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true })); }, 900); return undefined; }
     if (url === '/api/missing') { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{}'); }
