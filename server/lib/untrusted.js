@@ -22,6 +22,6 @@ function unwrap(text) {
 }
 
 // Tools whose results are the extension's own words, not a page's.
-const PLAIN_TOOLS = new Set(['safari_status', 'browser_dialogs', 'resize_window', 'gif_creator']);
+const PLAIN_TOOLS = new Set(['safari_status', 'browser_dialogs', 'resize_window', 'gif_creator', 'list_connected_browsers', 'select_browser', 'switch_browser']);
 
 module.exports = { wrap, unwrap, PLAIN_TOOLS, LABEL, OPEN, CLOSE };

@@ -2,14 +2,22 @@
 
 ## Unreleased
 
+- **Choose the Safari profile.** Name each profile and tick "Claude starts here" from its
+  toolbar button. Claude gets the tools Claude in Chrome has for picking a browser:
+  `list_connected_browsers`, `select_browser`, and `switch_browser`, which asks you to click
+  "Use this profile" in the profile you want. A session's own server remembers its profile,
+  so a bridge restart no longer moves it.
+- **The popup's switches answer only a real click.** In WebKit a script's click on a
+  checkbox fires a "change" event marked as trusted (measured), and "Allow everything"
+  listened for that. Web pages and Claude cannot run script in the popup, so they could not
+  use it, but the switch now answers the click itself.
 - **Two Safari profiles no longer fight.** Safari runs a separate copy of the extension in
   each profile where it is turned on. Two copies used to push each other off the bridge
   about once a second (13 times in 10 seconds in the test rig), failing actions and sending
   them into the wrong profile. Now each copy keeps its own connection and each Claude session
   stays in one profile; if that profile's copy goes away, the session is told so before it
   continues in another. Stop and "Close everything Claude has open" apply to every profile.
-  Choosing which profile Claude works in is not there yet. See
-  [docs/design/safari-profiles.md](docs/design/safari-profiles.md).
+  See [docs/design/safari-profiles.md](docs/design/safari-profiles.md).
 - **The bridge notices an extension that left without closing the connection** (its
   process quit). It used to keep sending it requests, each waiting 60 seconds.
 - Stop now survives an extension reload: a copy that reconnects learns it was stopped.

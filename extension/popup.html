@@ -36,6 +36,10 @@
   <h1>Claufari</h1>
   <div class="row"><span class="dot" id="dot"></span><span id="line">Checking&hellip;</span></div>
   <p id="detail"></p>
+  <div id="pickBox" hidden>
+    <p id="pickText"></p>
+    <button id="pickHere" class="primary">Use this profile</button>
+  </div>
   <button id="pause" class="primary" hidden></button>
   <button id="share" hidden></button>
   <button id="closeAll" hidden>Close everything Claude has open</button>
@@ -43,6 +47,13 @@
   <div id="askedBox" hidden>
     <h2>Claude is asking to act on</h2>
     <div id="asked"></div>
+  </div>
+
+  <div id="profileBox" hidden>
+    <h2>This Safari profile</h2>
+    <p id="profileNow"></p>
+    <input type="text" id="profileName" maxlength="40" placeholder="Give it a name, then Return" autocomplete="off" spellcheck="false">
+    <label class="switch"><input type="checkbox" id="profileDefault"> Claude starts here</label>
   </div>
 
   <h2>Sites Claude may act on</h2>

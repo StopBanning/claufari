@@ -101,7 +101,158 @@ function waitUntil(test, ms) {
 
 function copiesChanged() {
   for (const w of [...copyWaiters]) w.check();
-  sendAll({ type: 'profiles', count: liveCopies().length });
+  sendProfileInfo();
+}
+
+// ---------------------------------------------------------------- choosing the profile
+//
+// Safari tells an extension nothing about its profile's name, so the person names each copy
+// from that profile's toolbar button, and can mark the one Claude starts in. Until named, a
+// copy is "Profile 1", "Profile 2"... in the order the bridge first met them. Kept in a file
+// of its own that only the bridge writes, so it never races the settings file.
+const PROFILES_FILE = path.join(P.home, 'profiles.json');
+const NAME_RE = /^[a-f0-9]{32}$/;
+const cleanLabel = (v) => String(v || '').replace(/[\u0000-\u001f\u007f<>"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+
+function loadProfiles() {
+  const empty = { default: null, labels: {}, numbers: {} };
+  try {
+    const d = JSON.parse(fs.readFileSync(PROFILES_FILE, 'utf8'));
+    const out = { default: NAME_RE.test(String(d.default || '')) ? d.default : null, labels: {}, numbers: {} };
+    for (const [k, v] of Object.entries(d.labels || {})) if (NAME_RE.test(k) && cleanLabel(v)) out.labels[k] = cleanLabel(v);
+    for (const [k, v] of Object.entries(d.numbers || {})) if (NAME_RE.test(k) && Number.isInteger(v) && v > 0) out.numbers[k] = v;
+    return out;
+  } catch (e) { return empty; }
+}
+
+let profiles = loadProfiles();
+
+function saveProfiles() {
+  try {
+    fs.writeFileSync(PROFILES_FILE + '.tmp', JSON.stringify(profiles, null, 2) + '\n', { mode: 0o600 });
+    fs.renameSync(PROFILES_FILE + '.tmp', PROFILES_FILE);
+  } catch (e) { log('could not save profile names', String(e)); }
+}
+
+function numberFor(key) {
+  if (!NAME_RE.test(key)) return 0;
+  if (!profiles.numbers[key]) {
+    profiles.numbers[key] = Math.max(0, ...Object.values(profiles.numbers)) + 1;
+    saveProfiles();
+  }
+  return profiles.numbers[key];
+}
+
+function profileName(key) {
+  if (!NAME_RE.test(String(key))) return 'Safari';
+  return profiles.labels[key] || `Profile ${numberFor(key)}`;
+}
+
+// Where a session that has not used Safari yet will start.
+function startingCopy(clientId) {
+  const live = liveCopies();
+  if (!live.length) return null;
+  return live.find((c) => recordNames(records.get(c.key), clientId))
+    || live.find((c) => c.key === profiles.default)
+    || live[0];
+}
+
+// Each session's own server remembers its profile and says so again after a bridge restart,
+// so a restart cannot move a session silently.
+function setHome(clientId, key) {
+  homes.set(clientId, key);
+  for (const c of clients) if (c.id === clientId) sendClient(c, { type: 'home', copy: key });
+}
+
+// Sessions waiting for the person to pick a profile (switch_browser): ask id -> entry.
+const asks = new Map();
+
+function sendProfileInfo() {
+  const live = liveCopies();
+  const asking = Array.from(asks.values()).map((a) => ({ id: a.id, session: a.sessionName }));
+  for (const copy of live) {
+    sendTo(copy, { type: 'profile-info', count: live.length, name: profileName(copy.key), label: profiles.labels[copy.key] || '', isDefault: profiles.default === copy.key, asks: asking });
+  }
+}
+
+function settleAsk(id, key) {
+  const ask = asks.get(id);
+  if (!ask) return;
+  asks.delete(id);
+  clearTimeout(ask.timer);
+  ask.resolve(key || null);
+  sendProfileInfo();
+}
+
+function profileList(clientId) {
+  const mine = homes.get(clientId);
+  const start = mine ? null : startingCopy(clientId);
+  return liveCopies().map((c) => ({
+    deviceId: c.key,
+    name: profileName(c.key),
+    inUse: c.key === mine,
+    ...(start && c.key === start.key ? { startsHere: true } : {}),
+    claudeStartsHere: profiles.default === c.key,
+  }));
+}
+
+const PROFILE_TOOLS = new Set(['list_connected_browsers', 'select_browser', 'switch_browser']);
+
+async function profileTool(client, msg) {
+  const done = (textOut, isError) => sendClient(client, { type: 'result', id: msg.id, ok: true, result: { content: [{ type: 'text', text: textOut }], isError: !!isError } });
+  if (!(await waitUntil(extensionReady, Math.min(Number(msg.waitMs) || 0, 30000)))) {
+    sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'not-connected', message: 'The Safari extension is not connected to the bridge.' } });
+    return;
+  }
+  const args = msg.args || {};
+  const live = liveCopies();
+  const mine = homes.get(client.id);
+  const start = startingCopy(client.id) || live[0];
+  const here = mine && copies.get(mine) ? `This session works in "${profileName(mine)}".` : `This session has not used Safari yet; it will start in "${profileName(start && start.key)}".`;
+
+  if (msg.tool === 'list_connected_browsers') {
+    const list = profileList(client.id);
+    done(`Safari profiles where Claufari is turned on. Each has its own sign-ins, tabs and site permissions; names are the ones the user gave them from the toolbar button. ${here}\n`
+      + JSON.stringify({ browsers: list }, null, 1)
+      + (list.length > 1 ? '\nTo work in another profile, call select_browser with its deviceId; to let the user pick in Safari, call switch_browser.' : ''));
+    return;
+  }
+
+  if (msg.tool === 'select_browser') {
+    const want = String(args.deviceId || '').trim();
+    const named = live.filter((c) => profileName(c.key).toLowerCase() === want.toLowerCase());
+    if (!live.some((c) => c.key === want) && named.length > 1) {
+      // Two profiles with the same name are two sets of accounts: never guess between them.
+      done(`${named.length} connected Safari profiles are called "${profileName(named[0].key)}". Ask the user which one, then call select_browser with its deviceId: ${named.map((c) => c.key).join(', ')}.`, true);
+      return;
+    }
+    const copy = live.find((c) => c.key === want) || named[0];
+    if (!copy) {
+      done(`No connected Safari profile has the deviceId "${want.slice(0, 80)}". Connected: ${live.map((c) => `"${profileName(c.key)}" (${c.key})`).join(', ')}.`, true);
+      return;
+    }
+    if (copy.key === mine) { done(`This session already works in "${profileName(copy.key)}".`); return; }
+    setHome(client.id, copy.key);
+    log('a session chose another profile', { profiles: live.length });
+    done(`This session now works in Safari profile "${profileName(copy.key)}", with that profile's sign-ins. Call tabs_context to get tabs there: tab ids from the other profile do not apply here.`);
+    return;
+  }
+
+  // switch_browser: the person picks, with a real click in the profile's own toolbar popup.
+  if (live.length === 1) { done(`Claufari is on in only one Safari profile ("${profileName(live[0].key)}"), so there is nothing to pick. ${here}`); return; }
+  const id = crypto.randomUUID();
+  const picked = await new Promise((resolve) => {
+    const timer = setTimeout(() => settleAsk(id, null), 120000);
+    asks.set(id, { id, clientId: client.id, sessionName: String(client.name || 'Claude').slice(0, 60), resolve, timer });
+    sendProfileInfo();
+  });
+  if (!picked || !copies.get(picked)) {
+    done(`The user did not pick a Safari profile within 2 minutes. ${mine && copies.get(mine) ? `This session still works in "${profileName(mine)}".` : here}`);
+    return;
+  }
+  setHome(client.id, picked);
+  log('the person picked a profile for a session', { profiles: liveCopies().length });
+  done(`The user picked Safari profile "${profileName(picked)}"; this session now works there, with that profile's sign-ins. Call tabs_context to get tabs there.`);
 }
 
 // Fails the requests waiting on one copy (or on all of them, without a name).
@@ -216,6 +367,24 @@ function onExtensionConnection(conn, req) {
         log(stop.on ? 'stopped by the person' : 'resumed by the person', { profiles: liveCopies().length });
         sendAll({ type: 'stop', stop }, conn);
       }
+    } else if (msg.type === 'profile-label') {
+      // The person named this profile from its toolbar button.
+      const label = cleanLabel(msg.label);
+      if (NAME_RE.test(key)) {
+        if (label) profiles.labels[key] = label; else delete profiles.labels[key];
+        saveProfiles();
+        sendProfileInfo();
+      }
+    } else if (msg.type === 'profile-default') {
+      // "Claude starts here", ticked or unticked in this profile's toolbar button.
+      if (NAME_RE.test(key)) {
+        if (msg.on) profiles.default = key; else if (profiles.default === key) profiles.default = null;
+        saveProfiles();
+        sendProfileInfo();
+      }
+    } else if (msg.type === 'picked') {
+      // The person answered a session's switch_browser from this profile's toolbar button.
+      if (typeof msg.ask === 'string') settleAsk(msg.ask, key);
     } else if (msg.type === 'close-all') {
       // "Close everything Claude has open", pressed in this profile, closes it in the others too.
       sendAll({ type: 'close-all' }, conn);
@@ -399,8 +568,10 @@ function statusSnapshot(client) {
     port: config.port,
     extensionConnected: live.length > 0,
     extension: shown ? { ...shown.info, origin: shown.origin.replace(/\/\/.*/, '://…'), connectedForMs: Date.now() - shown.since } : null,
-    // How many Safari profiles have Claufari turned on and connected right now.
+    // How many Safari profiles have Claufari turned on and connected right now, by name.
     profiles: live.length,
+    profileNames: live.map((c) => profileName(c.key) + (profiles.default === c.key ? ' (Claude starts here)' : '')),
+    home: home && home.conn.open ? profileName(home.key) : '',
     clients: clients.size,
     pid: process.pid,
   };
@@ -417,6 +588,10 @@ async function onClientMessage(client, msg) {
     client.lingerMs = Math.min(Math.max(Number(msg.lingerMs) || 0, 0), 60 * 60 * 1000);
     client.noRealClicks = !!msg.noRealClicks;
     if (lingering.has(client.id)) { clearTimeout(lingering.get(client.id)); lingering.delete(client.id); }
+    // The session's own server remembers the profile it works in, so after a bridge restart
+    // it comes back to that profile instead of wherever a new session would start.
+    const home = String(msg.home || '');
+    if (!homes.has(client.id) && (NAME_RE.test(home) || home === 'legacy')) homes.set(client.id, home);
     sendClient(client, { type: 'hello-ok', status: statusSnapshot(client) });
     sendAll({ type: 'settings', settings: currentSettings() });
     sendAll({ type: 'client-here', client: client.id, name: client.name, noRealClicks: client.noRealClicks });
@@ -427,6 +602,7 @@ async function onClientMessage(client, msg) {
     sendClient(client, { type: 'result', id: msg.id, ok: true, result: statusSnapshot(client) });
     return;
   }
+  if (msg.type === 'call' && PROFILE_TOOLS.has(msg.tool)) { await profileTool(client, msg); return; }
   if (msg.type === 'call') {
     const waitMs = Math.min(Number(msg.waitMs) || 0, 30000);
     const answer = (error) => sendClient(client, { type: 'result', id: msg.id, ok: false, error });
@@ -439,19 +615,18 @@ async function onClientMessage(client, msg) {
       if (!back) {
         const other = liveCopies()[0];
         if (!other) { notConnected(); return; }
-        homes.set(client.id, other.key);
+        setHome(client.id, other.key);
         log('a session moved to another profile; its own is gone');
         answer({ code: 'profile-gone', message: PROFILE_GONE });
         return;
       }
     } else if (!key) {
       if (!(await waitUntil(extensionReady, waitMs))) { notConnected(); return; }
-      // A session the bridge does not know yet (it is new, or the bridge restarted under it)
-      // works in the copy whose record says it has a window there, otherwise in the profile
-      // that has been connected longest.
-      const live = liveCopies();
-      key = (live.find((c) => recordNames(records.get(c.key), client.id)) || live[0]).key;
-      homes.set(client.id, key);
+      // A session the bridge does not know yet works in the copy whose record says it has a
+      // window there (the bridge restarted under it), otherwise in the profile the person
+      // marked "Claude starts here", otherwise in the one connected longest.
+      key = startingCopy(client.id).key;
+      setHome(client.id, key);
     }
     const id = nextRequest++;
     const timeoutMs = Math.min(Math.max(Number(msg.timeoutMs) || 60000, 1000), 10 * 60 * 1000);
@@ -500,6 +675,7 @@ function onClientConnection(socket) {
     }
     sendAll({ type: 'client-gone', client: client.id });
     homes.delete(client.id);
+    for (const ask of Array.from(asks.values())) if (ask.clientId === client.id) settleAsk(ask.id, null);
     armIdleExit();
   };
   socket.on('close', gone);

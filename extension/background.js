@@ -39,6 +39,9 @@
     paused: false,
     pausedAt: 0, // when the person last pressed Stop or Resume, in any profile
     profiles: 1, // Safari profiles with Claufari connected, as the bridge last said
+    // This profile as the bridge knows it: the person's name for it, whether new sessions start
+    // here, and sessions asking the person to pick a profile (switch_browser).
+    profileInfo: { count: 1, name: '', label: '', isDefault: false, asks: [] },
     lastActivity: 0,
   };
 
@@ -105,7 +108,7 @@
     touchOpen();
     try {
       const count = Array.from(state.clients.values()).reduce((n, c) => n + c.tabs.size, 0) + state.shared.size;
-      const label = state.paused ? 'II' : count ? String(count) : '';
+      const label = state.paused ? 'II' : state.profileInfo.asks.length ? '?' : count ? String(count) : '';
       const action = B.browserAction || B.action;
       if (action && action.setBadgeText) action.setBadgeText({ text: label });
     } catch (e) { /* badges are optional */ }
@@ -2077,6 +2080,19 @@
     try { if (bridge.ws && bridge.authed) bridge.ws.send(JSON.stringify(msg)); } catch (e) { /* the bridge is away */ }
   }
 
+  function applyProfileInfo(msg) {
+    const text = (v, n) => String(v || '').slice(0, n);
+    state.profiles = Math.max(1, Number.isInteger(msg.count) ? msg.count : 1);
+    state.profileInfo = {
+      count: state.profiles,
+      name: text(msg.name, 60),
+      label: text(msg.label, 60),
+      isDefault: !!msg.isDefault,
+      asks: (Array.isArray(msg.asks) ? msg.asks : []).slice(0, 5).map((a) => ({ id: text(a && a.id, 64), session: text(a && a.session, 60) })),
+    };
+    updateBadge();
+  }
+
   // Stop and Resume from the bridge: pressed in another profile, or before the bridge restarted.
   function applyStop(s) {
     const at = Number(s && s.at);
@@ -2169,6 +2185,7 @@
       if (msg.type === 'stop') { applyStop(msg.stop); return; }
       if (msg.type === 'close-all') { closeEverything({ fromBridge: true }).catch(() => {}); return; }
       if (msg.type === 'profiles') { if (Number.isInteger(msg.count) && msg.count >= 0) state.profiles = Math.max(1, msg.count); return; }
+      if (msg.type === 'profile-info') { applyProfileInfo(msg); return; }
       if (msg.type === 'approval-shown') { const waiter = nativeWaiting.get(msg.id); if (waiter) waiter(msg.ok); return; }
       if (msg.type === 'approval-answer') { nativeAnswer(msg); return; }
       if (msg.type === 'ax-result') { const waiter = axWaiting.get(msg.id); if (waiter) { axWaiting.delete(msg.id); waiter(msg); } return; }
@@ -2368,6 +2385,7 @@
         configured: !!(CFG.port && CFG.token),
         paused: state.paused,
         profiles: state.profiles,
+        profile: state.profileInfo,
         version: MANIFEST.version,
         sessions: Array.from(state.clients.values()).filter((c) => c.attached).map((c) => ({ name: c.name, tabs: c.tabs.size })),
         sharedCount: state.shared.size,
@@ -2375,6 +2393,12 @@
       };
     },
     setPaused,
+    // Naming this profile, choosing it for new sessions, and answering a session that asked the
+    // person to pick a profile. The bridge keeps the answers; the popup calls these only on a
+    // real click or key press.
+    nameProfile(label) { tellBridge({ type: 'profile-label', label: String(label || '').slice(0, 80) }); },
+    setDefaultProfile(on) { tellBridge({ type: 'profile-default', on: !!on }); },
+    pickProfile(askId) { tellBridge({ type: 'picked', ask: String(askId || '').slice(0, 64) }); },
     async share(tabId) {
       const tab = await tabOrNull(tabId);
       const host = tab ? PERM.hostKey(tab.url) : '';
