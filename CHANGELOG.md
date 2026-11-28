@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Actions answer sooner when Safari holds the extension back.** Safari can hold back the
+  timers of the extension's background page: a 25 ms wait was measured taking 125 to 225 ms,
+  and in real Safari two hovers took 231 and 283 ms where the others took about 85. Every
+  action waits a little to see whether the page reacts, in short steps, and each step
+  stretched. Those steps now end on an answer from the local bridge, which keeps time. In the
+  test rig scroll and hover went from about 128 ms to about 65 to 90 ms.
 - **Choose the Safari profile.** Name each profile and tick "Claude starts here" from its
   toolbar button. Claude gets the tools Claude in Chrome has for picking a browser:
   `list_connected_browsers`, `select_browser`, and `switch_browser`, which asks you to click
