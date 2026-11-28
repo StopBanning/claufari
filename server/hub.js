@@ -220,7 +220,13 @@ async function profileTool(client, msg) {
 
   if (msg.tool === 'select_browser') {
     const want = String(args.deviceId || '').trim();
-    const copy = live.find((c) => c.key === want) || live.find((c) => profileName(c.key).toLowerCase() === want.toLowerCase());
+    const named = live.filter((c) => profileName(c.key).toLowerCase() === want.toLowerCase());
+    if (!live.some((c) => c.key === want) && named.length > 1) {
+      // Two profiles with the same name are two sets of accounts: never guess between them.
+      done(`${named.length} connected Safari profiles are called "${profileName(named[0].key)}". Ask the user which one, then call select_browser with its deviceId: ${named.map((c) => c.key).join(', ')}.`, true);
+      return;
+    }
+    const copy = live.find((c) => c.key === want) || named[0];
     if (!copy) {
       done(`No connected Safari profile has the deviceId "${want.slice(0, 80)}". Connected: ${live.map((c) => `"${profileName(c.key)}" (${c.key})`).join(', ')}.`, true);
       return;

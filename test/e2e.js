@@ -771,7 +771,8 @@ class Rig {
       check('with "Allow everything" on, a site nobody allowed can be acted on', !everything.isError, everything.text);
       const neverNav = await mcp.tool('navigate', { tabId: tab, url: neverUrl });
       check('... but the never-list still holds', neverNav.isError && /never-list/.test(neverNav.text), neverNav.text);
-      await realClick('popup.html', '#allowAll');
+      // People click the words beside a switch as often as the box: that click must count too.
+      check('a real click on its words reaches the switch', await realClick('popup.html', 'label.switch:has(#allowAll)'));
       const offAgain = await mcp.tool('form_input', { tabId: tab, ref: code2, value: 'AGAIN' });
       check('switching it off makes the site read-only again', offAgain.isError && /read-only/.test(offAgain.text), offAgain.text);
       await realClick('approve.html', '#keep');
@@ -1609,7 +1610,7 @@ class Rig {
         await sleep(600);
         check('a scripted click cannot choose where Claude starts', !(await listOf(mcp)).some((x) => x.claudeStartsHere));
         await popupIn(rig1b);
-        await pressIn(rig1b, '#profileDefault');
+        await pressIn(rig1b, 'label.switch:has(#profileDefault)'); // on its words, as people do
         await sleep(600);
         const marked = await listOf(mcp);
         check('a real click on "Claude starts here" marks that profile', Array.isArray(marked) && (marked.find((x) => x.claudeStartsHere) || {}).deviceId === idOne, JSON.stringify(marked));
@@ -1628,6 +1629,18 @@ class Rig {
         check('select_browser moves the session, and its next window opens there', !sel.isError && /now works in Safari profile "Work"/.test(sel.text) && afterSel.length === 1 && (await rigTabs(rig1b)).length === rig1Before2 + 1, sel.text + ' ' + JSON.stringify(afterSel));
         const wrong = await mcp.tool('select_browser', { deviceId: 'nowhere' });
         check('an unknown profile is refused with the choices', wrong.isError && /Connected: /.test(wrong.text) && /"Work"/.test(wrong.text), wrong.text);
+        // The other profile given the same name: picking by that name must not guess.
+        await popupIn(rig2);
+        const field2 = await centreIn(rig2, 'popup.html', '#profileName');
+        await rig2.cmd({ cmd: 'click', tab: await rig2.tabFor('popup.html'), x: field2[0], y: field2[1] });
+        await rig2.cmd({ cmd: 'type', tab: await rig2.tabFor('popup.html'), text: 'work\r' });
+        await sleep(800);
+        const twin = await mcp.tool('select_browser', { deviceId: 'Work' });
+        check('two profiles with the same name are never guessed between', twin.isError && /2 connected Safari profiles are called/.test(twin.text) && twin.text.includes(idOne) && twin.text.includes(idTwo), twin.text);
+        await popupIn(rig2);
+        await rig2.cmd({ cmd: 'click', tab: await rig2.tabFor('popup.html'), x: field2[0], y: field2[1] });
+        await rig2.cmd({ cmd: 'type', tab: await rig2.tabFor('popup.html'), text: '\r' }); // an empty name gives the number back
+        await sleep(800);
 
         // The person picks, with a real click in the profile they want (switch_browser).
         const picking = c.tool('switch_browser', {});
@@ -1660,6 +1673,11 @@ class Rig {
         const afterRestart = await mcp.tool('tabs_context', { createIfEmpty: true });
         check('after a bridge restart the session is still in the profile it chose', !afterRestart.isError && (await rigTabs(rig2)).length === rig2Before3 + 1, afterRestart.text.slice(0, 300));
         const kept = await listOf(mcp);
+        await popupIn(rig1b);
+        await rig1b.eval('popup.html', "document.getElementById('profileDefault').focus(); 1");
+        await rig1b.cmd({ cmd: 'type', tab: await rig1b.tabFor('popup.html'), text: ' ' });
+        await sleep(800);
+        check('Space on the focused switch works as a click does', !(await listOf(mcp)).some((x) => x.claudeStartsHere));
         check('... and the names and "Claude starts here" survive the restart', Array.isArray(kept) && (kept.find((x) => x.deviceId === idOne) || {}).name === 'Work' && (kept.find((x) => x.deviceId === idOne) || {}).claudeStartsHere === true, JSON.stringify(kept));
       } finally {
         if (b) b.stop();
