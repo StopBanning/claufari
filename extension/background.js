@@ -1645,7 +1645,7 @@
       const id = axSeq++;
       const timer = setTimeout(() => { axWaiting.delete(id); resolve({ ok: false, reason: 'helper-timeout' }); }, 9000);
       axWaiting.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
-      try { bridge.ws.send(JSON.stringify({ type: 'ax', id, bounds, marker: body.marker })); } catch (e) { clearTimeout(timer); axWaiting.delete(id); resolve({ ok: false, reason: 'no-bridge' }); }
+      try { bridge.ws.send(JSON.stringify({ type: 'ax', id, bounds, marker: body.marker, action: 'press' })); } catch (e) { clearTimeout(timer); axWaiting.delete(id); resolve({ ok: false, reason: 'no-bridge' }); }
     });
   }
 
