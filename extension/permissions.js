@@ -205,7 +205,17 @@
     return { load, mode, grant, keep, revoke, dropClient, isNever, addNever, removeNever, setFileGrants, setFileNever, setAllowAll, noteAsked, askers, summary };
   }
 
-  const api = { hostKey, kindOf, covers, create, DEFAULT_NEVER, KEY };
+  // A request to another site that was cancelled is nearly always an analytics ping cut short
+  // by the page moving on. Such an entry stays in the network log but is not reported as a
+  // failure after an action. "Another site" is judged loosely (the last two labels of the
+  // host), so that anything that might be the page's own is still reported.
+  function cancelledElsewhere(entry, tabHost) {
+    if (!entry || !tabHost || !/abort|cancel/i.test(String(entry.error || ''))) return false;
+    const site = (host) => String(host).split(':')[0].split('.').slice(-2).join('.');
+    try { return site(new URL(entry.url).host) !== site(tabHost); } catch (e) { return false; }
+  }
+
+  const api = { hostKey, kindOf, covers, create, cancelledElsewhere, DEFAULT_NEVER, KEY };
   root.CISPermissions = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

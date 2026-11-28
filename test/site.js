@@ -166,6 +166,39 @@ const INNER = `${head('Inner widget')}<body style="margin:8px"><h2>Inner widget<
   console.log('inner frame ready');
 </script></body></html>`;
 
+// The shapes that tripped Claufari on public practice sites (28 Nov 2026): a control under a
+// heading with the same words, checkboxes without labels, several images with one name,
+// columns to drag, and text inside a frame.
+const PRACTICE = `${head('Practice')}<body>
+<h3>Dropdown List</h3>
+<select id="dropdown"><option value="" disabled selected>Please select an option</option><option value="1">Option 1</option><option value="2">Option 2</option></select>
+<h3>Checkboxes</h3>
+<form id="checkboxes"><input type="checkbox"> checkbox 1<br><input type="checkbox" checked> checkbox 2</form>
+<h3>People</h3>
+<div>${[1, 2, 3].map((n) => `<img alt="User Avatar" src="/pixel.png" width="40" height="40" onmouseover="document.getElementById('out').textContent='avatar ${n}'">`).join(' ')}</div>
+<h3>Names</h3>
+<p><label>First name <input id="fn"></label> <label>Last name <input id="ln"></label> <label>Company name <input id="cn"></label></p>
+<h3>Columns</h3>
+<div id="columns" style="display:flex;gap:20px">
+  <div class="column" draggable="true" style="width:120px;height:60px;border:1px solid #333"><header>A</header></div>
+  <div class="column" draggable="true" style="width:120px;height:60px;border:1px solid #333"><header>B</header></div>
+</div>
+<iframe title="Note frame" srcdoc="<p>Words inside the frame</p>" width="300" height="60"></iframe>
+<p id="out"></p>
+<script>
+  let dragged = null;
+  for (const col of document.querySelectorAll('.column')) {
+    col.addEventListener('dragstart', (e) => { dragged = col; e.dataTransfer.setData('text/plain', col.textContent); });
+    col.addEventListener('dragover', (e) => e.preventDefault());
+    col.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (!dragged || dragged === col) return;
+      const a = dragged.querySelector('header'); const b = col.querySelector('header');
+      const t = a.textContent; a.textContent = b.textContent; b.textContent = t;
+    });
+  }
+</script></body></html>`;
+
 const outerPage = (innerOrigin) => `${head('Outer page')}<body><h1>Outer page</h1>
 <p><input id="outerInput" type="text" aria-label="Outer field"> <button id="outerButton" type="button">Outer button</button></p>
 <iframe id="widget" title="Embedded widget" src="${innerOrigin}/inner.html" width="520" height="260" style="border:3px solid #888"></iframe>
@@ -268,6 +301,7 @@ function start() {
     if (url === '/submitted.html') return html(SUBMITTED);
     if (url === '/alive.html') return html(ALIVE);
     if (url === '/outer.html') return html(outerPage(innerOrigin));
+    if (url === '/practice.html') return html(PRACTICE);
     if (url === '/clock.html') return html(CLOCK);
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });
