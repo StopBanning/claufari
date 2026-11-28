@@ -8,7 +8,7 @@
 
 **Tech Stack:** Safari web extension (Manifest V2, plain JavaScript, ASCII only), Node (no dependencies), the WebKit rig in `test/rig`.
 
-**Spec:** `docs/superpowers/specs/2026-11-27-site-permissions-design.md`
+**Spec:** `docs/design/site-permissions.md`
 
 ## Global Constraints
 

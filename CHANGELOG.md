@@ -1,0 +1,35 @@
+# Changelog
+
+## 0.4.0 (28 Nov 2026)
+
+- **Real clicks (optional).** A helper app presses elements through macOS Accessibility, so
+  pages receive genuine clicks; text fields get real focus and input. Off until switched on
+  with `claufari real-clicks on`.
+- **The approval question is a floating panel** of the Claufari app, on the display in use
+  and above other apps. The Safari window remains as a fallback.
+- **A visible pointer** shows where Claude just clicked or hovered.
+- **Speed.** Actions can name their element in words (`target`), `read_page` can list only
+  what is on screen (`scope: "viewport"`), hover and scroll answer faster.
+- **Actions wait for the page** to settle and report console errors and failed requests they
+  caused. New tool `wait_for`.
+- **`claufari` command** for sessions that were already open, with `claufari done` and
+  `claufari doctor`.
+- **Cleanup.** Abandoned sessions are released and their windows closed; sessions survive an
+  extension reload; "Close everything Claude has open" in the toolbar button.
+- Fixes: a call lost right after the extension reconnected to the bridge; two bridges
+  starting at once leaving one that could not be reached.
+
+## 0.3.0 (27 Nov 2026)
+
+- **Site permissions.** Claude reads any site but acts only where the person allowed it by a
+  real click; never-list; page text labelled as untrusted.
+- Renamed to Claufari; new icon.
+
+## 0.2.0 (27 Nov 2026)
+
+- Frames embedded from other sites: read, find, click, type and fill forms inside them.
+
+## 0.1.0 (27 Nov 2026)
+
+- First version: Safari web extension, local bridge and MCP server with the tools of Claude
+  in Chrome; own window per session; Stop button; hidden pages kept alive.
