@@ -19,7 +19,8 @@
 - **Cleanup.** Abandoned sessions are released and their windows closed; sessions survive an
   extension reload; "Close everything Claude has open" in the toolbar button.
 - Fixes: a call lost right after the extension reconnected to the bridge; two bridges
-  starting at once leaving one that could not be reached.
+  starting at once leaving one that could not be reached; a tab's earlier ids lost across an
+  extension reload; the installer leaving an old bridge running after an update.
 
 ## 0.3.0 (27 Nov 2026)
 
