@@ -41,6 +41,7 @@ An MCP server with these tools: `navigate`, `computer`, `read_page`, `find`, `fo
   while Safari is hidden.
 - Claude sees only its own tabs, plus tabs you share from the toolbar button. Each Claude
   session gets its own window, which closes when the session ends.
+- Claude reads any site but acts only where you allowed it (see Site permissions).
 - A tab Claude is using has an orange outline and a Stop button. Stop reacts only to a real
   click and pauses everything until you resume from the toolbar button.
 - `read_page` and `find` reach into shadow DOM and into frames, including frames embedded
@@ -49,6 +50,38 @@ An MCP server with these tools: `navigate`, `computer`, `read_page`, `find`, `fo
   animations there, and a small in-page layer restores them.
 - `confirm()` and `prompt()` are answered Cancel unless Claude first asks for OK with
   `browser_dialogs`. Password and card fields never show their values.
+
+## Site permissions
+
+Claude can **read** any site Safari lets the extension touch: open it, read it, search it,
+scroll, take screenshots. It can **act** (click, type, press keys, drag, `form_input`, upload
+files, run `javascript_tool`) only on a site you allowed.
+
+![The window that asks before Claude acts on a new site](docs/approval-window.jpg)
+
+- The first time Claude tries to act on a new site, a small Safari window asks you:
+  **Keep read-only**, **Once** (until that Claude session ends) or **Always**. The buttons
+  answer only to a real click. A web page cannot press them and neither can Claude, and no MCP
+  tool can read or change permissions.
+- If you do not answer within 30 seconds, Claude is told to wait for you. Nothing is decided;
+  you can still answer in that window or from the toolbar button.
+- The toolbar button lists the sites you allowed (with Remove), the sites Claude is asking
+  about, and a switch, "Allow everything", for when you want no asking at all.
+- **Never-list.** Banks, payment providers, password managers and Apple, Google and Microsoft
+  account pages cannot be opened by Claude at all. Edit the list from the toolbar button.
+  Nothing overrides it, including "Allow everything".
+- Sharing a tab is your own click, so Claude may act in that tab on the site it showed when
+  you shared it.
+- Text that came from a page reaches the model inside an `<untrusted-page-content>` block
+  that the page cannot close.
+- For scripted setups, `config.json` accepts `"allowedSites": ["127.0.0.1:8123"]` (exact
+  hosts, with the port when it is not the default) and `"neverSites": [...]`. Anything that
+  can write that file can grant sites.
+
+What this does not do: it narrows what an instruction hidden in a web page can make Claude
+do; it does not stop a page from lying to the model. Opening an address is not gated, so
+Claude can still be talked into visiting a link, or carrying text it read into another
+site's address. And once you allow a site, Claude can do there whatever you could.
 
 ## Install
 
@@ -107,15 +140,16 @@ Claude session ── stdio ──> server/mcp-server.js ─┼─ unix socket �
   the top page only.
 - CSS `:hover` does not change for the synthetic pointer; mouse-over handlers do run.
 - Console and network logs start when a tab enters Claude's scope.
-- Anything Claude does in Safari, it does as you. Text on a web page can try to instruct
-  the model. Use a client that asks before sensitive actions.
+- Anything Claude does on a site you allowed, it does as you. Text on a web page can try to
+  instruct the model. Use a client that asks before sensitive actions.
 
 ## Tests
 
 ```
 scripts/build-rig.sh     # once: builds the WebKit harness
-node test/e2e.js         # 151 checks in the harness; touches nothing in Safari
-node test/live.js        # 55 checks in your real Safari, in its own background window
+node --test test/permissions.test.js   # the permission store and the page-text label
+node test/e2e.js         # the whole chain in the harness; touches nothing in Safari
+node test/live.js        # the same tools in your real Safari, in its own background window
 node test/call.js <tool> '<json>' ...   # one-off calls
 ```
 

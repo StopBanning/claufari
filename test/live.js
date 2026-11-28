@@ -11,6 +11,20 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const site = require('./site.js');
+const { unwrap } = require('../server/lib/untrusted.js');
+const { paths } = require('../server/lib/config.js');
+
+// Claude may act only on sites the person allowed. A test has nobody to click the approval
+// window, so it puts its own throwaway test-site hosts into the bridge's settings file for the
+// length of the run and takes exactly those out again at the end.
+function editAllowedSites(add, hosts) {
+  const file = paths().config;
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const set = new Set(Array.isArray(cfg.allowedSites) ? cfg.allowedSites : []);
+  for (const h of hosts) { if (add) set.add(h); else set.delete(h); }
+  if (set.size) cfg.allowedSites = Array.from(set); else delete cfg.allowedSites;
+  fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
+}
 
 const ROOT = path.join(__dirname, '..');
 const SERVER = process.env.MCP_SERVER || path.join(ROOT, 'server', 'mcp-server.js');
@@ -58,7 +72,8 @@ class Mcp {
     const r = await this.rpc('tools/call', { name, arguments: args || {} });
     const result = r.result || { content: [{ type: 'text', text: JSON.stringify(r.error) }], isError: true };
     return {
-      text: (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n'),
+      text: unwrap((result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n')),
+      raw: (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n'),
       images: (result.content || []).filter((c) => c.type === 'image'),
       isError: !!result.isError,
       ms: Date.now() - started,
@@ -70,6 +85,8 @@ class Mcp {
   fs.mkdirSync(OUT, { recursive: true });
   const web = await site.start();
   const U = (p) => web.origin + p;
+  const testHosts = [new URL(web.origin).host, new URL(web.innerOrigin).host];
+  editAllowedSites(true, testHosts);
   const mcp = new Mcp();
   const mine = [];
   const refOf = (r) => { const m = /(ref_\d+)/.exec(r.text); return m ? m[1] : null; };
@@ -91,6 +108,7 @@ class Mcp {
       const status = await mcp.tool('safari_status');
       console.log('      ' + status.text.replace(/\n/g, '\n      '));
       if (!check('the extension in real Safari is connected', !status.isError && /Connected\./.test(status.text), status.text)) throw new Error('not connected');
+      check('site permissions are in force', /Site permissions: you may read any site/.test(status.text), status.text);
       const ctx = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text);
       check('Claude gets its own window and tab', ctx.tabs.length >= 1, JSON.stringify(ctx));
       tab = ctx.tabs[0].tabId;
@@ -312,6 +330,7 @@ class Mcp {
     const failed = results.filter((r) => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} live checks passed` + (failed.length ? `; FAILED: ${failed.map((f) => f.name).join(' | ')}` : ''));
     mcp.proc.kill();
+    try { editAllowedSites(false, testHosts); } catch (e) { console.log('could not restore the settings file: ' + e.message); }
     web.server.close();
     process.exit(failed.length ? 1 : 0);
   }
