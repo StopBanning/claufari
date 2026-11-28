@@ -1028,7 +1028,10 @@
         if (r.pending) {
           // The element is marked: have it pressed for real, then let the page-side script finish.
           const frameId = r.frame ? (await entryForKey(tab.id, r.frame)).frameId : 0;
-          const pressed = await axAct(tab, { action: 'press', marker: r.pending.marker, focus: !!r.pending.focus });
+          // How a text field is taken: press it, focus it, or both. `realMode` lets the tests try
+          // each on its own; see TEXT_FIELD_MODE for what is used otherwise.
+          const mode = ['press', 'focus', 'both'].includes(args.realMode) ? args.realMode : (r.pending.focus ? TEXT_FIELD_MODE : 'press');
+          const pressed = await axAct(tab, mode === 'focus' ? { action: 'focus', marker: r.pending.marker } : { action: 'press', marker: r.pending.marker, focus: mode === 'both' });
           const finished = await page(tab.id, 'finishClick', { marker: r.pending.marker, ok: !!pressed.ok }, undefined, frameId);
           r = Object.assign({}, r, finished);
           how = finished.real ? ' (real click)' : ` (simulated click${axWhy(pressed.reason)})`;
@@ -1426,7 +1429,7 @@
         const begun = await act(tab, 'beginInput', { ref: String(args.ref) }, undefined, 'pointer');
         if (begun.pending) {
           const frameId = begun.frame ? (await entryForKey(tab.id, begun.frame)).frameId : 0;
-          const set = await axAct(tab, { action: 'value', marker: begun.pending.marker, value: String(args.value) });
+          const set = await axAct(tab, { action: 'value', marker: begun.pending.marker, value: String(args.value), focus: args.realMode ? args.realMode === 'value-focus' : VALUE_WITH_FOCUS });
           const finished = await page(tab.id, 'finishInput', { marker: begun.pending.marker, ok: !!set.ok, value: String(args.value) }, undefined, frameId);
           if (finished.real) r = Object.assign({}, finished, { note: 'Entered as real input.' });
         }
@@ -1628,6 +1631,11 @@
   //
   // The page-side script has marked an element; this asks the bridge to have the helper act
   // on it through macOS Accessibility. Any failure simply means "simulate it instead".
+
+  // How the helper takes a text field. Asking for accessibility focus can make Safari come
+  // to the front, so which of these is safe is decided by what was measured in Safari.
+  const TEXT_FIELD_MODE = 'both';
+  const VALUE_WITH_FOCUS = true;
 
   const axWaiting = new Map();
   let axSeq = 1;

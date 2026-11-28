@@ -155,7 +155,10 @@ func perform(_ request: [String: Any]) -> [String: Any] {
         var settable: DarwinBoolean = false
         AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable)
         guard settable.boolValue else { return ["ok": false, "reason": "value-not-settable", "role": role] }
-        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        // Focusing first is the default; a caller may ask for the value alone.
+        if request["focus"] as? Bool != false {
+            AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }
         let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
         return result == .success ? ["ok": true, "role": role] : ["ok": false, "reason": "value-refused", "code": Int(result.rawValue), "role": role]
     default:
