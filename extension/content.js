@@ -1209,6 +1209,12 @@
     pendingPress.delete(q.marker);
     unmark(st.pressEl, q.marker, st.hadClass);
     if (q.ok) {
+      // A press gives a single-line field the focus but, as measured, not a textarea. Where the
+      // pressed thing takes text and did not end up focused, focus it the way a simulated
+      // click would. (The helper is never asked to focus: that brings Safari to the front.)
+      const field = st.pressEl;
+      const takesText = field.localName === 'textarea' || field.localName === 'input' || field.isContentEditable;
+      if (takesText && field.isConnected && deepActive(document) !== field) focusFromPointer(st.el.isConnected ? st.el : field, st.x, st.y);
       if (st.el.isConnected) pointerEvent(st.el, 'pointerup', st.x, st.y, Object.assign({ button: 0, buttons: 0 }, st.mods));
       return { real: true, opened: null, prevented: false, notes: st.notes.concat(controlNotes(st.target, 0, false)) };
     }
