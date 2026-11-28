@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (28 Nov 2026)
 
 - **`claufari setup`**: first-time setup as a few questions asked once, with the right
   settings page opened for each. "Allow everything" remains a real click in the toolbar
   button; setup guides to it and checks it, but cannot flip it.
+- The README opens with a picture of Claude at work, made by the test harness from a demo
+  page of our own.
 
 ## 0.4.0 (28 Nov 2026)
 
