@@ -1710,7 +1710,12 @@
     bridge.authed = false;
     const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
 
-    ws.onmessage = async (event) => {
+    // Messages are handled strictly one after another. Checking the bridge's proof takes a
+    // moment, and a call that arrives during that moment (the bridge sends queued calls the
+    // instant we connect) used to be judged "not authenticated yet" and silently dropped.
+    let inbox = Promise.resolve();
+    ws.onmessage = (event) => { inbox = inbox.then(() => onMessage(event)).catch(() => {}); };
+    const onMessage = async (event) => {
       let msg;
       try { msg = JSON.parse(event.data); } catch (e) { return; }
       if (msg.type === 'challenge') {
