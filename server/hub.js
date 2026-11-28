@@ -110,6 +110,7 @@ function onExtensionConnection(conn, req) {
       log('extension connected', extension.info);
       for (const w of [...extensionWaiters]) w.resolve();
       for (const c of clients) sendExtension({ type: 'client-here', client: c.id, name: c.name });
+      for (const id of lingering.keys()) sendExtension({ type: 'client-here', client: id });
       return;
     }
 
@@ -249,9 +250,16 @@ function onClientConnection(socket) {
 
 // ---------------------------------------------------------------- startup
 
+// True once this process holds the port, and with it the socket and pid files.
+let owner = false;
+
 function shutdown(code) {
-  try { fs.unlinkSync(P.socket); } catch (e) { /* already gone */ }
-  try { fs.unlinkSync(P.pid); } catch (e) { /* already gone */ }
+  // Only the bridge that owns these files may remove them. A second bridge that lost the
+  // race at startup used to delete the running one's socket on its way out.
+  if (owner) {
+    try { fs.unlinkSync(P.socket); } catch (e) { /* already gone */ }
+    try { fs.unlinkSync(P.pid); } catch (e) { /* already gone */ }
+  }
   process.exit(code);
 }
 
@@ -267,32 +275,28 @@ function start() {
     verify: (req) => req.url === '/bridge' && EXTENSION_ORIGINS.test(req.headers.origin || ''),
     onConnection: onExtensionConnection,
   });
-  httpServer.on('error', (e) => {
-    log('cannot listen on port', config.port, String(e));
-    console.error(`claufari hub: cannot listen on 127.0.0.1:${config.port}: ${e.message}`);
-    shutdown(1);
-  });
 
   const unixServer = net.createServer(onClientConnection);
   unixServer.on('error', (e) => { log('unix socket error', String(e)); shutdown(1); });
 
-  const listenAll = () => {
+  // Several sessions may start a bridge at the same instant. The port is the lock: only one
+  // process can bind it, and only that one touches the socket file. The others leave quietly
+  // and their sessions connect to the winner.
+  httpServer.on('error', (e) => {
+    if (e.code === 'EADDRINUSE' && !owner) { process.exit(0); }
+    log('cannot listen on port', config.port, String(e));
+    console.error(`claufari hub: cannot listen on 127.0.0.1:${config.port}: ${e.message}`);
+    shutdown(1);
+  });
+  httpServer.listen(config.port, '127.0.0.1', () => {
+    owner = true;
+    try { fs.unlinkSync(P.socket); } catch (e) { /* no stale socket */ }
     unixServer.listen(P.socket, () => {
       try { fs.chmodSync(P.socket, 0o600); } catch (e) { /* best effort */ }
-      httpServer.listen(config.port, '127.0.0.1', () => {
-        fs.writeFileSync(P.pid, String(process.pid));
-        log('hub started', { pid: process.pid, port: config.port, version: VERSION });
-        armIdleExit();
-      });
+      fs.writeFileSync(P.pid, String(process.pid));
+      log('hub started', { pid: process.pid, port: config.port, version: VERSION });
+      armIdleExit();
     });
-  };
-
-  // Another hub may already own the socket; if so, leave it alone.
-  const probe = net.connect(P.socket);
-  probe.on('connect', () => { probe.destroy(); process.exit(0); });
-  probe.on('error', () => {
-    try { fs.unlinkSync(P.socket); } catch (e) { /* no stale socket */ }
-    listenAll();
   });
 }
 

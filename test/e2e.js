@@ -787,6 +787,13 @@ class Rig {
       check('an unknown tool fails with a clear message and exit code 1', wrong.code === 1 && /Unknown tool/.test(wrong.out), wrong.out);
       const bad = await cli(['navigate', 'just-a-word']);
       check('malformed arguments are explained', bad.code === 2 && /key=value/.test(bad.out), bad.out);
+      await cli(['--session', 'e2e-done', 'tabs_context', 'createIfEmpty=true']);
+      await cli(['--session', 'e2e-done', 'navigate', 'url=' + U('/clock.html')]);
+      const openBefore = (await rig.cmd({ cmd: 'tabs' })).tabs.filter((t) => t.url.includes('/clock.html')).length;
+      const finished = await cli(['--session', 'e2e-done', 'done']);
+      await sleep(7500);
+      const openAfter = (await rig.cmd({ cmd: 'tabs' })).tabs.filter((t) => t.url.includes('/clock.html')).length;
+      check('"claufari done" closes that session\'s window right away instead of after ten minutes', finished.code === 0 && openBefore === 1 && openAfter === 0, `${finished.out} before ${openBefore} after ${openAfter}`);
       const tabId = firstTabs[0] && JSON.parse((await cli(['--session', 'e2e', 'tabs_context'])).out).tabs[0].tabId;
       const closed = await cli(['--session', 'e2e', 'tabs_close', 'tabId=' + tabId]);
       check('and it can close its tab', closed.code === 0 && /Closed tab/.test(closed.out), closed.out);
@@ -802,10 +809,77 @@ class Rig {
         await sleep(150 + round * 120);
         const r = await mcp.tool('tabs_context', {});
         times.push(r.ms);
-        if (r.isError || r.ms > 20000) lost++;
+        if (r.isError || r.ms > 20000) { lost++; times.push('[' + r.text.slice(0, 160).replace(/\n/g, ' ') + ']'); }
       }
+      // Several sessions restarting the bridge at the same instant must end with one bridge
+      // that everyone can reach.
+      let stampede = 0;
+      for (let round = 0; round < 4; round++) {
+        try { process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM'); } catch (e) { /* already gone */ }
+        for (let n = 0; n < 5; n++) spawn(process.execPath, [path.join(ROOT, 'server', 'hub.js')], { env, stdio: 'ignore', detached: true }).unref();
+        await sleep(900);
+        const r = await mcp.tool('tabs_context', {});
+        if (r.isError || r.ms > 20000) { stampede++; times.push('[stampede: ' + r.text.slice(0, 120).replace(/\n/g, ' ') + ']'); }
+      }
+      check('five bridges started at once leave one that works, 4 times out of 4', stampede === 0, times.join(', '));
       check('the first call after the bridge restarts is answered, 8 times out of 8', lost === 0, `lost ${lost}; ms: ${times.join(', ')}`);
       console.log(`      (answer times: ${times.join(', ')} ms)`);
+    });
+
+    await section('nothing is left behind', async () => {
+      const centerOf = async (urlPart, selector) => (await rig.eval(urlPart, `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`)).value;
+      const countTabs = async (part) => (await rig.cmd({ cmd: 'tabs' })).tabs.filter((t) => t.url.includes(part)).length;
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+
+      // A question nobody is waiting on any more is withdrawn.
+      const extra = await site.start();
+      const asker = new McpClient(env);
+      await asker.init();
+      const askerTab = JSON.parse((await asker.tool('tabs_context', { createIfEmpty: true })).text).tabs[0].tabId;
+      await asker.tool('navigate', { tabId: askerTab, url: extra.origin + '/form.html' });
+      const askerEmail = refOf(await asker.tool('find', { tabId: askerTab, query: 'email address field' }));
+      await asker.tool('computer', { action: 'left_click', tabId: askerTab, ref: askerEmail });
+      const extBase = ((await rig.cmd({ cmd: 'tabs' })).tabs.map((t) => t.url).find((u) => u.includes('approve.html')) || '').replace(/approve\.html.*$/, '');
+      const askedOpen = await countTabs('approve.html');
+      asker.stop();
+      await sleep(1500);
+      check('an approval window closes when the session that asked has gone', askedOpen === 1 && (await countTabs('approve.html')) === 0, `open before ${askedOpen}`);
+      await sleep(7000);
+      check('... and so does that session\'s own window', (await countTabs(new URL(extra.origin).host)) === 0);
+      extra.server.close(); extra.inner.close();
+
+      // A session whose bridge died with it never reports back. Its window must not stay.
+      const ghost = new McpClient(env);
+      await ghost.init();
+      const ghostTab = JSON.parse((await ghost.tool('tabs_context', { createIfEmpty: true })).text).tabs[0].tabId;
+      await ghost.tool('navigate', { tabId: ghostTab, url: U('/long.html') });
+      const ghostBefore = await countTabs('/long.html');
+      try { process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM'); } catch (e) { /* gone */ }
+      ghost.stop();
+      await sleep(1500); // the surviving session reconnects by itself and brings the bridge back
+      const status = await mcp.tool('safari_status');
+      check('a live session comes back by itself after the bridge is restarted', !status.isError && /Connected\./.test(status.text), status.text);
+      await sleep(29000);
+      check('the window of a session that never came back is closed', ghostBefore === 1 && (await countTabs('/long.html')) === 0, `before ${ghostBefore}, after ${await countTabs('/long.html')}`);
+      const alive = await mcp.tool('get_page_text', { tabId: tab });
+      check('... while the live session keeps its tab', !alive.isError && /Test form/.test(alive.text), alive.text.slice(0, 200));
+
+      // The person's button: close everything Claude has open.
+      await rig.cmd({ cmd: 'open', url: extBase + 'popup.html' });
+      await sleep(900);
+      const point = await centerOf('popup.html', '#closeAll');
+      check('the popup offers "Close everything Claude has open"', !!point, JSON.stringify(await rig.eval('popup.html', "document.getElementById('closeAll').hidden")));
+      await rig.eval('popup.html', "document.getElementById('closeAll').click(); 1");
+      await sleep(500);
+      check('a scripted click on it closes nothing', (await countTabs('/form.html')) >= 1);
+      await rig.cmd({ cmd: 'click', tab: await rig.tabFor('popup.html'), x: point[0], y: point[1] });
+      await sleep(1200);
+      const left = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs;
+      check('a real click closes Claude\'s windows', left.length === 0 && (await countTabs('/form.html')) === 0, JSON.stringify(left));
+      const fresh = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text).tabs;
+      check('... and the session simply gets a new window when it next needs one', fresh.length === 1, JSON.stringify(fresh));
+      tab = fresh[0].tabId;
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
     });
 
     await section('stop button', async () => {
