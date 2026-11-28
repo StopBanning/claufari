@@ -144,11 +144,14 @@ function sendExtension(msg) {
 // ---------------------------------------------------------------- MCP client side
 
 const clients = new Set();
+// Sessions that asked to be kept for a while after disconnecting (the command-line client
+// connects once per command): client id -> timer that finally reports them gone.
+const lingering = new Map();
 let idleTimer = null;
 
 function armIdleExit() {
   clearTimeout(idleTimer);
-  if (clients.size === 0) {
+  if (clients.size === 0 && lingering.size === 0) {
     idleTimer = setTimeout(() => { log('idle, exiting'); shutdown(0); }, IDLE_EXIT_MS);
     if (idleTimer.unref) idleTimer.unref();
   }
@@ -174,6 +177,8 @@ async function onClientMessage(client, msg) {
   if (msg.type === 'hello') {
     client.id = String(msg.clientId || client.id);
     client.name = String(msg.name || 'client');
+    client.lingerMs = Math.min(Math.max(Number(msg.lingerMs) || 0, 0), 60 * 60 * 1000);
+    if (lingering.has(client.id)) { clearTimeout(lingering.get(client.id)); lingering.delete(client.id); }
     sendClient(client, { type: 'hello-ok', status: statusSnapshot() });
     sendExtension({ type: 'settings', settings: currentSettings() });
     sendExtension({ type: 'client-here', client: client.id, name: client.name });
@@ -222,6 +227,19 @@ function onClientConnection(socket) {
   const gone = () => {
     if (!clients.delete(client)) return;
     for (const [id, p] of pending) if (p.client === client) { clearTimeout(p.timer); pending.delete(id); }
+    // Another connection of the same session may still be open (two commands at once).
+    const stillHere = Array.from(clients).some((c) => c.id === client.id);
+    if (stillHere) { armIdleExit(); return; }
+    if (client.lingerMs > 0) {
+      clearTimeout(lingering.get(client.id));
+      const timer = setTimeout(() => {
+        lingering.delete(client.id);
+        if (!Array.from(clients).some((c) => c.id === client.id)) sendExtension({ type: 'client-gone', client: client.id });
+        armIdleExit();
+      }, client.lingerMs);
+      lingering.set(client.id, timer);
+      return;
+    }
     sendExtension({ type: 'client-gone', client: client.id });
     armIdleExit();
   };

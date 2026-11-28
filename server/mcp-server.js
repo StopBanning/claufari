@@ -29,7 +29,10 @@ class Hub {
     this.socket = null;
     this.pending = new Map();
     this.nextId = 1;
-    this.clientId = crypto.randomUUID();
+    // The command-line client (server/cli.js) runs once per command, so it passes the same id
+    // each time and asks the bridge to keep its Safari window for a while between commands.
+    this.clientId = /^[\w.-]{1,80}$/.test(process.env.CIS_CLIENT_ID || '') ? process.env.CIS_CLIENT_ID : crypto.randomUUID();
+    this.lingerMs = Math.min(Math.max(Number(process.env.CIS_LINGER_MS) || 0, 0), 60 * 60 * 1000);
     this.clientName = 'claude';
     this.connecting = null;
     this.spawned = false;
@@ -66,7 +69,7 @@ class Hub {
       socket.setEncoding('utf8');
       socket.once('error', (e) => { if (!ready) reject(e); });
       socket.on('connect', () => {
-        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid }) + '\n');
+        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid, lingerMs: this.lingerMs }) + '\n');
       });
       socket.on('data', (chunk) => {
         buffer += chunk;

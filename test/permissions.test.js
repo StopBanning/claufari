@@ -201,3 +201,17 @@ test('untrusted label round-trips and cannot be closed from inside', () => {
   assert.ok(wrapped.startsWith(U.LABEL + '\n' + U.OPEN + '\n'));
   assert.ok(wrapped.endsWith('\n' + U.CLOSE));
 });
+
+const CLI = require('../server/cli.js');
+
+test('command-line arguments: key=value pairs or one JSON object', () => {
+  assert.deepEqual(CLI.parseArgs(['url=https://example.com/?a=b', 'tabId=42', 'createIfEmpty=true', 'text=hello world']),
+    { url: 'https://example.com/?a=b', tabId: 42, createIfEmpty: true, text: 'hello world' });
+  assert.deepEqual(CLI.parseArgs(['coordinate=[640,300]', 'action=left_click']), { coordinate: [640, 300], action: 'left_click' });
+  assert.deepEqual(CLI.parseArgs(['{"query":"email field","tabId":7}']), { query: 'email field', tabId: 7 });
+  assert.deepEqual(CLI.parseArgs([]), {});
+  assert.throws(() => CLI.parseArgs(['just-a-word']), /key=value/);
+  assert.throws(() => CLI.parseArgs(['{"broken": ']), /do not parse/);
+  assert.match(CLI.describe('navigate'), /url \(required\)/);
+  assert.match(CLI.describe('nope'), /No tool named/);
+});

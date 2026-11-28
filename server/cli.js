@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+'use strict';
+// claufari: the same Safari tools as the MCP server, as a shell command.
+//
+// A Claude session only gets MCP tools that were registered before it started. This command
+// needs no registration: any session that can run a shell command can drive Safari with it,
+// including one that was already open when Claufari was installed.
+//
+//   claufari help                         what this is and the rules for using it
+//   claufari tools [name]                 list the tools, or show one tool's arguments
+//   claufari <tool> [key=value ...]       call a tool
+//   claufari <tool> '<json arguments>'    call a tool with JSON arguments
+//   claufari --session NAME <tool> ...    use a separate Safari window (default session: "default")
+//
+// Each command is a separate process, so the bridge keeps the session's Safari window for ten
+// minutes after the last command. Screenshots are saved to a file and the path is printed.
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { TOOLS, INSTRUCTIONS } = require('./lib/tools.js');
+
+const LINGER_MS = 10 * 60 * 1000;
+const SERVER = path.join(__dirname, 'mcp-server.js');
+
+function usage() {
+  return [
+    'claufari: drive the real Safari on this Mac (unofficial; the same tools as the Claufari MCP server).',
+    '',
+    'Usage:',
+    '  claufari <tool> [key=value ...]      for example: claufari navigate url=https://example.com',
+    '  claufari <tool> \'<json>\'             for example: claufari computer \'{"action":"left_click","ref":"ref_3"}\'',
+    '  claufari tools [name]                list the tools, or show one tool\'s arguments',
+    '  claufari --session NAME <tool> ...   a separate Safari window for another task',
+    '',
+    'Start with:  claufari tabs_context createIfEmpty=true',
+    'Then:        claufari navigate url=...   claufari read_page   claufari find query="search box"',
+    '             claufari computer action=screenshot      (prints the path of the saved image)',
+    'With one tab open, tabId can be left out.',
+    '',
+    'Tools: ' + TOOLS.map((t) => t.name).join(', '),
+    '',
+    'How to use it:',
+    INSTRUCTIONS,
+  ].join('\n');
+}
+
+function parseValue(raw) {
+  try { return JSON.parse(raw); } catch (e) { return raw; }
+}
+
+// Arguments are either one JSON object or key=value pairs (values are read as JSON when
+// they parse as JSON, otherwise as plain text).
+function parseArgs(rest) {
+  if (rest.length === 1 && /^\s*\{/.test(rest[0])) {
+    let parsed;
+    try { parsed = JSON.parse(rest[0]); } catch (e) { throw new Error('The arguments look like JSON but do not parse: ' + e.message); }
+    return parsed;
+  }
+  const out = {};
+  for (const item of rest) {
+    const at = item.indexOf('=');
+    if (at <= 0) throw new Error(`"${item}" is not key=value. Run: claufari tools <tool>`);
+    out[item.slice(0, at)] = parseValue(item.slice(at + 1));
+  }
+  return out;
+}
+
+function describe(name) {
+  if (!name) return TOOLS.map((t) => `${t.name}\n    ${String(t.description).split('\n')[0]}`).join('\n');
+  const tool = TOOLS.find((t) => t.name === name);
+  if (!tool) return `No tool named "${name}". Tools: ${TOOLS.map((t) => t.name).join(', ')}`;
+  const props = (tool.inputSchema && tool.inputSchema.properties) || {};
+  const required = new Set((tool.inputSchema && tool.inputSchema.required) || []);
+  const lines = [tool.name, '  ' + tool.description, '', 'Arguments:'];
+  for (const [key, spec] of Object.entries(props)) {
+    const kind = spec.enum ? spec.enum.join(' | ') : spec.type || 'any';
+    lines.push(`  ${key}${required.has(key) ? ' (required)' : ''}: ${kind}${spec.description ? ' - ' + spec.description : ''}`);
+  }
+  if (!Object.keys(props).length) lines.push('  (none)');
+  return lines.join('\n');
+}
+
+function call(session, name, args) {
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env, CIS_CLIENT_ID: 'cli-' + session, CIS_LINGER_MS: String(LINGER_MS) };
+    const proc = spawn(process.execPath, [SERVER], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const pending = new Map();
+    let nextId = 1;
+    let buffer = '';
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      buffer += chunk;
+      let nl;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        let msg;
+        try { msg = JSON.parse(line); } catch (e) { continue; }
+        const waiter = pending.get(msg.id);
+        if (waiter) { pending.delete(msg.id); waiter(msg); }
+      }
+    });
+    proc.on('error', reject);
+    proc.on('exit', () => { for (const waiter of pending.values()) waiter({ error: { message: 'The Claufari server stopped unexpectedly.' } }); });
+    const rpc = (method, params) => new Promise((res) => {
+      const id = nextId++;
+      pending.set(id, res);
+      proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+    (async () => {
+      await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claufari command (' + session + ')', version: '1' } });
+      const answer = await rpc('tools/call', { name, arguments: args });
+      proc.kill();
+      resolve(answer.result || { content: [{ type: 'text', text: (answer.error && answer.error.message) || 'No answer.' }], isError: true });
+    })().catch(reject);
+  });
+}
+
+function saveImage(item) {
+  const dir = path.join(os.tmpdir(), 'claufari');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const ext = item.mimeType === 'image/png' ? 'png' : item.mimeType === 'image/gif' ? 'gif' : 'jpg';
+  const file = path.join(dir, `shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.${ext}`);
+  fs.writeFileSync(file, Buffer.from(String(item.data || ''), 'base64'), { mode: 0o600 });
+  return file;
+}
+
+async function main(argv) {
+  let session = 'default';
+  const args = argv.slice();
+  while (args[0] === '--session' || (args[0] || '').startsWith('--session=')) {
+    const value = args[0].includes('=') ? args.shift().split('=').slice(1).join('=') : (args.shift(), args.shift());
+    if (!/^[\w.-]{1,60}$/.test(value || '')) throw new Error('--session needs a short name made of letters, digits, dot, dash or underscore.');
+    session = value;
+  }
+  const name = args.shift();
+  if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(usage()); return 0; }
+  if (name === 'tools') { console.log(describe(args[0])); return 0; }
+  const result = await call(session, name, parseArgs(args));
+  for (const item of result.content || []) {
+    if (item.type === 'text') console.log(item.text);
+    else if (item.type === 'image') console.log(`[image saved: ${saveImage(item)}]`);
+  }
+  return result.isError ? 1 : 0;
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).then((code) => process.exit(code), (e) => { console.error('claufari: ' + ((e && e.message) || e)); process.exit(2); });
+}
+
+module.exports = { parseArgs, describe, usage };

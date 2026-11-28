@@ -754,6 +754,44 @@ class Rig {
       check('the extension\'s own status is not labelled as page text, and explains site permissions', !/untrusted-page-content/.test(status.raw) && /Site permissions:/.test(status.raw), status.raw);
     });
 
+    await section('command line', async () => {
+      // The same tools as a shell command, for sessions that never got the MCP tools.
+      const cli = (args) => new Promise((resolve) => {
+        const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), ...args], { env });
+        let out = '';
+        proc.stdout.on('data', (d) => { out += d; });
+        proc.stderr.on('data', (d) => { out += d; });
+        proc.on('exit', (code) => resolve({ code, out: unwrap(out) }));
+      });
+      const help = await cli(['help']);
+      check('claufari help explains itself', help.code === 0 && /tabs_context/.test(help.out) && /Site permissions/.test(help.out), help.out.slice(0, 300));
+      const one = await cli(['tools', 'navigate']);
+      check('claufari tools <name> shows a tool\'s arguments', one.code === 0 && /url \(required\)/.test(one.out), one.out);
+      const first = await cli(['--session', 'e2e', 'tabs_context', 'createIfEmpty=true']);
+      const firstTabs = (() => { try { return JSON.parse(first.out).tabs; } catch (e) { return []; } })();
+      check('a command opens the session\'s own window', first.code === 0 && firstTabs.length === 1, first.out);
+      const nav = await cli(['--session', 'e2e', 'navigate', 'url=' + U('/form.html')]);
+      check('a second command carries on in the same tab (tabId left out)', nav.code === 0 && /Title: Test form/.test(nav.out), nav.out);
+      const found = await cli(['--session', 'e2e', 'find', '{"query":"email address field"}']);
+      check('JSON arguments work too', found.code === 0 && /ref_\d+/.test(found.out), found.out);
+      const shot = await cli(['--session', 'e2e', 'computer', 'action=screenshot']);
+      const file = (/\[image saved: (.+)\]/.exec(shot.out) || [])[1];
+      check('a screenshot is saved to a file and its path printed', !!file && fs.existsSync(file) && fs.statSync(file).size > 2000, shot.out);
+      if (file) fs.rmSync(file, { force: true });
+      await sleep(8000); // longer than the 6 s after which an ended session's window is closed
+      const later = await cli(['--session', 'e2e', 'get_page_text']);
+      check('the window is kept between commands', later.code === 0 && /Test form/.test(later.out), later.out.slice(0, 300));
+      const stranger = await cli(['--session', 'someone-else', 'tabs_context']);
+      check('another session name does not see those tabs', stranger.code === 0 && /"tabs": \[\]/.test(stranger.out), stranger.out);
+      const wrong = await cli(['no_such_tool']);
+      check('an unknown tool fails with a clear message and exit code 1', wrong.code === 1 && /Unknown tool/.test(wrong.out), wrong.out);
+      const bad = await cli(['navigate', 'just-a-word']);
+      check('malformed arguments are explained', bad.code === 2 && /key=value/.test(bad.out), bad.out);
+      const tabId = firstTabs[0] && JSON.parse((await cli(['--session', 'e2e', 'tabs_context'])).out).tabs[0].tabId;
+      const closed = await cli(['--session', 'e2e', 'tabs_close', 'tabId=' + tabId]);
+      check('and it can close its tab', closed.code === 0 && /Closed tab/.test(closed.out), closed.out);
+    });
+
     await section('bridge restart', async () => {
       // The bridge exits when it has been idle and is started again by the next call. That
       // call is sent the moment the extension reconnects, and must not be lost.

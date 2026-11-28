@@ -33,6 +33,15 @@ LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 "$LSREGISTER" -f -R "$DEST/$APP_NAME" >/dev/null 2>&1 || true
 pluginkit -a "$DEST/$APP_NAME/Contents/PlugIns/Claufari Extension.appex" >/dev/null 2>&1 || true
 
+# The `claufari` command: the same tools from a shell, for sessions that started before the
+# MCP server was registered. Installed only where ~/.local/bin already exists.
+BIN="${BIN_DIR:-$HOME/.local/bin}"
+if [ -d "$BIN" ]; then
+  printf '#!/bin/sh\nexec node "%s" "$@"\n' "$DEST/$APP_NAME/Contents/Resources/server/cli.js" > "$BIN/claufari"
+  chmod 755 "$BIN/claufari"
+  echo "command:   $BIN/claufari"
+fi
+
 STATE="$("$DEST/$APP_NAME/Contents/MacOS/Claufari" --state 2>/dev/null || echo unknown)"
 echo "installed: $DEST/$APP_NAME"
 echo "Safari reports the extension as: $STATE"
