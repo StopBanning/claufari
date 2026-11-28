@@ -143,6 +143,7 @@ class Rig {
   const hostOf = (origin) => new URL(origin).host;
   const writeConfig = (extra) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(Object.assign({
     port, token, approvalWaitMs: 3500, realClicks: REAL,
+    approvalPrompt: 'safari', // the app's floating panel cannot be clicked by a test; one section tests its plumbing with a stand-in
     allowedSites: [hostOf(web.origin), hostOf(web.innerOrigin)],
     neverSites: [hostOf(never.origin)],
   }, extra || {})), { mode: 0o600 });
@@ -951,6 +952,59 @@ class Rig {
       await mcp.tool('computer', { action: 'scroll', tabId: tab, coordinate: [400, 300], scroll_direction: 'down', scroll_amount: 10 });
       const lower = await mcp.tool('read_page', { tabId: tab, scope: 'viewport' });
       check('... and follows the page when it scrolls', !lower.isError && lower.text.split('\n\n')[0] !== screen.text.split('\n\n')[0], lower.text.slice(0, 200));
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+    });
+
+    await section('the approval panel and the visible pointer', async () => {
+      // The pointer overlay: where Claude clicked or hovered is shown to whoever is watching.
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+      const pointerNow = () => pageValue('/slow.html', "(document.querySelector('claufari-marker') || { getAttribute() { return null; } }).getAttribute('data-pointer')");
+      const spot = pointOf(await mcp.tool('find', { tabId: tab, query: 'Plain button' }));
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: spot });
+      await sleep(250);
+      const afterClick = await pointerNow();
+      const [px, py, kind] = String(afterClick || '').split(',');
+      const snap = path.join(OUT, 'pointer.png');
+      await rig.cmd({ cmd: 'snapshot', tab: await rig.tabFor('/slow.html'), path: snap });
+      console.log(`      (picture of the page with the pointer: ${snap})`);
+      check('the visible pointer goes to where Claude clicked', kind === 'click' && Math.abs(Number(px) - spot[0]) <= 3 && Math.abs(Number(py) - spot[1]) <= 3, `${afterClick} vs ${spot}`);
+      await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Jump link' });
+      await sleep(250);
+      check('... and follows a hover without a click ring', /,move$/.test(String(await pointerNow())), String(await pointerNow()));
+
+      // The app's floating panel, with a stand-in program in place of the app: the bridge
+      // runs it, and whatever it prints is the person's answer.
+      const fresh = await site.start();
+      const freshHost = hostOf(fresh.origin);
+      const standIn = path.join(home, 'fake-prompt.sh');
+      fs.writeFileSync(standIn, '#!/bin/sh\n# stands in for: Claufari --approve <site>\necho "$2" > "' + path.join(home, 'asked.txt') + '"\nsleep 0.6\necho always\n', { mode: 0o755 });
+      writeConfig({ approvalPrompt: 'app', promptCommandForTests: standIn });
+      await mcp.tool('navigate', { tabId: tab, url: fresh.origin + '/slow.html' });
+      const before = await rig.tabFor('approve.html');
+      const click = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Plain button' });
+      const asked = fs.existsSync(path.join(home, 'asked.txt')) ? fs.readFileSync(path.join(home, 'asked.txt'), 'utf8').trim() : '';
+      check('a new site is asked about through the app panel, named correctly', asked === freshHost, `asked "${asked}" for ${freshHost}`);
+      check('... the answer given there lets the click through', !click.isError && /Clicked button "Plain button"/.test(click.text), click.text);
+      check('... and no window was opened in Safari for it', before == null && (await rig.tabFor('approve.html')) == null);
+
+      // A panel nobody answers is taken down when the session that asked has gone.
+      const slow = path.join(home, 'slow-prompt.sh');
+      fs.writeFileSync(slow, '#!/bin/sh\necho $$ > "' + path.join(home, 'prompt.pid') + '"\nexec sleep 60\n', { mode: 0o755 });
+      writeConfig({ approvalPrompt: 'app', promptCommandForTests: slow });
+      const other2 = await site.start();
+      const asker = new McpClient(env);
+      await asker.init();
+      const askerTab = JSON.parse((await asker.tool('tabs_context', { createIfEmpty: true })).text).tabs[0].tabId;
+      await asker.tool('navigate', { tabId: askerTab, url: other2.origin + '/slow.html' });
+      const waited = await asker.tool('computer', { action: 'left_click', tabId: askerTab, target: 'Plain button' });
+      const pid = fs.existsSync(path.join(home, 'prompt.pid')) ? Number(fs.readFileSync(path.join(home, 'prompt.pid'), 'utf8')) : 0;
+      const alive = () => { try { process.kill(pid, 0); return true; } catch (e) { return false; } };
+      check('an unanswered panel leaves Claude waiting, as the Safari window did', waited.isError && /not answered yet/.test(waited.text) && pid > 0 && alive(), waited.text);
+      asker.stop();
+      await sleep(1500);
+      check('... and is taken down when the session that asked has gone', !alive());
+      writeConfig();
+      for (const s of [fresh, other2]) { s.server.close(); s.inner.close(); }
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
     });
 

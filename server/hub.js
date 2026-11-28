@@ -128,6 +128,29 @@ function onExtensionConnection(conn, req) {
       clearTimeout(p.timer);
       pending.delete(msg.id);
       sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: !!msg.ok, result: msg.result, error: msg.error });
+    } else if (msg.type === 'approval-ask') {
+      // The extension wants the person asked about a site. Preferably in the app's floating
+      // panel (visible on the display in use, above other apps); if that cannot be shown the
+      // extension falls back to a window in Safari.
+      const said = (body) => { try { conn.send(JSON.stringify(Object.assign({ id: msg.id }, body))); } catch (e) { /* gone */ } };
+      const command = promptCommand();
+      if (!command) { said({ type: 'approval-shown', ok: false }); return; }
+      let child;
+      try { child = spawn(command, ['--approve', String(msg.host || '').slice(0, 200)], { stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { said({ type: 'approval-shown', ok: false }); return; }
+      let output = '';
+      let announced = false;
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (d) => { output += d; });
+      child.on('error', () => { if (!announced) { announced = true; said({ type: 'approval-shown', ok: false }); } prompts.delete(msg.id); });
+      child.on('spawn', () => { announced = true; prompts.set(msg.id, child); said({ type: 'approval-shown', ok: true }); });
+      child.on('exit', () => {
+        prompts.delete(msg.id);
+        const choice = output.trim().split('\n').pop() || '';
+        said({ type: 'approval-answer', choice: ['once', 'always', 'keep'].includes(choice) ? choice : 'none' });
+      });
+    } else if (msg.type === 'approval-cancel') {
+      const child = prompts.get(msg.id);
+      if (child) { prompts.delete(msg.id); try { child.kill(); } catch (e) { /* gone */ } }
     } else if (msg.type === 'ax') {
       // The extension asks for a real press of the element it has just marked.
       const answer = (r) => { try { conn.send(JSON.stringify({ type: 'ax-result', id: msg.id, ok: !!(r && r.ok), reason: (r && r.reason) || '', role: (r && r.role) || '' })); } catch (e) { /* gone */ } };
@@ -156,6 +179,26 @@ function onExtensionConnection(conn, req) {
 function sendExtension(msg) {
   if (!extensionReady()) return false;
   return extension.conn.send(JSON.stringify(msg));
+}
+
+// ---------------------------------------------------------------- the approval panel
+//
+// The Claufari app can show a small floating panel that asks the person about a site. This
+// finds the app; settings can switch the panel off ("approvalPrompt": "safari").
+
+const prompts = new Map(); // ask id -> the process showing the panel
+
+function promptCommand() {
+  const fresh = readConfig() || config;
+  if (fresh.approvalPrompt === 'safari') return '';
+  if (typeof fresh.promptCommandForTests === 'string' && fresh.promptCommandForTests) return fresh.promptCommandForTests;
+  const inside = path.resolve(__dirname, '..', '..', '..');
+  const apps = [inside.endsWith('.app') ? inside : '', process.env.CIS_APP || path.join(os.homedir(), 'Applications', 'Claufari.app')];
+  for (const app of apps) {
+    const binary = app && path.join(app, 'Contents', 'MacOS', 'Claufari');
+    if (binary && fs.existsSync(binary)) return binary;
+  }
+  return '';
 }
 
 // ---------------------------------------------------------------- the Accessibility helper
