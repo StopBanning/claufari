@@ -20,6 +20,12 @@
   .site em { font-style: normal; color: #8a8d9c; font-size: 11px; }
   .site button { width: auto; margin: 0; padding: 2px 7px; font-size: 12px; }
   .empty { color: #8a8d9c; margin: 4px 0; }
+  #pointers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  #pointers button { margin: 0; padding: 6px 4px 5px; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; }
+  #pointers button.chosen { border-color: #ff8a3d; box-shadow: inset 0 0 0 1px #ff8a3d; }
+  #pointers .look { position: relative; width: 56px; height: 44px; background: #f1efea; border-radius: 5px; overflow: hidden; }
+  #pointers .look svg { position: absolute; left: 14px; top: 9px; overflow: visible; }
+  #pointers .look.center svg { left: 28px; top: 22px; }
   label.switch { display: flex; align-items: center; gap: 7px; margin-top: 10px; }
   details { margin-top: 10px; } summary { cursor: pointer; color: #5d6072; }
   input[type=text] { font: inherit; width: 100%; box-sizing: border-box; padding: 5px 7px; border-radius: 7px; border: 1px solid #c9ccd8; margin-top: 6px; background: inherit; color: inherit; }
@@ -43,6 +49,9 @@
   <div id="allowed"></div>
   <label class="switch"><input type="checkbox" id="allowAll"> Allow everything (no asking)</label>
 
+  <h2>Claude's pointer</h2>
+  <div id="pointers"></div>
+
   <details>
     <summary>Sites Claude may never open (<span id="neverCount">0</span>)</summary>
     <div id="never"></div>
@@ -50,6 +59,7 @@
   </details>
 
   <small>Unofficial local build. Claude reads any site, but only clicks and types where you allowed it. It only sees its own window and tabs you share here.</small>
+  <script src="pointers.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

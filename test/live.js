@@ -112,7 +112,8 @@ class Mcp {
       const status = await mcp.tool('safari_status');
       console.log('      ' + status.text.replace(/\n/g, '\n      '));
       if (!check('the extension in real Safari is connected', !status.isError && /Connected\./.test(status.text), status.text)) throw new Error('not connected');
-      check('site permissions are in force', /Site permissions: you may read any site/.test(status.text), status.text);
+      // Either wording is right: asking per site, or "Allow everything" if the person switched that on.
+      check('site permissions are reported', /Site permissions: (you may read any site|the person switched on "Allow everything")/.test(status.text), status.text);
       const ctx = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text);
       check('Claude gets its own window and tab', ctx.tabs.length >= 1, JSON.stringify(ctx));
       tab = ctx.tabs[0].tabId;
@@ -167,8 +168,10 @@ class Mcp {
       const pt = pointOf(where);
       const click = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: pt });
       const out = await js(tab, "document.getElementById('out').textContent");
-      const m = /counter=1 trusted=false at=(\d+),(\d+)/.exec(out);
+      const m = /counter=1 trusted=(true|false) at=(\d+),(\d+)/.exec(out);
       check('click by screenshot coordinate lands on the button', /Clicked button "Count clicks"/.test(click.text) && m, click.text + '\n' + out);
+      // With --real-clicks the page must have seen a genuine click; without it, a simulated one.
+      check(REAL_CLICKS ? 'and the page saw a real click' : 'and the page saw a simulated click', m && m[1] === String(REAL_CLICKS), out);
       const zoom = await mcp.tool('computer', { action: 'zoom', tabId: tab, region: [0, 0, 400, 200] });
       check('zoom', zoom.images.length === 1, zoom.text);
       save(zoom, 'zoom.png');
@@ -324,45 +327,65 @@ class Mcp {
 
     if (REAL_CLICKS) await section('real clicks in your Safari', async () => {
       const { execFileSync } = require('child_process');
-      const frontApp = () => { try { return execFileSync('/usr/bin/lsappinfo', ['info', '-only', 'name', execFileSync('/usr/bin/lsappinfo', ['front'], { encoding: 'utf8' }).trim()], { encoding: 'utf8' }).trim(); } catch (e) { return 'unknown'; } };
+      // The name of the app in front, e.g. "Claude". Real clicks must never change it.
+      const frontApp = () => {
+        try {
+          const asn = execFileSync('/usr/bin/lsappinfo', ['front'], { encoding: 'utf8' }).trim();
+          const info = execFileSync('/usr/bin/lsappinfo', ['info', '-only', 'name', asn], { encoding: 'utf8' });
+          return (/"([^"]+)"/.exec(info) || [null, info.trim().split('\n')[0]])[1];
+        } catch (e) { return 'unknown'; }
+      };
+      // Checked after every step, so that if Safari comes forward the step that did it is named.
+      const moved = [];
+      let lastFront = null;
+      const watchFront = (step) => { const now = frontApp(); if (lastFront !== null && now !== lastFront) moved.push(`${lastFront} -> ${now} during "${step}"`); lastFront = now; };
       const seen = async () => { try { return JSON.parse(await js(tab, 'JSON.stringify(window.seen.splice(0))')); } catch (e) { return []; } };
       const value = (code) => js(tab, code);
       await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+      await sleep(400);
       const before = frontApp();
-      console.log(`      (app in front while testing: ${before}. To test with Safari hidden, hide it with Cmd-H and run this again.)`);
+      lastFront = before;
+      console.log(`      (app in front while testing: ${before}. To test with Safari hidden, hide it with Cmd-H and run this again. Please do not click anything while this section runs.)`);
 
       const plain = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Plain button') });
       const first = await seen();
       console.log('      ' + plain.text.split('\n')[0]);
+      watchFront('click on a button');
       if (!check('a click on a button is a real click', /\(real click\)/.test(plain.text), plain.text + '\nIf it says "simulated", run: claufari real-clicks status')) return;
       check('the page received genuine mousedown, mouseup and click, once', ['plain mousedown real', 'plain mouseup real', 'plain click real'].every((x) => first.includes(x)) && first.filter((x) => x === 'plain click real').length === 1 && !first.some((x) => /scripted/.test(x)), JSON.stringify(first));
 
       const jump = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Jump link') });
+      watchFront('click on a link');
       check('a real click on a link is followed', /\(real click\)/.test(jump.text) && (await seen()).includes('jump click real') && (await value('location.hash')) === '#here', jump.text);
 
       const boxRef = await findRef(tab, 'Notes box');
       const box = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: boxRef });
       const boxSeen = await seen();
+      watchFront('click on a text field');
       check('a real click on a text field gives it real focus', /\(real click\)/.test(box.text) && boxSeen.includes('box focus real') && (await value('document.activeElement && document.activeElement.id')) === 'box', box.text + JSON.stringify(boxSeen));
       await mcp.tool('computer', { action: 'type', tabId: tab, text: 'hello there' });
+      watchFront('typing');
       check('typing goes into the focused field', (await value("document.getElementById('box').value")) === 'hello there');
       await seen();
       const filled = await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'set as a whole' });
       const fillSeen = await seen();
+      watchFront('form_input on a text field');
       check('form_input enters text as genuine input', /real input/.test(filled.text) && fillSeen.includes('box input real') && (await value("document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
 
       const choose = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Choose file button') });
+      watchFront('click on the Choose file button');
       check('a file picker the page tries to open after a real click is stopped (look: no dialog should be open in Safari)', /\(real click\)/.test(choose.text) && /file picker/.test(choose.text), choose.text);
       check('no marker is left on the page', (await value("String(document.querySelectorAll('[class*=\"cfr-\"]').length)")) === '0');
 
       await mcp.tool('navigate', { tabId: tab, url: U('/outer.html') });
       const inFrame = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Coupon code field') });
+      watchFront('click on a field inside a frame');
       const frameTyped = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'SAVE10' });
       const frameKey = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'End' });
+      watchFront('typing inside the frame');
       check('a field inside a frame from another site gets a real click and real focus', /\(real click\)/.test(inFrame.text) && /focus: .*Coupon/i.test(frameKey.text), inFrame.text + '\n' + frameTyped.text + '\n' + frameKey.text);
 
-      const after = frontApp();
-      check('the app in front did not change while clicking', before === after, `${before} -> ${after}`);
+      check('the app in front did not change while clicking', moved.length === 0, moved.join('; ') || 'no change');
       console.log('      (Also worth a look by eye: your pointer did not move, and Safari did not come forward.)');
     });
 

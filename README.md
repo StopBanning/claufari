@@ -8,7 +8,7 @@ Safari. Nothing leaves your Mac except what Claude itself reads.
 Unofficial. Not made by, or affiliated with, Anthropic or Apple. "Claude" is Anthropic's
 trademark.
 
-![Claude's orange pointer on a button it has just clicked](docs/pointer.png)
+![The six pointer styles Claude can use to show where it is clicking](docs/pointers.png)
 
 ## Why
 
@@ -58,8 +58,9 @@ uses Chrome. A few things go further:
 - **Its own window.** Each Claude session works in its own Safari window, in the background.
   It never takes focus, and works while Safari is hidden. It sees only its own tabs, plus
   tabs you share from the toolbar button.
-- **You can watch.** A tab Claude is using has an orange outline, a Stop button, and an orange
-  pointer that goes where Claude just clicked or hovered.
+- **You can watch.** A tab Claude is using has an orange outline, a Stop button, and a pointer
+  that goes where Claude just clicked or hovered, with a pulse on each click. Pick its look
+  from the toolbar button: Orb, Needle, Name tag, Classic, Reticle or Arcade.
 - **Fewer round trips.** An action can name its element in words (`target: "Sign in
   button"`) instead of looking it up first. `read_page` can list only what is on screen.
   Actions wait until the page has settled and report a console error or failed request they

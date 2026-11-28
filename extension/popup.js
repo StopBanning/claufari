@@ -50,6 +50,23 @@
     for (const host of s.once) if (!s.always.includes(host)) rows.push(siteRow(host, 'this session', [['Remove', () => perm({ op: 'revoke', host })]]));
     for (const host of s.file) rows.push(siteRow(host, 'from the settings file', []));
     fill($('allowed'), rows, s.allowAll ? 'Every site (except the never-list).' : 'None yet. Claude asks the first time it needs one.');
+    // The pointer styles, each drawn as it will look; the chosen one is outlined.
+    const looks = globalThis.CISPointers;
+    const box = $('pointers');
+    box.textContent = '';
+    for (const name of looks.names) {
+      const button = document.createElement('button');
+      button.dataset.pointerChoice = name;
+      if (name === (looks.has(s.pointer) ? s.pointer : looks.DEFAULT)) button.className = 'chosen';
+      const look = document.createElement('span');
+      look.className = 'look' + (name === 'orb' || name === 'reticle' ? ' center' : '');
+      look.appendChild(looks.make(document, looks.STYLES[name].body));
+      const label = document.createElement('span');
+      label.textContent = looks.STYLES[name].label;
+      button.append(look, label);
+      button.addEventListener('click', async (event) => { if (!event.isTrusted) return; await perm({ op: 'pointer', name }); await renderSites(); });
+      box.appendChild(button);
+    }
     $('allowAll').checked = !!s.allowAll;
     $('neverCount').textContent = String(s.never.length);
     fill($('never'), s.never.map((host) => siteRow(host, s.fileNever.includes(host) ? 'settings file' : '', s.fileNever.includes(host) ? [] : [['Remove', () => perm({ op: 'removeNever', host })]])));
