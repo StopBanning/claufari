@@ -304,7 +304,7 @@ function onExtensionConnection(conn, req) {
       const newerStop = pressed > stop.at;
       if (newerStop) stop = { on: !!msg.stopped, at: pressed };
       const old = copies.get(key);
-      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: currentSettings(), open: records.get(key) || '', stop, profiles: liveCopies().filter((c) => c !== old).length + 1 }));
+      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: currentSettings(), open: records.get(key) || '', stop, profiles: liveCopies().filter((c) => c !== old).length + 1, ticks: true }));
       if (old && old.conn !== conn) {
         log('this profile\'s extension reconnected; the new connection replaces its old one');
         copies.delete(key);
@@ -698,8 +698,18 @@ function shutdown(code) {
 }
 
 function start() {
+  const tickKey = hmac(config.token, 'tick');
   const httpServer = http.createServer((req, res) => {
-    // Nothing is served over plain HTTP; a web page probing the port learns nothing.
+    // The extension's short waits (shortWait in background.js) end on this answer, sent when
+    // the bridge's own timer says so. Safari sends the extension's requests without an Origin,
+    // like a page's blind request, so the request carries a key made from the shared secret;
+    // anything without it gets the same empty 404 as every other address.
+    const tick = /^\/tick\?ms=(\d{1,4})&k=([a-f0-9]{64})$/.exec(req.url || '');
+    if (tick && req.method === 'GET' && safeEqual(tick[2], tickKey)) {
+      setTimeout(() => { res.writeHead(204, { 'cache-control': 'no-store' }); res.end(); }, Math.min(Number(tick[1]), 2000));
+      return;
+    }
+    // Nothing else is served over plain HTTP; a web page probing the port learns nothing.
     res.writeHead(404, { 'content-length': 0 });
     res.end();
   });

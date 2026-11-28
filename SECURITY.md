@@ -27,8 +27,10 @@ between a web page (or a confused model) and your accounts, and what does not.
 - **The bridge.** The extension and the local bridge prove to each other that they hold a
   secret created on your Mac (`config.json`, readable only by you) before anything is
   accepted. The bridge listens on 127.0.0.1 only and refuses WebSocket connections that do
-  not come from a Safari extension. Nothing is sent to any server of this project; there is
-  none.
+  not come from a Safari extension. Its one plain web answer is an empty, timed reply that
+  ends the extension's short waits, given only to a request carrying a key made from the
+  secret; anything else gets an empty 404. Nothing is sent to any server of this project;
+  there is none.
 - **Stored permissions.** They carry a keyed hash made with the bridge secret, so a script
   that manages to write into the extension's storage cannot forge a grant.
 - **Secrets on the page.** Password and card fields never show their values in page reads,

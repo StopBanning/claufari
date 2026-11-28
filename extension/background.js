@@ -136,7 +136,7 @@
           return stranger[0];
         }
       }
-      await sleep(60);
+      await shortWait(60);
     }
     return null;
   }
@@ -250,18 +250,18 @@
       if (!t) return 'closed';
       meta = metaFor(t.id);
       if (t.status === 'loading') break;
-      await sleep(50);
+      await shortWait(50);
     }
     while (Date.now() < deadline) {
       const t = await followTab(tabId, windowId);
       if (!t) return 'closed';
       meta = metaFor(t.id);
       if (t.status === 'complete' && !meta.nav.loading) {
-        await sleep(60);
+        await shortWait(60);
         const again = await tabOrNull(tabId);
         if (again && again.status === 'complete' && !metaFor(again.id).nav.loading) return 'complete';
       }
-      await sleep(70);
+      await shortWait(70);
     }
     return 'timeout';
   }
@@ -300,7 +300,7 @@
     let restFrom = begun; // the page gets DOM_CEILING_MS to go quiet, counted again after each request lands
     let hadRequests = false;
     for (;;) {
-      await sleep(quick ? 25 : 45);
+      await shortWait(quick ? 25 : 45);
       tab = await followTab(tabId, windowId);
       if (!tab) return 'The tab closed.';
       if (metaFor(tab.id).nav.seq !== seqBefore || tab.status === 'loading' || (tab.url && urlBefore && tab.url.split('#')[0] !== urlBefore.split('#')[0])) { started = true; break; }
@@ -1581,7 +1581,7 @@
           if (!left) parts.push(`${JSON.stringify(gone)} was still there after ${seconds} s`);
           throw new ToolError(`${parts.join(', and ')}. The page is at ${current.url}. Read it to see what it shows instead.`);
         }
-        await sleep(200);
+        await shortWait(200);
       }
     },
 
@@ -2062,7 +2062,38 @@
 
   // ---------------------------------------------------------------- bridge connection
 
-  const bridge = { ws: null, authed: false, attempt: 0, since: 0 };
+  const bridge = { ws: null, authed: false, attempt: 0, since: 0, tickKey: '', tickFailures: 0 };
+
+  // A wait between two looks at something: has the page gone quiet, has the tab finished
+  // loading, is the text there yet. Safari can hold this page back (measured 2026-11-28): a
+  // 25 ms timer fired after 125 to 225 ms, timers armed from a MessageChannel task or in a
+  // worker were no better, and while such a short timer was pending nothing else got through
+  // sooner either, not a message on the bridge's socket and not the answer to a request. With
+  // no short timer pending, the answer to a request did arrive on time. So the bridge is asked
+  // to answer after the same number of milliseconds, with only a long backstop timer beside
+  // it. Without the bridge it is a plain timer. One-off grace periods stay plain timers.
+  function shortWait(ms) {
+    const key = bridge.tickKey;
+    if (!(ms > 0) || !key || !bridge.authed) return sleep(ms);
+    return new Promise((resolve) => {
+      const began = Date.now();
+      let timer = null;
+      const finish = () => { clearTimeout(timer); resolve(); };
+      // The answer never ends the wait before its time: what is left goes to a timer.
+      const rest = () => { const left = ms - (Date.now() - began); clearTimeout(timer); if (left > 1) timer = setTimeout(finish, left); else finish(); };
+      // A bridge that cannot answer (an older one, a refused or stuck request) is not asked
+      // again until it reconnects, so a broken answer costs three waits, not every wait.
+      const failed = (why) => {
+        if (++bridge.tickFailures >= 3 && bridge.tickKey === key) { bridge.tickKey = ''; note('ticks-off', { why: String(why).slice(0, 80) }); }
+      };
+      timer = setTimeout(() => { failed('no answer'); finish(); }, ms + 1000);
+      fetch(`http://127.0.0.1:${CFG.port}/tick?ms=${Math.round(ms)}&k=${key}`, { cache: 'no-store' }).then((r) => {
+        if (r.status !== 204) throw new Error(`status ${r.status}`);
+        bridge.tickFailures = 0;
+        rest();
+      }).catch((e) => { failed((e && e.message) || e); rest(); });
+    });
+  }
 
   // Safari runs a separate copy of this extension in every profile where it is turned on, each
   // with its own storage, windows and tab numbers. A random name kept in this copy's storage
@@ -2170,6 +2201,8 @@
         bridge.authed = true;
         bridge.attempt = 0;
         bridge.since = Date.now();
+        bridge.tickKey = msg.ticks === true ? await hmac(CFG.token, 'tick') : ''; // an older bridge does not answer ticks
+        bridge.tickFailures = 0;
         applySettings(msg.settings);
         applyStop(msg.stop);
         if (Number.isInteger(msg.profiles) && msg.profiles > 0) state.profiles = msg.profiles;
@@ -2198,6 +2231,7 @@
       if (bridge.ws !== ws) return;
       bridge.ws = null;
       bridge.authed = false;
+      bridge.tickKey = '';
       for (const client of state.clients.values()) detach(client);
       scheduleReconnect();
     };

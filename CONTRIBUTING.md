@@ -77,6 +77,11 @@ node test/live.js --real-clicks        # also real clicks (after: claufari real-
   retries once.
 - **Windows that are not on screen are throttled.** Repeating timers, animation frames and CSS
   animations freeze. Anything that must keep time runs in the background page, not in the page.
+- **Safari can hold back the background page too.** A 25 ms timer there was measured firing
+  after 125 to 225 ms, and while such a short timer is pending even the answer to a request
+  waits for it. Waits between two looks at a page (settling, loading, `wait_for`) use
+  `shortWait`, which ends on an answer from the bridge's port. One-off grace periods stay on
+  plain `sleep`: making them exact could break what has only ever run with them stretched.
 - **Frames from other sites** each run their own copy of `content.js`. A parent hands a frame a
   random token by `postMessage`; the background page maps tokens to frame ids and `act()`
   routes each action to the right frame.

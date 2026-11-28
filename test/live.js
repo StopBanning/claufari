@@ -246,6 +246,19 @@ class Mcp {
       check('strict CSP: js falls back to the isolated world', /Strict CSP page \/ undefined/.test(strict.text) && /isolated world/.test(strict.text), csp.text + '\n' + strict.text);
     });
 
+    // Times only, no pass or fail: this suite often runs while the Mac is busy. Safari can hold
+    // back the extension's own timers, which used to stretch every one of these (shortWait in
+    // background.js is the answer to that).
+    await section('how quickly actions answer', async () => {
+      const times = { scroll: [], hover: [], click: [] };
+      await mcp.tool('navigate', { tabId: tab, url: U('/long.html') });
+      for (let i = 0; i < 4; i++) times.scroll.push((await mcp.tool('computer', { action: 'scroll', tabId: tab, coordinate: [400, 300], scroll_direction: i % 2 ? 'up' : 'down', scroll_amount: 1 })).ms);
+      for (let i = 0; i < 4; i++) times.hover.push((await mcp.tool('computer', { action: 'hover', tabId: tab, coordinate: [300 + i * 20, 200] })).ms);
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+      for (let i = 0; i < 4; i++) times.click.push((await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Plain button' })).ms);
+      console.log(`      scroll ${times.scroll.join(', ')} ms; hover ${times.hover.join(', ')} ms; click ${times.click.join(', ')} ms`);
+    });
+
     await section('stays alive in the background', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/clock.html') });
       await sleep(3000);

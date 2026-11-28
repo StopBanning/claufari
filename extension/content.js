@@ -2190,8 +2190,9 @@
 
   // ---- waiting
   // The background page asks these two repeatedly to learn when a page has gone quiet or
-  // when some text has shown up. The waiting itself happens there: timers in a page that is
-  // not on screen are throttled by Safari, timers in the background page are not.
+  // when some text has shown up. The waiting itself happens there, because Safari throttles
+  // timers in a page that is not on screen. The background page's own timers can be held back
+  // too, so its waits between two looks also end on a message from the bridge (shortWait).
   let mutationCount = 0;
   let mutationWatcher = null;
   function pulse() {

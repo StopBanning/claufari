@@ -10,6 +10,7 @@
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const net = require('net');
 const os = require('os');
 const path = require('path');
@@ -956,12 +957,29 @@ class Rig {
       const hovered = await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Jump link' });
       check('hover can name its element in words', !hovered.isError && /Jump link/.test(hovered.text), hovered.text);
 
-      // Moving the pointer or the page does not wait to see whether a navigation starts.
+      // Moving the pointer or the page does not wait to see whether a navigation starts. The
+      // check looks at most answers, not the fastest one: Safari can hold back the extension's
+      // own timers (a 25 ms timer measured at 125 to 225 ms), and then every answer stretches.
       const times = [];
       for (let i = 0; i < 3; i++) times.push((await mcp.tool('computer', { action: 'scroll', tabId: tab, coordinate: [400, 300], scroll_direction: i % 2 ? 'up' : 'down', scroll_amount: 1 })).ms);
       for (let i = 0; i < 3; i++) times.push((await mcp.tool('computer', { action: 'hover', tabId: tab, coordinate: [300 + i * 20, 200] })).ms);
-      check('scroll and hover answer in well under the 180 ms a click waits', Math.min(...times) < 175, times.join(', '));
+      const sortedTimes = times.slice().sort((a, b) => a - b);
+      check('scroll and hover answer in under 120 ms, at least 4 times in 6', sortedTimes[3] < 120, times.join(', '));
       console.log(`      (scroll and hover: ${times.join(', ')} ms)`);
+
+      // Those short waits end on an answer from the bridge's web port. A web page must still
+      // learn nothing there: without the key made from the secret it gets the same empty 404.
+      const askBridge = (p) => new Promise((resolve) => {
+        const began = Date.now();
+        http.get({ host: '127.0.0.1', port, path: p }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, ms: Date.now() - began })); })
+          .on('error', (e) => resolve({ status: 0, ms: 0, error: String(e) }));
+      });
+      const tickKey = crypto.createHmac('sha256', token).update('tick').digest('hex');
+      const noKey = await askBridge('/tick?ms=40');
+      const wrongKey = await askBridge('/tick?ms=40&k=' + crypto.createHmac('sha256', 'not the secret').update('tick').digest('hex'));
+      check('the bridge\'s wait answer is a plain 404 without the key from the secret', noKey.status === 404 && wrongKey.status === 404 && noKey.ms < 30 && wrongKey.ms < 30, JSON.stringify([noKey, wrongKey]));
+      const withKey = await askBridge('/tick?ms=40&k=' + tickKey);
+      check('... and with it, the bridge answers after the time asked', withKey.status === 204 && withKey.ms >= 38 && withKey.ms < 400, JSON.stringify(withKey));
 
       // Reading only what is on screen.
       await mcp.tool('navigate', { tabId: tab, url: U('/long.html') });
