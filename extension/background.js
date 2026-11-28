@@ -1,0 +1,1708 @@
+// Claufari: background page.
+//
+// Connects to the local bridge (a WebSocket on 127.0.0.1, authenticated both ways with a
+// secret created on this Mac), receives tool calls from Claude sessions, and carries them
+// out with the WebExtension APIs. It never acts on a tab that is not in scope: a tab is in
+// scope when Claude opened it in its own window, or when the person shared it from the
+// toolbar button.
+
+/* global browser, chrome */
+(() => {
+  'use strict';
+
+  const B = globalThis.browser || globalThis.chrome;
+  const CFG = globalThis.CIS_CONFIG || { port: 0, token: '' };
+  const MANIFEST = B.runtime.getManifest();
+  const START_URL = B.runtime.getURL('start.html');
+  const MAX_IMAGE_EDGE = 1568;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const text = (t) => ({ type: 'text', text: String(t) });
+  const done = (...parts) => ({ content: parts.filter((p) => p !== '' && p != null).map((p) => (typeof p === 'string' ? text(p) : p)) });
+
+  class ToolError extends Error {}
+
+  // A short in-memory trace of browser events, to diagnose behaviour in real Safari.
+  // It holds ids and event names only: no addresses or titles of the person's own tabs.
+  const trace = [];
+  function note(event, data) {
+    trace.push(Object.assign({ t: new Date().toISOString().slice(11, 23), event }, data || {}));
+    if (trace.length > 400) trace.shift();
+  }
+
+  const state = {
+    clients: new Map(), // client id -> { id, name, windowId, tabs:Set<number>, attached }
+    shared: new Set(), // tab ids the person shared from the toolbar
+    tabs: new Map(), // tab id -> meta
+    screenshots: new Map(), // id -> { data, mimeType }
+    shotSeq: 0,
+    paused: false,
+    lastActivity: 0,
+  };
+
+  // ---------------------------------------------------------------- scope bookkeeping
+
+  function metaFor(tabId) {
+    let meta = state.tabs.get(tabId);
+    if (!meta) {
+      meta = { shot: null, console: [], network: [], dialogs: [], host: '', prepared: false, nav: { seq: 0, loading: false }, dialogPolicy: null,
+        trail: [], at: -1, traversing: null, recording: null };
+      state.tabs.set(tabId, meta);
+    }
+    return meta;
+  }
+
+  function clientFor(id, name) {
+    let client = state.clients.get(id);
+    if (!client) {
+      client = { id, name: name || 'Claude', windowId: null, tabs: new Set(), attached: true };
+      state.clients.set(id, client);
+    }
+    if (name) client.name = name;
+    client.attached = true;
+    return client;
+  }
+
+  const ownerOf = (tabId) => { for (const c of state.clients.values()) if (c.tabs.has(tabId)) return c; return null; };
+  const inScope = (tabId) => state.shared.has(tabId) || !!ownerOf(tabId);
+
+  function adopt(client, tabId) {
+    const id = currentId(tabId);
+    client.tabs.add(id);
+    metaFor(id);
+    updateBadge();
+    return id;
+  }
+
+  function forgetTab(tabId) {
+    for (const c of state.clients.values()) c.tabs.delete(tabId);
+    state.shared.delete(tabId);
+    state.tabs.delete(tabId);
+    updateBadge();
+  }
+
+  // Safari may give a tab a new id (for instance when it leaves an extension page for a
+  // website). Scope and state follow the tab, and the old id keeps resolving to the new one.
+  const replacedBy = new Map();
+  const currentId = (tabId) => { let id = tabId; for (let i = 0; i < 8 && replacedBy.has(id); i++) id = replacedBy.get(id); return id; };
+
+  function moveTab(oldId, newId) {
+    if (oldId === newId) return;
+    replacedBy.set(oldId, newId);
+    if (replacedBy.size > 500) replacedBy.delete(replacedBy.keys().next().value);
+    for (const c of state.clients.values()) if (c.tabs.delete(oldId)) c.tabs.add(newId);
+    if (state.shared.delete(oldId)) state.shared.add(newId);
+    const meta = state.tabs.get(oldId);
+    if (meta) { state.tabs.delete(oldId); if (!state.tabs.has(newId)) state.tabs.set(newId, meta); }
+    updateBadge();
+  }
+
+  function updateBadge() {
+    try {
+      const count = Array.from(state.clients.values()).reduce((n, c) => n + c.tabs.size, 0) + state.shared.size;
+      const label = state.paused ? 'II' : count ? String(count) : '';
+      const action = B.browserAction || B.action;
+      if (action && action.setBadgeText) action.setBadgeText({ text: label });
+    } catch (e) { /* badges are optional */ }
+  }
+
+  async function tabOrNull(tabId) {
+    try { return await B.tabs.get(currentId(tabId)); } catch (e) { return null; }
+  }
+
+  // The tab as it is now, even if Safari swapped its id mid-flight. When the id died with no
+  // replacement announced, a new unclaimed tab in the same window is taken to be the same tab.
+  async function followTab(tabId, windowId) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const tab = await tabOrNull(tabId);
+      if (tab) return tab;
+      if (windowId != null) {
+        let siblings = [];
+        try { siblings = await B.tabs.query({ windowId }); } catch (e) { siblings = []; }
+        const stranger = siblings.filter((t) => !state.tabs.has(t.id) || currentId(tabId) === t.id);
+        const owner = Array.from(state.clients.values()).find((c) => c.windowId === windowId);
+        if (owner && stranger.length === 1) {
+          note('tab-followed', { from: tabId, to: stranger[0].id });
+          const wasScoped = owner.tabs.has(currentId(tabId)) || state.tabs.has(currentId(tabId)) || true;
+          if (wasScoped) { moveTab(currentId(tabId), stranger[0].id); owner.tabs.add(stranger[0].id); metaFor(stranger[0].id); }
+          return stranger[0];
+        }
+      }
+      await sleep(60);
+    }
+    return null;
+  }
+
+  async function listTabs(client) {
+    const out = [];
+    for (const id of Array.from(client.tabs)) {
+      const tab = await tabOrNull(id);
+      if (!tab) { forgetTab(id); continue; }
+      out.push({ tabId: tab.id, title: tab.title || '', url: tab.url || '', active: !!tab.active });
+    }
+    for (const id of Array.from(state.shared)) {
+      if (client.tabs.has(id)) continue;
+      const tab = await tabOrNull(id);
+      if (!tab) { forgetTab(id); continue; }
+      out.push({ tabId: tab.id, title: tab.title || '', url: tab.url || '', active: !!tab.active, shared: true });
+    }
+    return out;
+  }
+
+  async function availableText(client) {
+    const tabs = await listTabs(client);
+    if (!tabs.length) return 'You have no tabs yet: call tabs_context with createIfEmpty, or tabs_create.';
+    return 'Your tabs: ' + tabs.map((t) => `${t.tabId} (${t.title || t.url || 'blank'})`).join(', ') + '.';
+  }
+
+  async function scopedTab(client, tabId) {
+    if (tabId === undefined || tabId === null || tabId === '') {
+      const tabs = await listTabs(client);
+      if (tabs.length === 1) tabId = tabs[0].tabId;
+      else throw new ToolError('This tool needs a tabId. ' + await availableText(client));
+    }
+    if (!Number.isInteger(Number(tabId))) throw new ToolError(`"${tabId}" is not a tab id. ` + await availableText(client));
+    const id = currentId(Number(tabId));
+    if (!client.tabs.has(id) && !state.shared.has(id)) {
+      throw new ToolError(`Tab ${id} is not one of your tabs, so it was left alone. ` + await availableText(client));
+    }
+    const tab = await tabOrNull(id);
+    if (!tab) {
+      forgetTab(id);
+      throw new ToolError(`Tab ${id} has been closed. ` + await availableText(client));
+    }
+    return tab;
+  }
+
+  // The tab's own trail of addresses, kept because WebKit's back/forward list forgets
+  // pages that were reached without a real user gesture.
+  const sameAddress = (a, b) => !!a && !!b && a.split('#')[0] === b.split('#')[0];
+
+  function noteVisit(tabId, url) {
+    if (!url || !/^https?:/i.test(url)) return;
+    const meta = metaFor(tabId);
+    if (meta.traversing) {
+      const { to } = meta.traversing;
+      meta.traversing = null;
+      if (to >= 0 && to < meta.trail.length && sameAddress(meta.trail[to], url)) { meta.at = to; meta.trail[to] = url; return; }
+    }
+    if (meta.at >= 0 && meta.trail[meta.at] === url) return;
+    if (meta.at >= 0 && sameAddress(meta.trail[meta.at], url) && meta.trail[meta.at].split('#')[0] === url) return;
+    meta.trail = meta.trail.slice(0, meta.at + 1);
+    meta.trail.push(url);
+    if (meta.trail.length > 200) meta.trail.shift();
+    meta.at = meta.trail.length - 1;
+  }
+
+  // ---------------------------------------------------------------- windows and tabs
+
+  async function ensureWindow(client, url) {
+    if (client.windowId != null) {
+      try { await B.windows.get(client.windowId); return null; } catch (e) { client.windowId = null; }
+    }
+    const data = { url: url || START_URL, focused: false, width: 1280, height: 900 };
+    let win;
+    try { win = await B.windows.create(data); } catch (e) { delete data.focused; win = await B.windows.create(data); }
+    client.windowId = win.id;
+    let tab = win.tabs && win.tabs[0];
+    note('window-created', { window: win.id, state: win.state, focused: win.focused, tab: tab ? tab.id : null, width: win.width, height: win.height });
+    // Ask again: Safari may already have swapped the first tab for another.
+    const listed = await B.tabs.query({ windowId: win.id }).catch(() => []);
+    if (listed.length) tab = listed.find((t) => t.active) || listed[0];
+    if (!tab) throw new ToolError('Safari opened a window but did not report its tab.');
+    for (const t of listed) adopt(client, t.id);
+    adopt(client, tab.id);
+    note('window-tabs', { window: win.id, tabs: listed.map((t) => t.id), picked: tab.id });
+    // Let the window's first page settle: Safari drops a navigation requested while a new
+    // window is still loading its first page.
+    await waitForLoad(tab.id, 6000, -1, win.id);
+    await sleep(120);
+    return (await followTab(tab.id, win.id)) || tab;
+  }
+
+  function normalizeUrl(input) {
+    let url = String(input || '').trim();
+    if (!url) throw new ToolError('No URL given.');
+    if (url === 'about:blank') return START_URL;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url) ? 'http://' : 'https://') + url;
+    let parsed;
+    try { parsed = new URL(url); } catch (e) { throw new ToolError(`"${input}" is not a valid URL.`); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new ToolError(`Only http and https pages can be opened (got ${parsed.protocol}).`);
+    }
+    return parsed.href;
+  }
+
+  async function waitForLoad(tabId, timeoutMs, seqBefore, windowId) {
+    let meta = metaFor(currentId(tabId));
+    const deadline = Date.now() + timeoutMs;
+    const startBy = Date.now() + 2500;
+    while (Date.now() < startBy && meta.nav.seq === seqBefore) {
+      const t = await followTab(tabId, windowId);
+      if (!t) return 'closed';
+      meta = metaFor(t.id);
+      if (t.status === 'loading') break;
+      await sleep(50);
+    }
+    while (Date.now() < deadline) {
+      const t = await followTab(tabId, windowId);
+      if (!t) return 'closed';
+      meta = metaFor(t.id);
+      if (t.status === 'complete' && !meta.nav.loading) {
+        await sleep(60);
+        const again = await tabOrNull(tabId);
+        if (again && again.status === 'complete' && !metaFor(again.id).nav.loading) return 'complete';
+      }
+      await sleep(70);
+    }
+    return 'timeout';
+  }
+
+  // After a click or key press: did the page start going somewhere? Safari begins a
+  // navigation some time after the event that caused it, so wait briefly for it to start,
+  // and for longer when the page itself signalled that a form or link is on its way.
+  async function settle(tabId, seqBefore, urlBefore, windowId) {
+    const meta = metaFor(currentId(tabId));
+    const expected = !!meta.expectNavigation;
+    meta.expectNavigation = false;
+    const waitUntil = Date.now() + (expected ? 3000 : 180);
+    let tab = null;
+    let started = false;
+    while (Date.now() < waitUntil) {
+      await sleep(45);
+      tab = await followTab(tabId, windowId);
+      if (!tab) return 'The tab closed.';
+      if (metaFor(tab.id).nav.seq !== seqBefore || tab.status === 'loading' || (tab.url && urlBefore && tab.url.split('#')[0] !== urlBefore.split('#')[0])) { started = true; break; }
+    }
+    if (!tab) tab = await followTab(tabId, windowId);
+    if (!tab) return 'The tab closed.';
+    if (started) {
+      const outcome = await waitForLoad(tab.id, 15000, seqBefore, windowId);
+      tab = await followTab(tabId, windowId);
+      if (!tab) return 'The tab closed.';
+      return `The page navigated to ${tab.url}` + (outcome === 'timeout' ? ' (still loading).' : '.');
+    }
+    if (tab.url !== urlBefore) return `The address changed to ${tab.url}.`;
+    return '';
+  }
+
+  // ---------------------------------------------------------------- talking to the page
+
+  const firstResult = (res) => {
+    if (!Array.isArray(res) || !res.length) return undefined;
+    const r = res[0];
+    return r && typeof r === 'object' && 'result' in r ? r.result : r;
+  };
+
+  function withTimeout(promise, ms, message) {
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new ToolError(message)), ms); });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
+
+  const STUCK = 'The page did not respond. It may still be loading, be busy, or be showing a system dialog that has to be dismissed in Safari.';
+
+  async function accessProblem(tabId, error) {
+    const tab = await tabOrNull(tabId);
+    const url = (tab && tab.url) || '';
+    if (!url || url === START_URL || url.startsWith(B.runtime.getURL(''))) {
+      return new ToolError('This tab is on Claude\'s blank start page. Use navigate to open a website first.');
+    }
+    if (!/^https?:/i.test(url)) return new ToolError(`Safari does not let extensions work on this kind of page (${url.split(':')[0]}:). Navigate to a website.`);
+    let host = '';
+    try { host = new URL(url).host; } catch (e) { /* keep empty */ }
+    let granted = true;
+    try { granted = await B.permissions.contains({ origins: [new URL(url).origin + '/*'] }); } catch (e) { /* unknown: fall through */ }
+    if (!granted) {
+      return new ToolError(
+        `Safari has not given the "Claufari" extension access to ${host}, so nothing was done on this page. ` +
+        'The person at the Mac can allow it: click the extension\'s toolbar button in Safari and choose "Always Allow on This Website" ' +
+        '(or Safari > Settings > Extensions > Claufari > Edit Websites). Tell them; do not retry until they have.');
+    }
+    return new ToolError(`Safari refused to run on this page (${host}): ${(error && error.message) || error}`);
+  }
+
+  // Settings the bridge sends along (config.json on this Mac): { "keepAlive": false } turns
+  // off the layer that keeps background pages running.
+  const settings = { keepAlive: true, keepWindows: false };
+
+  async function injectHook(tabId) {
+    const options = { keepAlive: settings.keepAlive };
+    const claim = (o) => { if (window.__cisHook && window.__cisHook.confirm) { window.__cisHook.confirm(o); return true; } window.__cisOptions = o; return false; };
+    // All frames where Safari allows it (the file itself does nothing where it is already in place).
+    try {
+      await B.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', args: [options], func: claim });
+      await B.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', files: ['page-hook.js'] });
+    } catch (e) {
+      const present = firstResult(await B.scripting.executeScript({ target: { tabId }, world: 'MAIN', args: [options], func: claim }));
+      if (!present) await B.scripting.executeScript({ target: { tabId }, world: 'MAIN', files: ['page-hook.js'] });
+    }
+  }
+
+  // While Claude is in the middle of something that may load a new page, the hook is also
+  // registered to run at the very start of new documents, ahead of the page's own scripts,
+  // so timers a page starts immediately are kept alive too. It is registered only for those
+  // few seconds: in a tab that is not Claude's it never gets confirmed and removes itself.
+  let earlyOn = false;
+  let earlyTimer = null;
+  const EARLY = { id: 'cis-early', js: ['page-hook.js'], matches: ['http://*/*', 'https://*/*'], runAt: 'document_start', world: 'MAIN', allFrames: true };
+
+  async function disarmEarly() {
+    if (!earlyOn) return;
+    earlyOn = false;
+    try { await B.scripting.unregisterContentScripts({ ids: [EARLY.id] }); } catch (e) { /* was not registered */ }
+  }
+
+  async function armEarly() {
+    if (!settings.keepAlive || !B.scripting.registerContentScripts) return;
+    clearTimeout(earlyTimer);
+    earlyTimer = setTimeout(disarmEarly, 5000);
+    if (earlyOn) return;
+    earlyOn = true;
+    try {
+      await B.scripting.registerContentScripts([Object.assign({ persistAcrossSessions: false }, EARLY)]);
+    } catch (e) {
+      try { await B.scripting.registerContentScripts([EARLY]); } catch (e2) {
+        if (!/duplicate|already|exist/i.test(String((e2 && e2.message) || e2))) { earlyOn = false; note('early-register-failed', { message: String((e2 && e2.message) || e2).slice(0, 120) }); }
+      }
+    }
+  }
+  // A registration left over from an earlier run of the extension must not linger.
+  try { const gone = B.scripting.unregisterContentScripts && B.scripting.unregisterContentScripts({ ids: [EARLY.id] }); if (gone && gone.catch) gone.catch(() => {}); } catch (e) { /* nothing registered */ }
+
+  async function inject(tabId) {
+    // Every frame gets its own copy, so frames from other sites can be read and driven too.
+    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] }); }
+    catch (e) { await B.scripting.executeScript({ target: { tabId }, files: ['content.js'] }); }
+    try { await injectHook(tabId); } catch (e) { /* the recorder is optional */ }
+    const meta = metaFor(tabId);
+    meta.prepared = true;
+    if (meta.dialogPolicy) armDialog(tabId, meta.dialogPolicy).catch(() => {});
+  }
+
+  // Thrown when an action turns out to belong in a frame from another site.
+  class CrossFrame extends Error {
+    constructor(info) { super('the target is inside another frame'); this.info = info; }
+  }
+
+  async function page(tabId, method, params, timeoutMs, frameId) {
+    const args = [method, JSON.parse(JSON.stringify(params || {}))];
+    const run = () => B.scripting.executeScript({
+      target: frameId ? { tabId, frameIds: [frameId] } : { tabId },
+      func: (m, p) => (globalThis.__cis ? globalThis.__cis.call(m, p) : { __cisMissing: true }),
+      args,
+    });
+    let out;
+    try {
+      out = firstResult(await withTimeout(run(), timeoutMs || 15000, STUCK));
+      if (!out || out.__cisMissing) {
+        await withTimeout(inject(tabId), 15000, STUCK);
+        out = firstResult(await withTimeout(run(), timeoutMs || 15000, STUCK));
+        if (method !== 'setOverlay') showMarker(tabId);
+      }
+    } catch (e) {
+      if (e instanceof ToolError) throw e;
+      throw await accessProblem(tabId, e);
+    }
+    if (!out) throw new ToolError(STUCK);
+    if (out.__cisError) throw new ToolError(out.__cisError);
+    if (out.cross) throw new CrossFrame(out.cross);
+    if (out.navigating) metaFor(currentId(tabId)).expectNavigation = true;
+    return out.ok;
+  }
+
+  // ---------------------------------------------------------------- frames from other sites
+  //
+  // Each frame from another origin runs its own copy of content.js. Its parent gives it a
+  // random token; asking every frame for its token tells us which Safari frame id sits in
+  // which <iframe> element. Each such frame gets a block of ref numbers of its own
+  // (ref_1000000 and up for the first, ref_2000000 for the second...), so a ref alone says
+  // where an action has to go.
+
+  function framesOf(tabId) {
+    const meta = metaFor(currentId(tabId));
+    if (!meta.frames) meta.frames = { byToken: new Map(), byKey: new Map(), nextKey: 1 };
+    return meta.frames;
+  }
+
+  async function mapFrames(tabId) {
+    const registry = framesOf(tabId);
+    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] }); } catch (e) { /* frames that refuse scripts are simply not reachable */ }
+    const visit = async (parentFrame, depth) => {
+      let listed;
+      try { listed = await page(tabId, 'listFrames', {}, 8000, parentFrame); } catch (e) { return; }
+      if (!listed || !listed.length) return;
+      await sleep(30); // the tokens travel by postMessage
+      let answers = [];
+      try {
+        answers = await B.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => (globalThis.__cis ? globalThis.__cis.call('frameToken').ok : null) });
+      } catch (e) { answers = []; }
+      for (const item of listed) {
+        const hit = (answers || []).find((a) => a && a.result === item.token && typeof a.frameId === 'number');
+        if (!hit) continue;
+        let entry = registry.byToken.get(item.token);
+        if (!entry) {
+          entry = { token: item.token, key: registry.nextKey++ };
+          registry.byToken.set(item.token, entry);
+          registry.byKey.set(entry.key, entry);
+        }
+        entry.frameId = hit.frameId;
+        entry.parentFrame = parentFrame;
+        entry.parentRef = item.ref;
+        try { await page(tabId, 'setFrame', { key: entry.key }, 8000, hit.frameId); } catch (e) { entry.frameId = null; continue; }
+        if (depth < 3) await visit(hit.frameId, depth + 1);
+      }
+    };
+    await visit(0, 0);
+    return registry;
+  }
+
+  const keyOfRef = (ref) => { const m = /^ref_(\d+)$/.exec(String(ref == null ? '' : ref).trim()); return m ? Math.floor(Number(m[1]) / 1000000) : 0; };
+
+  async function entryForKey(tabId, key) {
+    let entry = framesOf(tabId).byKey.get(key);
+    if (!entry || entry.frameId == null) { await mapFrames(tabId); entry = framesOf(tabId).byKey.get(key); }
+    if (!entry || entry.frameId == null) throw new ToolError('That reference belongs to an embedded frame that is no longer on the page. Call read_page or find again for fresh references.');
+    return entry;
+  }
+
+  async function entryForToken(tabId, token) {
+    let entry = framesOf(tabId).byToken.get(token);
+    if (!entry || entry.frameId == null) { await mapFrames(tabId); entry = framesOf(tabId).byToken.get(token); }
+    if (!entry || entry.frameId == null) {
+      throw new ToolError('That spot is inside an embedded frame from another site that Safari does not let the extension reach (it may be sandboxed, or still loading).');
+    }
+    return entry;
+  }
+
+  // Top-left corner of a frame's viewport in the top page's viewport, through its parents.
+  async function originOf(tabId, entry, reveal) {
+    let x = 0;
+    let y = 0;
+    for (let e = entry, hop = 0; e && hop < 5; hop++) {
+      const area = await page(tabId, 'frameOrigin', { ref: e.parentRef, reveal: !!reveal }, 8000, e.parentFrame);
+      x += area.x;
+      y += area.y;
+      const parentFrame = e.parentFrame;
+      e = parentFrame ? Array.from(framesOf(tabId).byKey.values()).find((c) => c.frameId === parentFrame) || null : null;
+    }
+    return { x, y };
+  }
+
+  // Runs a page action where it belongs: in the top page, or in the embedded frame that a
+  // ref, a point, or the keyboard focus leads to. Positions come back in top-page pixels.
+  async function act(tab, method, params, timeoutMs, kind) {
+    const meta = metaFor(tab.id);
+    let p = Object.assign({}, params);
+    let entry = null;
+    const key = p.ref ? keyOfRef(p.ref) : 0;
+    let remembered = false;
+    if (key) {
+      entry = await entryForKey(tab.id, key);
+      await originOf(tab.id, entry, true); // bring the frame itself into view first
+    } else if (kind === 'keyboard' && meta.focusToken) {
+      entry = framesOf(tab.id).byToken.get(meta.focusToken) || null;
+      if (entry && entry.frameId == null) entry = null;
+      remembered = !!entry;
+    }
+    let focusedFor = null;
+    for (let hop = 0; hop < 6; hop++) {
+      let result;
+      try {
+        if (entry && kind === 'pointer' && focusedFor !== entry) {
+          // Give the frame the focus from the outside in, so a field clicked inside it can take it.
+          const chain = [];
+          for (let e = entry, n = 0; e && n < 5; n++) {
+            chain.unshift(e);
+            const parentFrame = e.parentFrame;
+            e = parentFrame ? Array.from(framesOf(tab.id).byKey.values()).find((c) => c.frameId === parentFrame) || null : null;
+          }
+          for (const link of chain) { try { await page(tab.id, 'frameOrigin', { ref: link.parentRef, focus: true }, 8000, link.parentFrame); } catch (e) { /* carry on without focus */ } }
+          focusedFor = entry;
+        }
+        result = await page(tab.id, method, p, timeoutMs, entry ? entry.frameId : 0);
+      } catch (e) {
+        if (e instanceof CrossFrame) {
+          entry = await entryForToken(tab.id, e.info.token);
+          remembered = false;
+          if (typeof e.info.x === 'number') {
+            if (method === 'drag' && Array.isArray(p.from) && Array.isArray(p.to)) {
+              const dx = p.from[0] - e.info.x;
+              const dy = p.from[1] - e.info.y;
+              p = Object.assign({}, p, { from: [e.info.x, e.info.y], to: [p.to[0] - dx, p.to[1] - dy] });
+            } else {
+              p = Object.assign({}, p, { point: [e.info.x, e.info.y] });
+              delete p.ref;
+            }
+          }
+          continue;
+        }
+        if (remembered) { entry = null; remembered = false; meta.focusToken = null; continue; } // the frame that had the focus is gone
+        throw e;
+      }
+      if (entry && result && typeof result.x === 'number' && typeof result.y === 'number') {
+        const origin = await originOf(tab.id, entry, false);
+        result.x += origin.x;
+        result.y += origin.y;
+      }
+      if (kind === 'pointer') meta.focusToken = entry ? entry.token : null;
+      if (result && typeof result === 'object') result.frame = entry ? entry.key : 0;
+      return result;
+    }
+    throw new ToolError('Too many nested frames at that spot.');
+  }
+
+  // Fills the outline of each frame from another site in under its <iframe> line.
+  async function expandFrames(tabId, body, args, depth) {
+    const out = [];
+    for (const line of body.split('\n')) {
+      const m = /\{\{cis-frame:([a-z0-9]+)\}\}/.exec(line);
+      if (!m) { out.push(line); continue; }
+      const entry = framesOf(tabId).byToken.get(m[1]);
+      const indent = (/^ */.exec(line) || [''])[0];
+      if (!entry || entry.frameId == null || depth > 3) {
+        out.push(line.replace(m[0], 'cross-origin (Safari does not let the extension into this frame)'));
+        continue;
+      }
+      out.push(line.replace(' ' + m[0], '').replace(m[0], ''));
+      try {
+        const inner = await page(tabId, 'readPage', { filter: args.filter, depth: args.depth, maxChars: 200000 }, 20000, entry.frameId);
+        let innerBody = inner.body || '';
+        if (innerBody.includes('{{cis-frame:')) innerBody = await expandFrames(tabId, innerBody, args, depth + 1);
+        const pad = args.filter === 'interactive' ? '' : indent + ' ';
+        for (const l of innerBody.split('\n')) if (l) out.push(pad + l);
+      } catch (e) {
+        out.push(indent + ' (this frame could not be read: ' + String((e && e.message) || e).slice(0, 90) + ')');
+      }
+    }
+    return out.join('\n');
+  }
+
+  function showMarker(tabId) {
+    const owner = ownerOf(tabId);
+    const label = state.shared.has(tabId) && !owner ? 'Shared with Claude' : 'Claude is using this tab';
+    page(tabId, 'setOverlay', { mode: 'show', stopped: state.paused, label }).catch(() => {});
+  }
+
+  function hideMarker(tabId) {
+    B.scripting.executeScript({ target: { tabId }, func: () => { if (globalThis.__cis) globalThis.__cis.call('setOverlay', { mode: 'remove' }); } }).catch(() => {});
+  }
+
+  function refreshMarkers() {
+    for (const tabId of state.tabs.keys()) if (inScope(tabId)) showMarker(tabId);
+  }
+
+  // Console entries, dialogs and blocked pop-ups collected by page-hook.js.
+  async function drain(tabId) {
+    const meta = metaFor(tabId);
+    const collect = () => {
+      const h = window.__cisHook;
+      if (!h) return null;
+      h.touched = Date.now(); // Claude is working here: keep frames coming briskly
+      if (h.settleAnimations) h.settleAnimations();
+      return { entries: h.entries.splice(0), dialogs: h.dialogs.splice(0), popups: h.popups.splice(0) };
+    };
+    let results = [];
+    try {
+      results = await withTimeout(B.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: collect }), 5000, 'timeout');
+    } catch (e) {
+      try { results = await withTimeout(B.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: collect }), 5000, 'timeout'); } catch (e2) { results = []; }
+    }
+    const found = { dialogs: [], popups: [] };
+    for (const item of Array.isArray(results) ? results : []) {
+      const got = item && typeof item === 'object' && 'result' in item ? item.result : item;
+      if (!got) continue;
+      for (const entry of got.entries || []) meta.console.push(entry);
+      for (const d of got.dialogs || []) { meta.dialogs.push(d); found.dialogs.push(d); }
+      for (const p of got.popups || []) found.popups.push(p);
+    }
+    meta.console.sort((a, b) => a.time - b.time);
+    if (meta.console.length > 1000) meta.console.splice(0, meta.console.length - 1000);
+    if (meta.dialogs.length > 100) meta.dialogs.splice(0, meta.dialogs.length - 100);
+    return found;
+  }
+
+  async function armDialog(tabId, policy) {
+    await B.scripting.executeScript({
+      target: { tabId }, world: 'MAIN', args: [policy],
+      func: (p) => { if (window.__cisHook) window.__cisHook.next = p; return !!window.__cisHook; },
+    });
+  }
+
+  function dialogNotes(found) {
+    const notes = [];
+    for (const d of found.dialogs) {
+      if (d.type === 'alert') notes.push(`The page showed an alert: ${JSON.stringify(d.message)} (closed automatically).`);
+      else if (d.answer === 'Cancel') notes.push(`The page asked (${d.type}): ${JSON.stringify(d.message)}. It was answered "Cancel" automatically. If the answer should be OK, call browser_dialogs with action "accept_next" and repeat the action.`);
+      else notes.push(`The page asked (${d.type}): ${JSON.stringify(d.message)}. Answered ${d.answer}, as you had set.`);
+    }
+    for (const p of found.popups) notes.push(`The page tried to open a new window (${p.url}), which Safari blocks for scripted clicks. Open it yourself with tabs_create if you need it.`);
+    return notes;
+  }
+
+  // ---------------------------------------------------------------- screenshots
+
+  async function blobToBase64(blob) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  }
+
+  async function makeActive(tab) {
+    if (tab.active) return tab;
+    await B.tabs.update(tab.id, { active: true });
+    await sleep(150);
+    return (await tabOrNull(tab.id)) || tab;
+  }
+
+  async function capture(tab) {
+    tab = await makeActive(tab);
+    let info = null;
+    try { info = await page(tab.id, 'info'); } catch (e) { info = null; }
+    if (info) { try { await page(tab.id, 'setOverlay', { mode: 'hide' }); } catch (e) { /* no marker to hide */ } }
+    let dataUrl;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          dataUrl = await withTimeout(B.tabs.captureVisibleTab(tab.windowId, { format: 'png' }), 20000, 'Safari did not return a picture of the tab within 20 s.');
+          if (dataUrl && dataUrl.length > 100) break;
+          if (attempt >= 5) break;
+        } catch (e) {
+          // Right after a window opens or a tab is swapped, Safari briefly refuses with a
+          // permissions message although nothing is wrong. Give it a moment.
+          if (e instanceof ToolError || attempt >= 5) throw e;
+          note('capture-retry', { tab: tab.id, attempt, message: String((e && e.message) || e).slice(0, 80) });
+        }
+        await sleep(250);
+        tab = (await followTab(tab.id, tab.windowId)) || tab;
+      }
+    } catch (e) {
+      if (e instanceof ToolError) throw e;
+      note('capture-failed', { tab: tab.id, window: tab.windowId, active: tab.active, message: String((e && e.message) || e).slice(0, 200) });
+      throw new ToolError('Safari could not capture this tab: ' + ((e && e.message) || e) + '. The window may be minimized, or the site may not be allowed for the extension.');
+    } finally {
+      if (info) showMarker(tab.id);
+    }
+    if (!dataUrl || dataUrl.length < 100) {
+      throw new ToolError('Safari returned an empty picture for this tab. Its window may be minimized or on a hidden desktop; ask the person to un-minimize the Claude window in Safari.');
+    }
+    const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
+    const cssW = info ? info.width : Math.round(bitmap.width / 2);
+    const cssH = info ? info.height : Math.round(bitmap.height / 2);
+    return { bitmap, cssW, cssH, tab, info };
+  }
+
+  async function encode(bitmap, sx, sy, sw, sh, outW, outH, mimeType) {
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(outW)), Math.max(1, Math.round(outH)));
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    const blob = await canvas.convertToBlob(mimeType === 'image/png' ? { type: 'image/png' } : { type: 'image/jpeg', quality: 0.8 });
+    return { data: await blobToBase64(blob), width: canvas.width, height: canvas.height, mimeType: blob.type || mimeType };
+  }
+
+  function remember(image) {
+    const id = 'ss_' + (++state.shotSeq);
+    state.screenshots.set(id, { data: image.data, mimeType: image.mimeType });
+    while (state.screenshots.size > 12) state.screenshots.delete(state.screenshots.keys().next().value);
+    return id;
+  }
+
+  async function screenshot(tab, args) {
+    const cap = await capture(tab);
+    const fit = Math.min(1, MAX_IMAGE_EDGE / Math.max(cap.cssW, cap.cssH));
+    const frameW = Math.round(cap.cssW * fit);
+    const frameH = Math.round(cap.cssH * fit);
+    const scale = Math.min(1, Math.max(0.1, Number(args.scale) || 1));
+    const image = await encode(cap.bitmap, 0, 0, cap.bitmap.width, cap.bitmap.height, frameW * scale, frameH * scale, 'image/jpeg');
+    // Coordinates are always in the full-size frame, whatever "scale" shrank the picture to.
+    metaFor(cap.tab.id).shot = { frameW, frameH, cssW: cap.cssW, cssH: cap.cssH };
+    const id = remember(image);
+    const note = scale < 1 ? ` Shown at ${image.width}x${image.height}; give coordinates in the ${frameW}x${frameH} frame.` : '';
+    return done(`Screenshot ${id}: ${frameW}x${frameH} of ${cap.tab.url}.${note}`, { type: 'image', data: image.data, mimeType: image.mimeType });
+  }
+
+  async function zoom(tab, args) {
+    const region = Array.isArray(args.region) ? args.region.map(Number) : [];
+    if (region.length !== 4 || region.some((n) => !Number.isFinite(n))) throw new ToolError('zoom needs "region": [x0, y0, x1, y1] in screenshot pixels.');
+    const cap = await capture(tab);
+    const shot = metaFor(cap.tab.id).shot || { frameW: cap.cssW, frameH: cap.cssH };
+    const kx = cap.bitmap.width / shot.frameW;
+    const ky = cap.bitmap.height / shot.frameH;
+    const x0 = Math.max(0, Math.min(region[0], region[2]));
+    const y0 = Math.max(0, Math.min(region[1], region[3]));
+    const x1 = Math.min(shot.frameW, Math.max(region[0], region[2]));
+    const y1 = Math.min(shot.frameH, Math.max(region[1], region[3]));
+    if (x1 - x0 < 2 || y1 - y0 < 2) throw new ToolError('That zoom region is empty or outside the screenshot.');
+    const sw = (x1 - x0) * kx;
+    const sh = (y1 - y0) * ky;
+    const fit = Math.min(1, MAX_IMAGE_EDGE / Math.max(sw, sh));
+    const scale = Math.min(1, Math.max(0.1, Number(args.scale) || 1));
+    const image = await encode(cap.bitmap, x0 * kx, y0 * ky, sw, sh, sw * fit * scale, sh * fit * scale, 'image/png');
+    return done(`Zoomed into (${Math.round(x0)}, ${Math.round(y0)})\u2013(${Math.round(x1)}, ${Math.round(y1)}): ${image.width}x${image.height}. Coordinates for clicks still refer to the full screenshot.`,
+      { type: 'image', data: image.data, mimeType: image.mimeType });
+  }
+
+  // Screenshot-frame coordinates -> CSS pixels in the page.
+  function toPage(tabId, point) {
+    if (!Array.isArray(point) || point.length !== 2 || !point.every((n) => Number.isFinite(Number(n)))) {
+      throw new ToolError('"coordinate" must be [x, y].');
+    }
+    const shot = metaFor(tabId).shot;
+    if (!shot) return [Number(point[0]), Number(point[1])];
+    return [Number(point[0]) * shot.cssW / shot.frameW, Number(point[1]) * shot.cssH / shot.frameH];
+  }
+
+  function fromPage(tabId, x, y) {
+    const shot = metaFor(tabId).shot;
+    if (!shot) return [Math.round(x), Math.round(y)];
+    return [Math.round(x * shot.frameW / shot.cssW), Math.round(y * shot.frameH / shot.cssH)];
+  }
+
+  function targetParams(tabId, args) {
+    if (args.ref) return { ref: String(args.ref) };
+    if (args.coordinate) return { point: toPage(tabId, args.coordinate) };
+    throw new ToolError('This action needs "ref" (from read_page or find) or "coordinate": [x, y].');
+  }
+
+  // ---------------------------------------------------------------- session recording
+
+  const MAX_FRAMES = 50;
+  const FRAME_WIDTH = 800;
+
+  // Adds one frame to the tab's recording, if it has one running. `point` is in page (CSS) pixels.
+  async function recordFrame(tab, label, point) {
+    const rec = metaFor(tab.id).recording;
+    if (!rec || !rec.active) return;
+    if (rec.frames.length >= MAX_FRAMES) { rec.active = false; rec.full = true; return; }
+    try {
+      const cap = await capture(tab);
+      if (!rec.width) {
+        const k = Math.min(1, FRAME_WIDTH / cap.cssW);
+        rec.width = Math.max(2, Math.round(cap.cssW * k));
+        rec.height = Math.max(2, Math.round(cap.cssH * k));
+      }
+      const canvas = new OffscreenCanvas(rec.width, rec.height);
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, rec.width, rec.height);
+      ctx.drawImage(cap.bitmap, 0, 0, rec.width, rec.height);
+      if (point && rec.showClicks) {
+        const x = point[0] * rec.width / cap.cssW;
+        const y = point[1] * rec.height / cap.cssH;
+        ctx.beginPath();
+        ctx.arc(x, y, 13, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255, 138, 61, 0.35)';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = 'rgb(255, 138, 61)';
+        ctx.stroke();
+      }
+      if (label && rec.showLabels) {
+        ctx.fillStyle = 'rgba(20, 22, 30, 0.84)';
+        ctx.fillRect(0, rec.height - 26, rec.width, 26);
+        ctx.fillStyle = '#fff';
+        ctx.font = '13px -apple-system, "Helvetica Neue", Helvetica, sans-serif';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(label).replace(/\s+/g, ' ').slice(0, 110), 10, rec.height - 13);
+      }
+      rec.frames.push(ctx.getImageData(0, 0, rec.width, rec.height).data);
+    } catch (e) { /* a missed frame is not worth failing the action over */ }
+  }
+
+  async function gifCreator(client, args) {
+    const tab = await scopedTab(client, args.tabId);
+    const meta = metaFor(tab.id);
+    const options = args.options && typeof args.options === 'object' ? args.options : {};
+    switch (String(args.action || '')) {
+      case 'start_recording':
+        meta.recording = { active: true, frames: [], width: 0, height: 0, showClicks: options.showClickIndicators !== false, showLabels: options.showActionLabels !== false };
+        await recordFrame(tab, 'Recording started', null);
+        return done(`Recording tab ${tab.id}: each action on it adds a frame, up to ${MAX_FRAMES}. Finish with stop_recording, then export.`);
+      case 'stop_recording': {
+        if (!meta.recording) throw new ToolError('This tab has no recording. Call start_recording first.');
+        if (meta.recording.active) await recordFrame(tab, '', null);
+        meta.recording.active = false;
+        return done(`Recording stopped with ${meta.recording.frames.length} frame(s)` + (meta.recording.full ? ` (it reached the ${MAX_FRAMES}-frame limit).` : '.') + ' Call export to save the GIF.');
+      }
+      case 'export': {
+        const rec = meta.recording;
+        if (!rec || !rec.frames.length) throw new ToolError('There is nothing to export: record some actions first (start_recording).');
+        const delay = Math.min(Math.max(Number(options.frameDelayMs) || 900, 100), 5000);
+        const parts = [CISGif.header(rec.width, rec.height)];
+        for (let i = 0; i < rec.frames.length; i++) {
+          parts.push(CISGif.frame(rec.frames[i], rec.width, rec.height, i === rec.frames.length - 1 ? delay * 2 : delay));
+          await sleep(0); // keep the bridge connection breathing during a long encode
+        }
+        parts.push(CISGif.trailer());
+        const bytes = CISGif.join(parts);
+        const data = await blobToBase64(new Blob([bytes], { type: 'image/gif' }));
+        const name = String(args.filename || 'claufari-recording.gif').replace(/[\\/:]+/g, '-');
+        const result = done(`GIF made: ${rec.frames.length} frame(s), ${rec.width}x${rec.height}, ${Math.round(bytes.length / 1024)} KB.`);
+        result.files = [{ name: /\.gif$/i.test(name) ? name : name + '.gif', mimeType: 'image/gif', data }];
+        return result;
+      }
+      case 'clear':
+        meta.recording = null;
+        return done('Recording cleared.');
+      default:
+        throw new ToolError('gif_creator action must be start_recording, stop_recording, export or clear.');
+    }
+  }
+
+  // ---------------------------------------------------------------- the computer tool
+
+  async function afterAction(client, tab, seqBefore, lines, opened, point) {
+    const notes = [];
+    if (opened) {
+      try {
+        const created = await B.tabs.create({ windowId: tab.windowId, url: opened, active: true });
+        if (!state.shared.has(tab.id) || ownerOf(tab.id)) adopt(ownerOf(tab.id) || client, created.id);
+        else adopt(client, created.id);
+        await waitForLoad(created.id, 20000, -1);
+        const fresh = await tabOrNull(created.id);
+        notes.push(`The link opens in a new tab: tab ${created.id} is now ${fresh ? fresh.url : opened}.`);
+      } catch (e) {
+        notes.push(`The link wanted a new tab (${opened}) but Safari did not open it: ${(e && e.message) || e}`);
+      }
+    }
+    const moved = await settle(tab.id, seqBefore, tab.url, tab.windowId);
+    if (moved) notes.push(moved);
+    const found = await drain(tab.id);
+    for (const n of dialogNotes(found)) notes.push(n);
+    if (metaFor(tab.id).recording) {
+      const current = await tabOrNull(tab.id);
+      if (current) await recordFrame(current, lines[0], point || null);
+    }
+    return done(lines.concat(notes).filter(Boolean).join('\n'));
+  }
+
+  async function computer(client, args) {
+    const action = String(args.action || '');
+    if (action === 'wait') {
+      const seconds = Math.min(Math.max(Number(args.duration) || 1, 0), 10);
+      await sleep(seconds * 1000);
+      return done(`Waited ${seconds} s.`);
+    }
+    const tab = await scopedTab(client, args.tabId);
+    const meta = metaFor(tab.id);
+    const seq = meta.nav.seq;
+
+    switch (action) {
+      case 'screenshot': return screenshot(tab, args);
+      case 'zoom': return zoom(tab, args);
+
+      case 'left_click': case 'right_click': case 'double_click': case 'triple_click': {
+        const params = targetParams(tab.id, args);
+        params.button = action === 'right_click' ? 'right' : 'left';
+        params.count = action === 'double_click' ? 2 : action === 'triple_click' ? 3 : 1;
+        params.modifiers = args.modifiers || '';
+        const r = await act(tab, 'click', params, undefined, 'pointer');
+        const at = fromPage(tab.id, r.x, r.y);
+        const verb = { left_click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', triple_click: 'Triple-clicked' }[action];
+        const lines = [`${verb} ${r.target} at (${at[0]}, ${at[1]}).`];
+        if (r.prevented) lines.push('The page handled the click itself (it cancelled the default action).');
+        return afterAction(client, tab, seq, lines.concat(r.notes || []), r.opened, [r.x, r.y]);
+      }
+
+      case 'hover': {
+        const r = await act(tab, 'hover', targetParams(tab.id, args));
+        const at = fromPage(tab.id, r.x, r.y);
+        return afterAction(client, tab, seq, [`Hovering over ${r.target} at (${at[0]}, ${at[1]}).`].concat(r.notes || []), null, [r.x, r.y]);
+      }
+
+      case 'type': {
+        if (typeof args.text !== 'string' || !args.text) throw new ToolError('type needs non-empty "text".');
+        const r = await act(tab, 'type', { text: args.text }, 60000, 'keyboard');
+        const lines = [`Typed ${r.typed} character(s) into ${r.into}.`];
+        if (r.value !== undefined) lines.push(`The field now reads: ${JSON.stringify(r.value)}`);
+        return afterAction(client, tab, seq, lines.concat(r.notes || []));
+      }
+
+      case 'key': {
+        const keys = String(args.text || '').trim();
+        if (!keys) throw new ToolError('key needs "text", for example "Enter" or "cmd+a".');
+        const chord = keys.toLowerCase().replace(/\s+/g, '');
+        if (['cmd+r', 'meta+r', 'ctrl+r', 'f5', 'cmd+shift+r'].includes(chord)) {
+          await B.tabs.reload(tab.id);
+          await waitForLoad(tab.id, 30000, seq);
+          const fresh = await tabOrNull(tab.id);
+          return done(`Reloaded ${fresh ? fresh.url : 'the page'}.`);
+        }
+        if (/^(cmd|meta|ctrl)\+(=|\+|-|0|plus|minus)$/.test(chord)) throw new ToolError('Page zoom shortcuts are not available. Use the zoom action to look closer.');
+        if (/^(cmd|meta)\+(w|q|t|n|l|,)$/.test(chord)) throw new ToolError('That is a Safari shortcut, not a page key. Use tabs_create, tabs_close and navigate instead.');
+        const r = await act(tab, 'key', { keys, repeat: args.repeat }, 60000, 'keyboard');
+        return afterAction(client, tab, seq, [`Pressed ${r.pressed} (focus: ${r.focus}).`].concat(r.notes || []));
+      }
+
+      case 'scroll': {
+        const amount = Math.min(Math.max(Number(args.scroll_amount) || 3, 1), 10) * 100;
+        const direction = args.scroll_direction || 'down';
+        const dx = direction === 'left' ? -amount : direction === 'right' ? amount : 0;
+        const dy = direction === 'up' ? -amount : direction === 'down' ? amount : 0;
+        let point = args.coordinate ? toPage(tab.id, args.coordinate) : null;
+        if (!point && !args.ref) {
+          const info = await page(tab.id, 'info');
+          point = [info.width / 2, info.height / 2];
+        }
+        const r = await act(tab, 'scroll', args.ref ? { ref: String(args.ref), dx, dy } : { point, dx, dy });
+        const lines = [];
+        if (r.handledByPage) lines.push('The page handled the wheel event itself.');
+        else if (!r.moved.x && !r.moved.y) lines.push(`Nothing scrolled ${direction}: ${r.inside} is already at its ${direction === 'down' ? 'bottom' : direction === 'up' ? 'top' : direction + ' edge'}.`);
+        else lines.push(`Scrolled ${r.inside} ${direction} by ${Math.abs(Math.round(r.moved.x || r.moved.y))} px.`);
+        lines.push(`Page position: ${r.page.y} of ${r.page.maxY} px down` + (r.page.maxX ? `, ${r.page.x} of ${r.page.maxX} px across.` : '.'));
+        return afterAction(client, tab, seq, lines);
+      }
+
+      case 'scroll_to': {
+        if (!args.ref) throw new ToolError('scroll_to needs "ref".');
+        const r = await act(tab, 'scrollTo', { ref: String(args.ref) });
+        const at = fromPage(tab.id, r.x, r.y);
+        return done(`Scrolled to ${r.target}; it is now at (${at[0]}, ${at[1]})` + (r.visible ? '.' : ', still outside the viewport.'));
+      }
+
+      case 'left_click_drag': {
+        if (!args.start_coordinate || !args.coordinate) throw new ToolError('left_click_drag needs "start_coordinate" and "coordinate".');
+        const r = await act(tab, 'drag', { from: toPage(tab.id, args.start_coordinate), to: toPage(tab.id, args.coordinate), modifiers: args.modifiers || '' });
+        const lines = [`Dragged from ${r.from} to ${r.to}` + (r.htmlDragAndDrop ? ' (HTML drag-and-drop).' : ' (mouse events).')];
+        return afterAction(client, tab, seq, lines.concat(r.notes || []));
+      }
+
+      default:
+        throw new ToolError(`Unknown computer action "${action}".`);
+    }
+  }
+
+  // ---------------------------------------------------------------- javascript_tool
+
+  // Runs inside the page. Must be self-contained: it is serialized and injected.
+  async function pageEval(code, limit) {
+    const KEY = /pass(word|wd)?|secret|token|auth|session|cookie|api[-_]?key|credential|private[-_]?key|csrf|xsrf|jwt|bearer/i;
+    const HIDDEN = '[hidden: looks like a credential]';
+    const secretish = (s) => /^eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}$/.test(s) ||
+      (s.length >= 40 && s.length <= 4096 && /^[A-Za-z0-9+/_=.-]+$/.test(s) && /\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s)) ||
+      (s.length >= 40 && /^[0-9a-f]+$/i.test(s));
+    const cookieish = (s) => s.length > 12 && /^\s*[\w.%~-]+=[^;]*(;\s*[\w.%~-]+=[^;]*)+;?\s*$/.test(s);
+    const clean = (s) => {
+      if (secretish(s)) return HIDDEN;
+      if (cookieish(s)) return '[cookie values hidden; names: ' + s.split(';').map((p) => p.split('=')[0].trim()).filter(Boolean).join(', ') + ']';
+      return s.length > 20000 ? s.slice(0, 20000) + '\u2026' : s;
+    };
+    const seen = new WeakSet();
+    const plain = (v, depth, key) => {
+      if (key && KEY.test(String(key)) && v != null && typeof v !== 'object' && typeof v !== 'boolean' && typeof v !== 'function' && String(v) !== '') return HIDDEN;
+      if (v === null || typeof v === 'number' || typeof v === 'boolean') return v;
+      if (v === undefined) return undefined;
+      if (typeof v === 'bigint') return v.toString() + 'n';
+      if (typeof v === 'string') return clean(v);
+      if (typeof v === 'function') return '[Function ' + (v.name || 'anonymous') + ']';
+      if (typeof v === 'symbol') return v.toString();
+      if (v instanceof Error) return { error: v.name, message: v.message };
+      if (typeof Node !== 'undefined' && v instanceof Node) {
+        if (v.nodeType === 1) { const html = v.outerHTML || ''; return '[element] ' + (html.length > 400 ? html.slice(0, 400) + '\u2026' : html); }
+        return '[' + v.nodeName + '] ' + String(v.nodeValue || '').slice(0, 200);
+      }
+      if (typeof Window !== 'undefined' && v instanceof Window) return '[Window]';
+      if (depth > 6) return '[deeper levels left out]';
+      if (seen.has(v)) return '[circular]';
+      seen.add(v);
+      if (v instanceof Date) return isNaN(v) ? 'Invalid Date' : v.toISOString();
+      if (v instanceof RegExp) return v.toString();
+      if (v instanceof Map) return { Map: plain(Array.from(v.entries()).slice(0, 100), depth + 1) };
+      if (v instanceof Set) return { Set: plain(Array.from(v.values()).slice(0, 200), depth + 1) };
+      const listLike = Array.isArray(v) || (typeof v.length === 'number' && typeof v.item === 'function') || ArrayBuffer.isView(v);
+      if (listLike) {
+        const arr = Array.from(v);
+        const out = arr.slice(0, 200).map((x) => { const p = plain(x, depth + 1); return p === undefined ? null : p; });
+        if (arr.length > 200) out.push('\u2026' + (arr.length - 200) + ' more');
+        return out;
+      }
+      const out = {};
+      let n = 0;
+      for (const k in v) {
+        if (++n > 200) { out['\u2026'] = 'more keys'; break; }
+        let val;
+        try { val = v[k]; } catch (e) { val = '[threw]'; }
+        const p = plain(val, depth + 1, k);
+        if (p !== undefined) out[k] = p;
+      }
+      if (n === 0) { try { const s = String(v); if (s !== '[object Object]') return clean(s); } catch (e) { /* fall through */ } }
+      return out;
+    };
+
+    // Places in the code where a new statement can begin at the top level (after a ";" or a
+    // line break that is not inside brackets, a string, a template or a comment).
+    const cutPoints = (src) => {
+      const cuts = [0];
+      const templates = [];
+      let depth = 0;
+      let mode = '';
+      for (let i = 0; i < src.length; i++) {
+        const c = src[i];
+        const d = src[i + 1];
+        if (mode === 'line') { if (c === '\n') { mode = ''; if (depth === 0) cuts.push(i + 1); } continue; }
+        if (mode === 'block') { if (c === '*' && d === '/') { mode = ''; i++; } continue; }
+        if (mode === '"' || mode === "'") { if (c === '\\') i++; else if (c === mode) mode = ''; continue; }
+        if (mode === '`') {
+          if (c === '\\') i++;
+          else if (c === '`') mode = '';
+          else if (c === '$' && d === '{') { templates.push(depth); depth++; mode = ''; i++; }
+          continue;
+        }
+        if (c === '/' && d === '/') { mode = 'line'; i++; continue; }
+        if (c === '/' && d === '*') { mode = 'block'; i++; continue; }
+        if (c === '"' || c === "'" || c === '`') { mode = c; continue; }
+        if (c === '(' || c === '[' || c === '{') { depth++; continue; }
+        if (c === ')' || c === ']' || c === '}') {
+          depth--;
+          if (templates.length && templates[templates.length - 1] === depth) { templates.pop(); mode = '`'; }
+          continue;
+        }
+        if ((c === ';' || c === '\n') && depth === 0) cuts.push(i + 1);
+      }
+      return cuts;
+    };
+    const NOT_A_VALUE = /^(const|let|var|if|for|while|do|switch|try|throw|return|function|class|break|continue|import|export|debugger)\b/;
+
+    let value;
+    try {
+      const run = (0, eval);
+      try {
+        value = run(code); // plain code: eval already yields the value of the last statement
+      } catch (e) {
+        if (!(e instanceof SyntaxError)) throw e;
+        // Probably "await" (or "return") at the top level: run it as an async function body,
+        // returning the value of the last statement like the plain case does.
+        let fn = null;
+        const cuts = cutPoints(code);
+        for (let k = cuts.length - 1; k >= 0 && k >= cuts.length - 20 && !fn; k--) {
+          const tail = code.slice(cuts[k]).trim().replace(/;+$/, '').trim();
+          if (!tail || NOT_A_VALUE.test(tail)) continue;
+          try { fn = run('(async () => {' + code.slice(0, cuts[k]) + '\nreturn (' + tail + '\n);\n})'); } catch (e2) { if (!(e2 instanceof SyntaxError)) throw e2; }
+        }
+        if (!fn) fn = run('(async () => {' + code + '\n})');
+        value = fn();
+      }
+      if (value && typeof value.then === 'function') value = await value;
+    } catch (e) {
+      if (e && e.name === 'EvalError') return { csp: true };
+      return { threw: true, text: e && e.name ? e.name + ': ' + e.message : String(e) };
+    }
+    let out;
+    if (value === undefined) out = 'undefined';
+    else if (typeof value === 'string') out = clean(value);
+    else {
+      try { const p = plain(value, 0); out = typeof p === 'string' ? p : JSON.stringify(p, null, 2); } catch (e) { out = undefined; }
+      if (out === undefined) { try { out = String(value); } catch (e) { out = '[unprintable value]'; } }
+    }
+    if (out.length > limit) out = out.slice(0, limit) + '\n\u2026[cut at ' + limit + ' characters]';
+    return { ok: true, text: out };
+  }
+
+  async function javascriptTool(client, args) {
+    if (args.action && args.action !== 'javascript_exec') throw new ToolError('javascript_tool only supports action "javascript_exec".');
+    const code = String(args.text || '');
+    if (!code.trim()) throw new ToolError('javascript_tool needs "text": the code to run.');
+    const tab = await scopedTab(client, args.tabId);
+    const seq = metaFor(tab.id).nav.seq;
+    await page(tab.id, 'info'); // makes sure the page is reachable and prepared, with a clear error if not
+    const LONG = 'The script did not finish within 40 s.';
+    let world = 'page';
+    let res;
+    try {
+      res = firstResult(await withTimeout(B.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func: pageEval, args: [code, 50000] }), 40000, LONG));
+      if (res && res.csp) {
+        world = 'isolated';
+        res = firstResult(await withTimeout(B.scripting.executeScript({ target: { tabId: tab.id }, func: pageEval, args: [code, 50000] }), 40000, LONG));
+      }
+    } catch (e) {
+      if (e instanceof ToolError) throw e;
+      throw await accessProblem(tab.id, e);
+    }
+    if (!res) throw new ToolError('The page returned nothing: it may have navigated away while the script ran.');
+    if (res.csp) throw new ToolError('This page forbids evaluating code, even from the extension. Use read_page, find and form_input instead.');
+    const note = world === 'isolated'
+      ? '\n(This site\'s Content-Security-Policy forbids eval in the page, so the code ran in the extension\'s isolated world: the DOM is the same, but variables defined by the page\'s own scripts are not visible.)'
+      : '';
+    if (res.threw) throw new ToolError('The script threw ' + res.text + note);
+    return afterAction(client, tab, seq, [res.text + note]);
+  }
+
+  // ---------------------------------------------------------------- tools
+
+  const TOOLS = {
+    async tabs_context(client, args) {
+      let tabs = await listTabs(client);
+      if (!tabs.length && args.createIfEmpty) {
+        await ensureWindow(client);
+        tabs = await listTabs(client);
+      }
+      const note = tabs.length
+        ? 'These are the only tabs you can see or act on. Tabs marked "shared" belong to the person and were shared with you.'
+        : 'You have no tabs. Call tabs_context with createIfEmpty: true, or tabs_create.';
+      return done(JSON.stringify({ tabs, note }, null, 1));
+    },
+
+    async tabs_create(client, args) {
+      const url = args.url ? normalizeUrl(args.url) : START_URL;
+      let tab = await ensureWindow(client, url);
+      if (!tab) {
+        tab = await B.tabs.create({ windowId: client.windowId, url, active: true });
+        adopt(client, tab.id);
+      }
+      if (args.url) {
+        await waitForLoad(tab.id, 30000, -1, tab.windowId);
+        const fresh = (await followTab(tab.id, tab.windowId)) || tab;
+        return done(`Opened tab ${fresh.id}: ${fresh.url}\nTitle: ${fresh.title || ''}`);
+      }
+      return done(`Opened tab ${tab.id} (blank). Use navigate to load a page.`);
+    },
+
+    async tabs_close(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      if (state.shared.has(tab.id) && !client.tabs.has(tab.id)) {
+        state.shared.delete(tab.id);
+        hideMarker(tab.id);
+        state.tabs.delete(tab.id);
+        updateBadge();
+        return done(`Tab ${tab.id} was shared by the person, so it was released rather than closed. You can no longer act on it.`);
+      }
+      await B.tabs.remove(tab.id);
+      forgetTab(tab.id);
+      return done(`Closed tab ${tab.id}. ` + await availableText(client));
+    },
+
+    async navigate(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const meta = metaFor(tab.id);
+      const seq = meta.nav.seq;
+      const target = String(args.url || '').trim();
+      if (!target) throw new ToolError('navigate needs "url".');
+      const lower = target.toLowerCase();
+      if (lower === 'back' || lower === 'forward') {
+        const to = meta.at + (lower === 'back' ? -1 : 1);
+        const wanted = to >= 0 && to < meta.trail.length ? meta.trail[to] : null;
+        if (!wanted) {
+          return done(`There is nothing to go ${lower} to in this tab.\nStill at ${tab.url}\nTitle: ${tab.title || ''}`);
+        }
+        // Try the page's own history first (it restores scroll position and form state)...
+        meta.traversing = { to };
+        try {
+          await B.scripting.executeScript({ target: { tabId: tab.id }, args: [lower], func: (d) => { if (d === 'back') history.back(); else history.forward(); } });
+        } catch (e) { /* page not scriptable: fall through to loading the address */ }
+        await waitForLoad(tab.id, 20000, seq);
+        const moved = await tabOrNull(tab.id);
+        if (!moved) throw new ToolError('The tab closed during navigation.');
+        if (!sameAddress(moved.url, wanted)) {
+          // ...and when WebKit skipped or dropped the entry, load the address directly.
+          meta.traversing = { to };
+          const seq2 = meta.nav.seq;
+          await B.tabs.update(tab.id, { url: wanted });
+          await waitForLoad(tab.id, 45000, seq2);
+        }
+        meta.traversing = null;
+        meta.at = to;
+        const fresh = await tabOrNull(tab.id);
+        if (!fresh) throw new ToolError('The tab closed during navigation.');
+        const found = await drain(fresh.id);
+        return done([`Went ${lower}. Now at ${fresh.url}`, `Title: ${fresh.title || ''}`].concat(dialogNotes(found)).join('\n'));
+      }
+      if (lower === 'reload') {
+        await B.tabs.reload(tab.id);
+      } else {
+        const wanted = normalizeUrl(target);
+        const updated = await B.tabs.update(tab.id, { url: wanted });
+        note('navigate-requested', { tab: tab.id, returned: updated ? updated.id : null, status: updated ? updated.status : null });
+        // Safari sometimes ignores a navigation (for example while the tab is still busy
+        // with an earlier load). If nothing started, ask once more.
+        const first = await waitForLoad(tab.id, 45000, seq, tab.windowId);
+        const now = await followTab(tab.id, tab.windowId);
+        if (now && first !== 'timeout' && metaFor(now.id).nav.seq === seq && now.url !== wanted && !sameAddress(now.url, wanted)) {
+          note('navigate-retry', { tab: now.id });
+          await sleep(250);
+          await B.tabs.update(now.id, { url: wanted });
+        }
+      }
+      const outcome = await waitForLoad(tab.id, 45000, seq, tab.windowId);
+      const fresh = await followTab(tab.id, tab.windowId);
+      if (!fresh) throw new ToolError('The tab closed during navigation.');
+      const lines = [`Now at ${fresh.url}`, `Title: ${fresh.title || ''}`];
+      if (fresh.id !== tab.id) lines.push(`Safari gave this tab a new id: use tabId ${fresh.id} from now on (${tab.id} still works as an alias).`);
+      if (outcome === 'timeout') lines.push('The page is still loading after 45 s; you can keep going or wait.');
+      const found = await drain(fresh.id);
+      await recordFrame(fresh, 'Opened ' + fresh.url, null);
+      return done(lines.concat(dialogNotes(found)).join('\n'));
+    },
+
+    computer,
+    gif_creator: gifCreator,
+
+    async read_page(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const maxChars = Math.max(500, Math.min(Number(args.max_chars) || 50000, 400000));
+      let frameId = 0;
+      if (args.ref_id && keyOfRef(args.ref_id)) frameId = (await entryForKey(tab.id, keyOfRef(args.ref_id))).frameId;
+      const r = await page(tab.id, 'readPage', { filter: args.filter, depth: args.depth, maxChars, refId: args.ref_id }, 30000, frameId);
+      let body = r.body == null ? r.text : r.body;
+      const notes = (r.notes || []).slice();
+      if (body.includes('{{cis-frame:')) {
+        await mapFrames(tab.id);
+        body = await expandFrames(tab.id, body, args, 0);
+        if (body.length > maxChars) {
+          body = body.slice(0, Math.max(0, body.lastIndexOf('\n', maxChars)));
+          notes.unshift(`[output cut at ${maxChars} characters: narrow it with ref_id, filter "interactive", or raise max_chars]`);
+        }
+      }
+      return done(r.body == null ? body : body + '\n\n' + notes.join('\n'));
+    },
+
+    async find(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const query = String(args.query || '').trim();
+      if (!query) throw new ToolError('find needs "query".');
+      const r = await page(tab.id, 'find', { query }, 30000);
+      let matches = r.matches.slice();
+      let total = r.total;
+      if (r.foreignFrames) {
+        // Also look inside frames embedded from other sites.
+        const registry = await mapFrames(tab.id);
+        for (const entry of Array.from(registry.byKey.values()).slice(0, 12)) {
+          if (entry.frameId == null) continue;
+          try {
+            const inner = await page(tab.id, 'find', { query }, 15000, entry.frameId);
+            if (!inner.matches.length) continue;
+            const origin = await originOf(tab.id, entry, false);
+            for (const m of inner.matches) matches.push(Object.assign({}, m, { x: m.x + origin.x, y: m.y + origin.y, inFrame: true }));
+            total += inner.total;
+          } catch (e) { /* a frame that cannot be searched is skipped */ }
+        }
+        matches.sort((a, b) => (b.score || 0) - (a.score || 0));
+        matches = matches.slice(0, 20);
+      }
+      if (!matches.length) {
+        return done(`Nothing on the page matches "${query}". Try fewer or different words, scroll, or use read_page to see what is there.`);
+      }
+      const lines = matches.map((m) => {
+        const at = fromPage(tab.id, m.x, m.y);
+        return `${m.ref}: ${m.role}${m.name ? ' ' + JSON.stringify(m.name) : ''}${m.attrs.length ? ' ' + m.attrs.join(' ') : ''} at (${at[0]}, ${at[1]})${m.visible ? '' : ' offscreen'}${m.inFrame ? ' (in an embedded frame)' : ''}`;
+      });
+      const head = total > matches.length ? `${total} matches for "${query}", best ${matches.length}:` : `${matches.length} match(es) for "${query}":`;
+      return done(head + '\n' + lines.join('\n'));
+    },
+
+    async form_input(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      if (!args.ref) throw new ToolError('form_input needs "ref".');
+      if (args.value === undefined || args.value === null) throw new ToolError('form_input needs "value".');
+      const seq = metaFor(tab.id).nav.seq;
+      const r = await act(tab, 'formInput', { ref: String(args.ref), value: args.value });
+      const lines = [`Set ${r.target}` + (r.now !== undefined ? ` to ${JSON.stringify(r.now)}.` : '.')];
+      if (r.note) lines.push(r.note);
+      return afterAction(client, tab, seq, lines);
+    },
+
+    async get_page_text(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const r = await page(tab.id, 'pageText', { maxChars: args.max_chars }, 30000);
+      const head = `Title: ${r.title}\nURL: ${r.url}\nSource: <${r.source}>\n\n`;
+      return done(head + (r.text || '(no readable text)') + (r.truncated ? '\n\n[cut at the character limit: raise max_chars, or use read_page with ref_id for one part]' : ''));
+    },
+
+    javascript_tool: javascriptTool,
+
+    async read_console_messages(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const meta = metaFor(tab.id);
+      try { await page(tab.id, 'info'); } catch (e) { /* show what we already have */ }
+      await drain(tab.id);
+      let pattern = null;
+      if (args.pattern) { try { pattern = new RegExp(String(args.pattern), 'i'); } catch (e) { throw new ToolError('"pattern" is not a valid regular expression: ' + e.message); } }
+      const limit = Math.min(Math.max(Number(args.limit) || 100, 1), 1000);
+      const chosen = meta.console.filter((m) => (!args.onlyErrors || m.level === 'error') && (!pattern || pattern.test(m.text)));
+      const shown = chosen.slice(-limit);
+      if (args.clear) meta.console = meta.console.filter((m) => !chosen.includes(m));
+      if (!shown.length) return done(meta.console.length ? 'No console messages match.' : 'No console messages recorded for this tab yet. Recording starts when you first use the tab and restarts after each navigation; reload the page to capture its startup output.');
+      const lines = shown.map((m) => `[${new Date(m.time).toISOString().slice(11, 23)}] ${m.level.toUpperCase()}${m.source ? ' (' + m.source + ')' : ''}: ${m.text}`);
+      return done((chosen.length > shown.length ? `Showing the last ${shown.length} of ${chosen.length}:\n` : '') + lines.join('\n'));
+    },
+
+    async read_network_requests(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const meta = metaFor(tab.id);
+      const needle = args.urlPattern ? String(args.urlPattern).toLowerCase() : '';
+      const limit = Math.min(Math.max(Number(args.limit) || 100, 1), 1000);
+      const chosen = meta.network.filter((r) => !needle || r.url.toLowerCase().includes(needle));
+      const shown = chosen.slice(-limit);
+      if (args.clear) meta.network = meta.network.filter((r) => !chosen.includes(r));
+      if (!shown.length) return done(meta.network.length ? 'No requests match.' : 'No network requests recorded for this tab yet. Recording covers requests made after the tab entered your scope; reload to capture the page load.');
+      const lines = shown.map((r) => `${r.method} ${r.url} \u2192 ${r.error ? 'FAILED ' + r.error : r.status == null ? 'pending' : r.status}${r.type ? ' [' + r.type + ']' : ''}${r.ms != null ? ' ' + r.ms + 'ms' : ''}`);
+      return done((chosen.length > shown.length ? `Showing the last ${shown.length} of ${chosen.length}:\n` : '') + lines.join('\n'));
+    },
+
+    async resize_window(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const width = Math.round(Number(args.width));
+      const height = Math.round(Number(args.height));
+      if (!(width >= 200 && width <= 7680 && height >= 200 && height <= 4320)) throw new ToolError('Give a width between 200 and 7680 and a height between 200 and 4320.');
+      if (state.shared.has(tab.id) && !client.tabs.has(tab.id)) throw new ToolError('This tab is in the person\'s own window; resizing it is left to them.');
+      await B.windows.update(tab.windowId, { width, height });
+      await sleep(250);
+      metaFor(tab.id).shot = null;
+      let viewport = '';
+      try { const info = await page(tab.id, 'info'); viewport = ` The page viewport is now ${info.width}x${info.height}.`; } catch (e) { /* page not scriptable */ }
+      return done(`Resized the window to ${width}x${height}.${viewport} Take a new screenshot before clicking by coordinate.`);
+    },
+
+    async file_upload(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const files = Array.isArray(args.files) ? args.files : [];
+      if (!files.length) throw new ToolError('file_upload needs files.');
+      return sendFiles(client, tab, args, files);
+    },
+
+    async upload_image(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const shot = state.screenshots.get(String(args.imageId || ''));
+      if (!shot) throw new ToolError(`No screenshot with id "${args.imageId}". Recent ids: ${Array.from(state.screenshots.keys()).join(', ') || 'none'}.`);
+      const ext = shot.mimeType === 'image/png' ? 'png' : 'jpg';
+      return sendFiles(client, tab, args, [{ data: shot.data, name: args.filename || `screenshot.${ext}`, mimeType: shot.mimeType }]);
+    },
+
+    async browser_dialogs(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const meta = metaFor(tab.id);
+      const action = String(args.action || 'list');
+      await drain(tab.id).catch(() => {});
+      if (action === 'list') {
+        if (!meta.dialogs.length) return done('This tab has shown no JavaScript dialogs since you started using it.');
+        return done(meta.dialogs.slice(-20).map((d) => `${new Date(d.time).toISOString().slice(11, 19)} ${d.type}: ${JSON.stringify(d.message)} \u2192 ${d.answer}`).join('\n'));
+      }
+      if (action === 'accept_next' || action === 'dismiss_next') {
+        const policy = action === 'accept_next' ? { accept: true, text: args.promptText == null ? null : String(args.promptText) } : null;
+        meta.dialogPolicy = policy;
+        await page(tab.id, 'info');
+        try { await armDialog(tab.id, policy); } catch (e) { throw await accessProblem(tab.id, e); }
+        return done(policy
+          ? 'The next confirm or prompt dialog on this tab will be answered OK' + (policy.text != null ? ` with ${JSON.stringify(policy.text)}` : '') + '. Now repeat the action that triggers it.'
+          : 'Dialogs on this tab will be answered Cancel again.');
+      }
+      throw new ToolError('browser_dialogs action must be "list", "accept_next" or "dismiss_next".');
+    },
+
+    async safari_status(client, args) {
+      if (args && args.trace) return done(trace.slice(-120).map((e) => JSON.stringify(e)).join('\n') || '(no events yet)');
+      const tabs = await listTabs(client);
+      let access = 'unknown';
+      try {
+        const all = await B.permissions.getAll();
+        const origins = (all && all.origins) || [];
+        access = origins.some((o) => o === '<all_urls>' || o === '*://*/*') ? 'every website' : origins.length ? origins.slice(0, 12).join(', ') + (origins.length > 12 ? ', \u2026' : '') : 'no websites yet';
+      } catch (e) { /* not reported */ }
+      return done([
+        `Extension ${MANIFEST.version} in ${navigator.userAgent.replace(/^.*?\((.*?)\).*?(Version\/[\d.]+)?.*$/, (m, os, v) => (v ? v.replace('Version/', 'Safari ') + ', ' : '') + os)}.`,
+        `Website access granted in Safari: ${access}.`,
+        state.paused ? 'Claude is STOPPED: the person pressed Stop. They can resume from the toolbar button.' : 'Not stopped.',
+        `Your tabs: ${tabs.length ? tabs.map((t) => `${t.tabId}${t.shared ? ' (shared)' : ''}`).join(', ') : 'none'}. Sessions attached: ${Array.from(state.clients.values()).filter((c) => c.attached).length}.`,
+      ].join('\n'));
+    },
+  };
+
+  async function sendFiles(client, tab, args, files) {
+    const CHUNK = 1 << 19; // base64 characters; a multiple of 4 so each piece decodes on its own
+    let params = {};
+    if (args.ref) params.ref = String(args.ref);
+    else if (args.coordinate) params.point = toPage(tab.id, args.coordinate);
+    else throw new ToolError('Give "ref" (or "coordinate") for where the files go.');
+
+    // Work out which frame the target is in, so the file data is sent to that frame.
+    let frameId = 0;
+    if (params.ref && keyOfRef(params.ref)) {
+      frameId = (await entryForKey(tab.id, keyOfRef(params.ref))).frameId;
+    } else if (params.point) {
+      for (let hop = 0; hop < 5; hop++) {
+        try { await page(tab.id, 'locate', params, 8000, frameId); break; } catch (e) {
+          if (!(e instanceof CrossFrame)) throw e;
+          frameId = (await entryForToken(tab.id, e.info.token)).frameId;
+          params = { point: [e.info.x, e.info.y] };
+        }
+      }
+    }
+
+    const ids = [];
+    let n = 0;
+    for (const file of files) {
+      const id = 'u' + Date.now().toString(36) + '_' + (n++);
+      ids.push(id);
+      const data = String(file.data || '');
+      for (let offset = 0; offset < data.length || offset === 0; offset += CHUNK) {
+        await page(tab.id, 'uploadChunk', { id, name: file.name, type: file.mimeType, data: data.slice(offset, offset + CHUNK) }, 30000, frameId);
+        if (!data.length) break;
+      }
+    }
+    const seq = metaFor(tab.id).nav.seq;
+    const r = await page(tab.id, 'uploadCommit', Object.assign({ ids }, params), 30000, frameId);
+    const how = r.how === 'drop' ? `Dropped onto ${r.target}` : `Attached to ${r.target}`;
+    return afterAction(client, tab, seq, [`${how}: ${r.files.join(', ')}.`]);
+  }
+
+  // ---------------------------------------------------------------- bridge connection
+
+  const bridge = { ws: null, authed: false, attempt: 0, since: 0 };
+  const PAUSED_TEXT = 'The person at the Mac pressed Stop in Safari, so Claufari is paused and nothing was done. Do not retry: tell them, and continue only after they resume it from the extension\'s toolbar button.';
+
+  const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  async function hmac(secret, message) {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(message))));
+  }
+
+  function reply(ws, id, ok, payload) {
+    try { ws.send(JSON.stringify(ok ? { type: 'response', id, ok: true, result: payload } : { type: 'response', id, ok: false, error: payload })); } catch (e) { /* the socket closed meanwhile */ }
+  }
+
+  const READ_ONLY_TOOLS = new Set(['read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'safari_status', 'browser_dialogs', 'gif_creator', 'resize_window']);
+
+  async function handleRequest(ws, msg) {
+    try {
+      const client = clientFor(String(msg.client), null);
+      const fn = TOOLS[msg.tool];
+      if (!fn) throw new ToolError(`The Safari extension has no tool named "${msg.tool}".`);
+      if (state.paused && msg.tool !== 'safari_status' && msg.tool !== 'tabs_context') throw new ToolError(PAUSED_TEXT);
+      state.lastActivity = Date.now();
+      if (!READ_ONLY_TOOLS.has(msg.tool)) await armEarly();
+      const result = await fn(client, msg.args || {});
+      reply(ws, msg.id, true, result);
+    } catch (e) {
+      const message = e instanceof ToolError ? e.message : 'Safari extension error: ' + ((e && e.message) || String(e));
+      note('tool-error', { tool: msg.tool, message: message.slice(0, 160), internal: !(e instanceof ToolError) });
+      reply(ws, msg.id, false, { message });
+    }
+  }
+
+  function scheduleReconnect() {
+    const delay = Math.min(700 * Math.pow(1.5, bridge.attempt++), 4000);
+    setTimeout(connect, delay);
+  }
+
+  function connect() {
+    if (bridge.ws || !CFG.port || !CFG.token) return;
+    let ws;
+    try { ws = new WebSocket(`ws://127.0.0.1:${CFG.port}/bridge`); } catch (e) { scheduleReconnect(); return; }
+    bridge.ws = ws;
+    bridge.authed = false;
+    const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+
+    ws.onmessage = async (event) => {
+      let msg;
+      try { msg = JSON.parse(event.data); } catch (e) { return; }
+      if (msg.type === 'challenge') {
+        ws.send(JSON.stringify({ type: 'hello', proof: await hmac(CFG.token, 'ext|' + msg.nonce), nonce, version: MANIFEST.version, userAgent: navigator.userAgent, browser: 'Safari' }));
+        return;
+      }
+      if (msg.type === 'welcome') {
+        // The bridge has to prove it knows the secret too: a stray program on this port gets nothing.
+        if (msg.proof !== await hmac(CFG.token, 'hub|' + nonce)) { ws.close(); return; }
+        bridge.authed = true;
+        bridge.attempt = 0;
+        bridge.since = Date.now();
+        if (msg.settings && typeof msg.settings === 'object') {
+          settings.keepAlive = msg.settings.keepAlive !== false;
+          settings.keepWindows = !!msg.settings.keepWindows;
+        }
+        return;
+      }
+      if (!bridge.authed) return;
+      if (msg.type === 'request') handleRequest(ws, msg);
+      else if (msg.type === 'client-here') clientFor(String(msg.client), msg.name);
+      else if (msg.type === 'client-gone') releaseClient(String(msg.client));
+    };
+    ws.onerror = () => { /* onclose follows */ };
+    ws.onclose = () => {
+      if (bridge.ws !== ws) return;
+      bridge.ws = null;
+      bridge.authed = false;
+      for (const client of state.clients.values()) detach(client);
+      scheduleReconnect();
+    };
+  }
+
+  function detach(client) {
+    client.attached = false;
+    for (const tabId of client.tabs) hideMarker(tabId);
+  }
+
+  // The Claude session ended. Its window is closed a few seconds later so finished sessions
+  // do not pile up as stray Safari windows, unless the person has put a tab of their own in
+  // it, or settings say to keep windows ({ "keepWindows": true } in the bridge's config.json).
+  function releaseClient(id) {
+    const client = state.clients.get(id);
+    if (!client) return;
+    detach(client);
+    const windowId = client.windowId;
+    const tabs = new Set(client.tabs);
+    for (const tabId of client.tabs) if (!state.shared.has(tabId)) state.tabs.delete(tabId);
+    state.clients.delete(id);
+    updateBadge();
+    if (windowId == null || settings.keepWindows) return;
+    setTimeout(async () => {
+      try {
+        const now = await B.tabs.query({ windowId });
+        if (!now.length) return;
+        if (now.every((t) => tabs.has(t.id) || tabs.has(currentId(t.id)) || Array.from(tabs).some((old) => currentId(old) === t.id))) {
+          note('window-closed-with-session', { window: windowId, tabs: now.length });
+          await B.windows.remove(windowId);
+        }
+      } catch (e) { /* the window is already gone */ }
+    }, 6000);
+  }
+
+  // ---------------------------------------------------------------- browser events
+
+  if (B.tabs.onReplaced) {
+    B.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+      note('tab-replaced', { added: addedTabId, removed: removedTabId, scoped: inScope(removedTabId) });
+      moveTab(removedTabId, addedTabId);
+    });
+  }
+
+  B.tabs.onRemoved.addListener((tabId, info) => {
+    const scoped = state.tabs.has(tabId) || inScope(tabId);
+    if (scoped) note('tab-removed', { tab: tabId, windowClosing: !!(info && info.isWindowClosing) });
+    if (!scoped) return;
+    // Give a replacement a moment to be announced before treating the tab as gone.
+    setTimeout(() => { if (!replacedBy.has(tabId) && (state.tabs.has(tabId) || inScope(tabId))) forgetTab(tabId); }, 900);
+  });
+
+  B.windows.onRemoved.addListener((windowId) => {
+    for (const client of state.clients.values()) if (client.windowId === windowId) client.windowId = null;
+  });
+
+  // A tab that appears inside one of Claude's windows (a link the page opened, or one the
+  // person added there) joins that window's session.
+  B.tabs.onCreated.addListener((tab) => {
+    for (const client of state.clients.values()) {
+      if (client.windowId != null && tab.windowId === client.windowId && !client.tabs.has(tab.id)) {
+        note('tab-created-in-claude-window', { tab: tab.id, window: tab.windowId, opener: tab.openerTabId == null ? null : tab.openerTabId });
+        adopt(client, tab.id);
+      }
+    }
+  });
+
+  const topFrame = (d) => d.frameId === 0 && inScope(d.tabId);
+
+  // Address changes without a new document (single-page apps, #anchors).
+  B.tabs.onUpdated.addListener((tabId, change) => {
+    if (change && change.url && inScope(tabId)) noteVisit(tabId, change.url);
+  });
+
+  B.webNavigation.onBeforeNavigate.addListener((d) => {
+    if (!topFrame(d)) return;
+    note('nav-before', { tab: d.tabId });
+    const meta = metaFor(d.tabId);
+    drain(d.tabId).catch(() => {}); // keep what the outgoing page logged
+    meta.nav.seq++;
+    meta.nav.loading = true;
+  });
+
+  B.webNavigation.onCommitted.addListener((d) => {
+    if (!topFrame(d)) return;
+    note('nav-committed', { tab: d.tabId });
+    const meta = metaFor(d.tabId);
+    meta.prepared = false;
+    meta.frames = null;
+    meta.focusToken = null;
+    meta.shot = meta.shot; // the frame size survives a navigation; a resize clears it
+    let host = '';
+    try { host = new URL(d.url).host; } catch (e) { /* keep empty */ }
+    if (host !== meta.host) { meta.console = []; meta.network = []; meta.dialogs = []; meta.dialogPolicy = null; meta.host = host; }
+    noteVisit(d.tabId, d.url);
+    // Get the recorder in as early as Safari allows, so startup logs and dialogs are caught.
+    if (/^https?:/i.test(d.url)) {
+      injectHook(d.tabId)
+        .then(() => { if (meta.dialogPolicy) return armDialog(d.tabId, meta.dialogPolicy); })
+        .catch(() => {});
+    }
+  });
+
+  const finished = (d) => {
+    if (!topFrame(d)) return;
+    note('nav-finished', { tab: d.tabId, error: d.error || undefined });
+    const meta = metaFor(d.tabId);
+    meta.nav.loading = false;
+    const owner = ownerOf(d.tabId);
+    if (/^https?:/i.test(d.url || '') && (state.shared.has(d.tabId) || (owner && owner.attached))) showMarker(d.tabId);
+  };
+  B.webNavigation.onCompleted.addListener(finished);
+  B.webNavigation.onErrorOccurred.addListener(finished);
+
+  // Network log, only for tabs in scope. Requests from every other tab are ignored here.
+  const netIndex = new Map(); // requestId -> entry
+  function netEntry(d) {
+    if (d.tabId == null || d.tabId < 0 || !inScope(d.tabId)) return null;
+    let entry = netIndex.get(d.requestId);
+    if (!entry) {
+      entry = { url: d.url, method: d.method || 'GET', type: d.type || '', status: null, error: null, started: d.timeStamp || Date.now(), ms: null };
+      netIndex.set(d.requestId, entry);
+      if (netIndex.size > 4000) netIndex.delete(netIndex.keys().next().value);
+      const meta = metaFor(d.tabId);
+      meta.network.push(entry);
+      if (meta.network.length > 1000) meta.network.splice(0, meta.network.length - 1000);
+    }
+    return entry;
+  }
+  try {
+    const all = { urls: ['<all_urls>'] };
+    B.webRequest.onBeforeRequest.addListener((d) => { netEntry(d); }, all);
+    B.webRequest.onBeforeRedirect.addListener((d) => { const e = netEntry(d); if (e) { e.status = d.statusCode; e.redirectedTo = d.redirectUrl; netIndex.delete(d.requestId); } }, all);
+    B.webRequest.onCompleted.addListener((d) => { const e = netEntry(d); if (e) { e.status = d.statusCode; e.ms = Math.max(0, Math.round((d.timeStamp || Date.now()) - e.started)); netIndex.delete(d.requestId); } }, all);
+    B.webRequest.onErrorOccurred.addListener((d) => { const e = netEntry(d); if (e) { e.error = d.error || 'failed'; netIndex.delete(d.requestId); } }, all);
+  } catch (e) { /* this Safari does not offer webRequest here: read_network_requests will be empty */ }
+
+  // Stop button in the page marker. Only honoured from a tab that is actually in scope.
+  B.runtime.onMessage.addListener((msg, sender) => {
+    if (!msg || msg.type !== 'cis-stop') return;
+    if (!sender || !sender.tab || !inScope(sender.tab.id)) return;
+    setPaused(true);
+  });
+
+  function setPaused(value) {
+    state.paused = !!value;
+    updateBadge();
+    refreshMarkers();
+  }
+
+  // ---------------------------------------------------------------- toolbar popup
+
+  globalThis.cisPopup = {
+    async status() {
+      const [active] = await B.tabs.query({ active: true, currentWindow: true });
+      const owner = active ? ownerOf(active.id) : null;
+      return {
+        connected: bridge.authed,
+        configured: !!(CFG.port && CFG.token),
+        paused: state.paused,
+        version: MANIFEST.version,
+        sessions: Array.from(state.clients.values()).filter((c) => c.attached).map((c) => ({ name: c.name, tabs: c.tabs.size })),
+        sharedCount: state.shared.size,
+        tab: active ? { id: active.id, title: active.title || '', shared: state.shared.has(active.id), claudes: !!owner, scriptable: /^https?:/i.test(active.url || '') } : null,
+      };
+    },
+    setPaused,
+    share(tabId) {
+      state.shared.add(tabId);
+      metaFor(tabId);
+      updateBadge();
+      showMarker(tabId);
+    },
+    unshare(tabId) {
+      state.shared.delete(tabId);
+      if (!ownerOf(tabId)) { hideMarker(tabId); state.tabs.delete(tabId); }
+      updateBadge();
+    },
+  };
+
+  updateBadge();
+  connect();
+})();

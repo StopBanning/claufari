@@ -1,0 +1,268 @@
+#!/usr/bin/env node
+'use strict';
+// The bridge between Claude sessions and the Safari extension.
+//
+//   Claude session ── MCP server ──┐
+//   Claude session ── MCP server ──┼─ unix socket ─► hub ◄─ WebSocket (127.0.0.1) ─ Safari extension
+//
+// One hub per user. MCP servers start it on demand; it exits by itself a while after
+// the last one disconnects. The extension keeps trying to reach it and authenticates
+// with a shared secret in both directions before any command is accepted.
+
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const ws = require('./lib/ws.js');
+const { VERSION, paths, ensureHome, loadOrCreateConfig, hmac, safeEqual } = require('./lib/config.js');
+
+const IDLE_EXIT_MS = Number(process.env.CIS_IDLE_EXIT_MS || 10 * 60 * 1000);
+const EXTENSION_ORIGINS = /^(safari-web-extension|webkit-extension):\/\//;
+const P = paths();
+
+ensureHome();
+const config = loadOrCreateConfig();
+
+let logStream = null;
+function log(...parts) {
+  const line = new Date().toISOString() + ' ' + parts.map((p) => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ') + '\n';
+  try {
+    if (!logStream) {
+      try { if (fs.statSync(P.log).size > 1024 * 1024) fs.renameSync(P.log, P.log + '.1'); } catch (e) { /* no log yet */ }
+      logStream = fs.createWriteStream(P.log, { flags: 'a', mode: 0o600 });
+    }
+    logStream.write(line);
+  } catch (e) { /* logging must never take the hub down */ }
+}
+
+// ---------------------------------------------------------------- extension side
+
+let extension = null; // { conn, info, since }
+let nextRequest = 1;
+const pending = new Map(); // hub request id -> { client, clientRequestId, timer }
+const extensionWaiters = new Set();
+
+function extensionReady() { return !!(extension && extension.conn.open); }
+
+function waitForExtension(ms) {
+  if (extensionReady()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const entry = { resolve: null };
+    const timer = setTimeout(() => { extensionWaiters.delete(entry); resolve(false); }, ms);
+    entry.resolve = () => { clearTimeout(timer); extensionWaiters.delete(entry); resolve(true); };
+    extensionWaiters.add(entry);
+  });
+}
+
+function failPending(reason) {
+  for (const [id, p] of pending) {
+    clearTimeout(p.timer);
+    sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: false, error: { code: 'disconnected', message: reason } });
+    pending.delete(id);
+  }
+}
+
+function onExtensionConnection(conn, req) {
+  const origin = req.headers.origin || '';
+  const nonce = crypto.randomBytes(16).toString('hex');
+  let authed = false;
+  const authTimer = setTimeout(() => { if (!authed) conn.close(4001, 'handshake timeout'); }, 5000);
+
+  conn.send(JSON.stringify({ type: 'challenge', nonce, hubVersion: VERSION }));
+
+  conn.on('message', (text) => {
+    let msg;
+    try { msg = JSON.parse(text); } catch (e) { return; }
+
+    if (!authed) {
+      if (msg.type !== 'hello' || !safeEqual(msg.proof || '', hmac(config.token, 'ext|' + nonce)) || typeof msg.nonce !== 'string') {
+        log('extension handshake refused from', origin);
+        conn.close(4003, 'bad proof');
+        return;
+      }
+      authed = true;
+      clearTimeout(authTimer);
+      conn.send(JSON.stringify({ type: 'welcome', proof: hmac(config.token, 'hub|' + msg.nonce), hubVersion: VERSION, settings: { keepAlive: config.keepAlive !== false, keepWindows: !!config.keepWindows } }));
+      if (extension && extension.conn !== conn) {
+        log('a newer extension connection replaces the previous one');
+        const old = extension.conn;
+        extension = null;
+        failPending('The Safari extension reconnected; retry the action.');
+        old.close(4000, 'replaced');
+      }
+      extension = { conn, origin, since: Date.now(), info: { version: msg.version, userAgent: msg.userAgent, browser: msg.browser } };
+      log('extension connected', extension.info);
+      for (const w of [...extensionWaiters]) w.resolve();
+      for (const c of clients) sendExtension({ type: 'client-here', client: c.id, name: c.name });
+      return;
+    }
+
+    if (msg.type === 'response') {
+      const p = pending.get(msg.id);
+      if (!p) return;
+      clearTimeout(p.timer);
+      pending.delete(msg.id);
+      sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: !!msg.ok, result: msg.result, error: msg.error });
+    } else if (msg.type === 'event') {
+      log('extension event', msg.name, msg.detail || '');
+    } else if (msg.type === 'ping') {
+      conn.send(JSON.stringify({ type: 'pong', t: msg.t }));
+    }
+  });
+
+  conn.on('close', (code) => {
+    clearTimeout(authTimer);
+    if (extension && extension.conn === conn) {
+      extension = null;
+      log('extension disconnected', code);
+      failPending('The Safari extension disconnected while the action was running.');
+    }
+  });
+}
+
+function sendExtension(msg) {
+  if (!extensionReady()) return false;
+  return extension.conn.send(JSON.stringify(msg));
+}
+
+// ---------------------------------------------------------------- MCP client side
+
+const clients = new Set();
+let idleTimer = null;
+
+function armIdleExit() {
+  clearTimeout(idleTimer);
+  if (clients.size === 0) {
+    idleTimer = setTimeout(() => { log('idle, exiting'); shutdown(0); }, IDLE_EXIT_MS);
+    if (idleTimer.unref) idleTimer.unref();
+  }
+}
+
+function sendClient(client, msg) {
+  if (client.socket.destroyed) return;
+  client.socket.write(JSON.stringify(msg) + '\n');
+}
+
+function statusSnapshot() {
+  return {
+    hubVersion: VERSION,
+    port: config.port,
+    extensionConnected: extensionReady(),
+    extension: extension ? { ...extension.info, origin: extension.origin.replace(/\/\/.*/, '://…'), connectedForMs: Date.now() - extension.since } : null,
+    clients: clients.size,
+    pid: process.pid,
+  };
+}
+
+async function onClientMessage(client, msg) {
+  if (msg.type === 'hello') {
+    client.id = String(msg.clientId || client.id);
+    client.name = String(msg.name || 'client');
+    sendClient(client, { type: 'hello-ok', status: statusSnapshot() });
+    sendExtension({ type: 'client-here', client: client.id, name: client.name });
+    return;
+  }
+  if (msg.type === 'status') {
+    if (msg.waitMs) await waitForExtension(Math.min(Number(msg.waitMs) || 0, 30000));
+    sendClient(client, { type: 'result', id: msg.id, ok: true, result: statusSnapshot() });
+    return;
+  }
+  if (msg.type === 'call') {
+    const ready = await waitForExtension(Math.min(Number(msg.waitMs) || 0, 30000));
+    if (!ready) {
+      sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'not-connected', message: 'The Safari extension is not connected to the bridge.' } });
+      return;
+    }
+    const id = nextRequest++;
+    const timeoutMs = Math.min(Math.max(Number(msg.timeoutMs) || 60000, 1000), 10 * 60 * 1000);
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'timeout', message: `Safari did not answer within ${Math.round(timeoutMs / 1000)} s.` } });
+    }, timeoutMs);
+    pending.set(id, { client, clientRequestId: msg.id, timer });
+    sendExtension({ type: 'request', id, client: client.id, tool: msg.tool, args: msg.args || {} });
+  }
+}
+
+function onClientConnection(socket) {
+  const client = { socket, id: crypto.randomUUID(), name: 'client' };
+  clients.add(client);
+  armIdleExit();
+  let buffer = '';
+  socket.setEncoding('utf8');
+  socket.on('data', (chunk) => {
+    buffer += chunk;
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      if (!line.trim()) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch (e) { continue; }
+      onClientMessage(client, msg).catch((e) => log('client message failed', String(e)));
+    }
+  });
+  const gone = () => {
+    if (!clients.delete(client)) return;
+    for (const [id, p] of pending) if (p.client === client) { clearTimeout(p.timer); pending.delete(id); }
+    sendExtension({ type: 'client-gone', client: client.id });
+    armIdleExit();
+  };
+  socket.on('close', gone);
+  socket.on('error', gone);
+}
+
+// ---------------------------------------------------------------- startup
+
+function shutdown(code) {
+  try { fs.unlinkSync(P.socket); } catch (e) { /* already gone */ }
+  try { fs.unlinkSync(P.pid); } catch (e) { /* already gone */ }
+  process.exit(code);
+}
+
+function start() {
+  const httpServer = http.createServer((req, res) => {
+    // Nothing is served over plain HTTP; a web page probing the port learns nothing.
+    res.writeHead(404, { 'content-length': 0 });
+    res.end();
+  });
+  ws.attach(httpServer, {
+    // Browsers always send Origin on WebSocket handshakes and pages cannot forge it, so
+    // this keeps ordinary websites out before the secret is even checked.
+    verify: (req) => req.url === '/bridge' && EXTENSION_ORIGINS.test(req.headers.origin || ''),
+    onConnection: onExtensionConnection,
+  });
+  httpServer.on('error', (e) => {
+    log('cannot listen on port', config.port, String(e));
+    console.error(`claufari hub: cannot listen on 127.0.0.1:${config.port}: ${e.message}`);
+    shutdown(1);
+  });
+
+  const unixServer = net.createServer(onClientConnection);
+  unixServer.on('error', (e) => { log('unix socket error', String(e)); shutdown(1); });
+
+  const listenAll = () => {
+    unixServer.listen(P.socket, () => {
+      try { fs.chmodSync(P.socket, 0o600); } catch (e) { /* best effort */ }
+      httpServer.listen(config.port, '127.0.0.1', () => {
+        fs.writeFileSync(P.pid, String(process.pid));
+        log('hub started', { pid: process.pid, port: config.port, version: VERSION });
+        armIdleExit();
+      });
+    });
+  };
+
+  // Another hub may already own the socket; if so, leave it alone.
+  const probe = net.connect(P.socket);
+  probe.on('connect', () => { probe.destroy(); process.exit(0); });
+  probe.on('error', () => {
+    try { fs.unlinkSync(P.socket); } catch (e) { /* no stale socket */ }
+    listenAll();
+  });
+}
+
+process.on('SIGTERM', () => shutdown(0));
+process.on('SIGINT', () => shutdown(0));
+process.on('uncaughtException', (e) => { log('uncaught', String(e && e.stack || e)); });
+
+start();

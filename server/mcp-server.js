@@ -1,0 +1,351 @@
+#!/usr/bin/env node
+'use strict';
+// MCP server (stdio) for "Claufari". One process per Claude session.
+// It owns no browser logic: it validates and forwards tool calls to the hub, which
+// relays them to the Safari extension, and reads local files for uploads.
+
+const crypto = require('crypto');
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+const { spawn, execFile } = require('child_process');
+const { VERSION, paths, ensureHome, readConfig } = require('./lib/config.js');
+const os = require('os');
+const { TOOLS, INSTRUCTIONS, CHROME_NAMES } = require('./lib/tools.js');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const text = (t) => ({ type: 'text', text: String(t) });
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
+const FROM_CHROME_NAME = Object.fromEntries(Object.entries(CHROME_NAMES).map(([ours, theirs]) => [theirs, ours]));
+const USE_CHROME_NAMES = !!process.env.CIS_CHROME_NAMES;
+const LISTED_TOOLS = USE_CHROME_NAMES ? TOOLS.map((t) => (CHROME_NAMES[t.name] ? { ...t, name: CHROME_NAMES[t.name] } : t)) : TOOLS;
+
+// ---------------------------------------------------------------- hub connection
+
+class Hub {
+  constructor() {
+    this.socket = null;
+    this.pending = new Map();
+    this.nextId = 1;
+    this.clientId = crypto.randomUUID();
+    this.clientName = 'claude';
+    this.connecting = null;
+    this.spawned = false;
+  }
+
+  connect() {
+    if (this.socket && !this.socket.destroyed) return Promise.resolve();
+    if (!this.connecting) this.connecting = this._connect().finally(() => { this.connecting = null; });
+    return this.connecting;
+  }
+
+  async _connect() {
+    ensureHome();
+    let lastError = null;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try { await this._open(); return; } catch (e) { lastError = e; }
+      if (attempt === 0 || attempt === 20) this._spawnHub();
+      await sleep(120);
+    }
+    throw new Error('Could not start the Claufari bridge: ' + (lastError && lastError.message));
+  }
+
+  _spawnHub() {
+    const child = spawn(process.execPath, [path.join(__dirname, 'hub.js')], { detached: true, stdio: 'ignore', env: process.env });
+    child.unref();
+    this.spawned = true;
+  }
+
+  _open() {
+    return new Promise((resolve, reject) => {
+      const socket = net.connect(paths().socket);
+      let buffer = '';
+      let ready = false;
+      socket.setEncoding('utf8');
+      socket.once('error', (e) => { if (!ready) reject(e); });
+      socket.on('connect', () => {
+        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid }) + '\n');
+      });
+      socket.on('data', (chunk) => {
+        buffer += chunk;
+        let nl;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, nl);
+          buffer = buffer.slice(nl + 1);
+          if (!line.trim()) continue;
+          let msg;
+          try { msg = JSON.parse(line); } catch (e) { continue; }
+          if (msg.type === 'hello-ok') { ready = true; this.socket = socket; resolve(); continue; }
+          if (msg.type === 'result') {
+            const p = this.pending.get(msg.id);
+            if (p) { this.pending.delete(msg.id); p(msg); }
+          }
+        }
+      });
+      socket.on('close', () => {
+        if (this.socket === socket) this.socket = null;
+        for (const [id, p] of this.pending) {
+          this.pending.delete(id);
+          p({ ok: false, error: { code: 'hub-gone', message: 'The bridge process went away; retry the action.' } });
+        }
+        if (!ready) reject(new Error('bridge closed the connection'));
+      });
+    });
+  }
+
+  async request(msg) {
+    await this.connect();
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      this.pending.set(id, resolve);
+      this.socket.write(JSON.stringify({ ...msg, id }) + '\n');
+    });
+  }
+}
+
+const hub = new Hub();
+
+// ---------------------------------------------------------------- helpers
+
+function run(cmd, args) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: 8000 }, (error, stdout) => resolve({ ok: !error, stdout: String(stdout || '') }));
+  });
+}
+
+async function safariRunning() {
+  const r = await run('/usr/bin/pgrep', ['-x', 'Safari']);
+  return r.ok && r.stdout.trim().length > 0;
+}
+
+let launchedSafari = false;
+async function startSafariInBackground() {
+  if (process.env.CIS_NO_LAUNCH || launchedSafari) return false;
+  if (await safariRunning()) return false;
+  launchedSafari = true;
+  await run('/usr/bin/open', ['-g', '-a', 'Safari']);
+  return true;
+}
+
+async function notConnectedHelp() {
+  const running = await safariRunning();
+  const cfg = readConfig();
+  return [
+    'Safari\'s "Claufari" extension is not connected, so nothing was done.',
+    running ? 'Safari is running.' : 'Safari is not running (and could not be started automatically).',
+    'What the user should check, in order:',
+    '1. Safari > Settings > Extensions: "Claufari" is ticked.',
+    '2. In that same pane, under the extension\'s website access, the sites you need are allowed (or "Always Allow on Every Website").',
+    '3. If it is ticked and still not connecting: untick and tick it again, or quit and reopen Safari.',
+    `(Bridge port ${cfg ? cfg.port : '?'}; log: ${paths().log})`,
+    'Tell the user this; do not keep retrying.',
+  ].join('\n');
+}
+
+function toolTimeout(name, args) {
+  if (name === 'navigate') return 75000;
+  if (name === 'javascript_tool') return 50000;
+  if (name === 'file_upload' || name === 'upload_image') return 90000;
+  if (name === 'gif_creator') return 180000;
+  return 60000;
+}
+
+function mimeFor(file) {
+  const ext = path.extname(file).toLowerCase();
+  return {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+    '.heic': 'image/heic', '.pdf': 'application/pdf', '.txt': 'text/plain', '.md': 'text/markdown', '.csv': 'text/csv', '.json': 'application/json',
+    '.html': 'text/html', '.xml': 'application/xml', '.zip': 'application/zip', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.ppt': 'application/vnd.ms-powerpoint', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  }[ext] || 'application/octet-stream';
+}
+
+// Turn file paths into inline data for the extension. Only this process touches the disk.
+function resolveUpload(args) {
+  const files = [];
+  let total = 0;
+  for (const f of Array.isArray(args.files) ? args.files : []) {
+    if (!f || typeof f.data !== 'string' || typeof f.name !== 'string') throw new Error('Each entry in "files" needs "data" (base64) and "name".');
+    total += Math.floor(f.data.length * 0.75);
+    files.push({ data: f.data, name: path.basename(f.name), mimeType: f.mimeType || mimeFor(f.name) });
+  }
+  for (const p of Array.isArray(args.paths) ? args.paths : []) {
+    if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error(`"${p}" is not an absolute path.`);
+    let stat;
+    try { stat = fs.statSync(p); } catch (e) { throw new Error(`No such file: ${p}`); }
+    if (!stat.isFile()) throw new Error(`Not a regular file: ${p}`);
+    total += stat.size;
+    if (total > MAX_UPLOAD_BYTES) break;
+    files.push({ data: fs.readFileSync(p).toString('base64'), name: path.basename(p), mimeType: mimeFor(p) });
+  }
+  if (total > MAX_UPLOAD_BYTES) throw new Error('These files are larger than the 20 MB upload limit.');
+  if (!files.length) throw new Error('Give at least one file in "paths" (absolute paths) or "files".');
+  const { paths: _p, files: _f, ...rest } = args;
+  return { ...rest, files };
+}
+
+// ---------------------------------------------------------------- tools
+
+async function forward(name, args) {
+  const msg = { type: 'call', tool: name, args, waitMs: 3500, timeoutMs: toolTimeout(name, args) };
+  let res = await hub.request(msg);
+  if (!res.ok && res.error && res.error.code === 'not-connected') {
+    const started = await startSafariInBackground();
+    res = await hub.request({ ...msg, waitMs: started ? 25000 : 6000 });
+  }
+  if (!res.ok && res.error && res.error.code === 'hub-gone') {
+    res = await hub.request(msg);
+  }
+  if (!res.ok) {
+    const code = res.error && res.error.code;
+    const message = code === 'not-connected' ? await notConnectedHelp() : (res.error && res.error.message) || 'Safari reported an error.';
+    return { content: [text(message)], isError: true };
+  }
+  const result = res.result || {};
+  const content = Array.isArray(result.content) && result.content.length ? result.content.slice() : [text('Done.')];
+  // Files the extension produced (a recording, for instance) are written here, on the Mac.
+  for (const file of Array.isArray(result.files) ? result.files : []) {
+    try {
+      content.push(text('Saved to ' + saveFile(file, args.path)));
+    } catch (e) {
+      return { content: content.concat([text('Could not save the file: ' + e.message)]), isError: true };
+    }
+  }
+  return { content, isError: !!result.isError };
+}
+
+function saveFile(file, folder) {
+  let dir = typeof folder === 'string' && folder.trim() ? folder.trim() : path.join(os.homedir(), 'Downloads');
+  if (dir.startsWith('~/')) dir = path.join(os.homedir(), dir.slice(2));
+  if (!path.isAbsolute(dir)) throw new Error(`"${folder}" is not an absolute folder path.`);
+  fs.mkdirSync(dir, { recursive: true });
+  const base = path.basename(String(file.name || 'file'));
+  const ext = path.extname(base);
+  const stem = base.slice(0, base.length - ext.length);
+  let target = path.join(dir, base);
+  for (let n = 2; fs.existsSync(target); n++) target = path.join(dir, `${stem}-${n}${ext}`);
+  fs.writeFileSync(target, Buffer.from(String(file.data || ''), 'base64'));
+  return target;
+}
+
+async function status() {
+  let res = await hub.request({ type: 'status', waitMs: 2500 });
+  let snapshot = res.result || {};
+  if (!snapshot.extensionConnected) {
+    const started = await startSafariInBackground();
+    if (started) { res = await hub.request({ type: 'status', waitMs: 25000 }); snapshot = res.result || {}; }
+  }
+  if (!snapshot.extensionConnected) return { content: [text(await notConnectedHelp())], isError: true };
+  const probe = await forward('safari_status', {});
+  const head = `Connected. Bridge ${snapshot.hubVersion} on 127.0.0.1:${snapshot.port}; extension ${snapshot.extension && snapshot.extension.version}; ${snapshot.clients} Claude session(s) attached.`;
+  return { content: [text(head), ...probe.content], isError: probe.isError };
+}
+
+async function callTool(name, rawArgs, depth = 0) {
+  const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+  if (FROM_CHROME_NAME[name]) name = FROM_CHROME_NAME[name];
+  if (!TOOL_NAMES.has(name)) return { content: [text(`Unknown tool "${name}". Available: ${[...TOOL_NAMES].join(', ')}.`)], isError: true };
+
+  if (name === 'safari_status') return args.trace ? forward('safari_status', { trace: true }) : status();
+
+  if (name === 'browser_batch') {
+    if (depth > 0) return { content: [text('browser_batch cannot be nested.')], isError: true };
+    const actions = Array.isArray(args.actions) ? args.actions : [];
+    if (!actions.length) return { content: [text('browser_batch needs a non-empty "actions" list.')], isError: true };
+    const content = [];
+    for (let i = 0; i < actions.length; i++) {
+      const a = actions[i] || {};
+      const label = `[${i + 1}/${actions.length}] ${a.name}${a.input && a.input.action ? ' ' + a.input.action : ''}`;
+      const r = await callTool(String(a.name), a.input, depth + 1);
+      content.push(text(label + (r.isError ? ' — failed:' : ':')), ...r.content);
+      if (r.isError) {
+        if (i < actions.length - 1) content.push(text(`Stopped: ${actions.length - 1 - i} later action(s) were not run.`));
+        return { content, isError: true };
+      }
+    }
+    return { content };
+  }
+
+  if (name === 'computer' && args.action === 'wait') {
+    const seconds = Math.min(Math.max(Number(args.duration) || 1, 0), 10);
+    await sleep(seconds * 1000);
+    return { content: [text(`Waited ${seconds} s.`)] };
+  }
+
+  if (name === 'file_upload') {
+    let resolved;
+    try { resolved = resolveUpload(args); } catch (e) { return { content: [text(e.message)], isError: true }; }
+    return forward(name, resolved);
+  }
+
+  return forward(name, args);
+}
+
+// ---------------------------------------------------------------- MCP over stdio
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + '\n');
+}
+
+// Tool calls run one at a time: actions on a page are order-sensitive.
+let queue = Promise.resolve();
+
+async function handle(msg) {
+  const { id, method, params } = msg;
+  const isRequest = id !== undefined && id !== null;
+  const reply = (result) => { if (isRequest) send({ jsonrpc: '2.0', id, result }); };
+  const fail = (code, message) => { if (isRequest) send({ jsonrpc: '2.0', id, error: { code, message } }); };
+
+  switch (method) {
+    case 'initialize': {
+      const requested = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05';
+      if (params && params.clientInfo && params.clientInfo.name) hub.clientName = String(params.clientInfo.name).slice(0, 60);
+      reply({
+        protocolVersion: requested,
+        capabilities: { tools: {} },
+        serverInfo: { name: 'claufari', title: 'Claufari', version: VERSION },
+        instructions: INSTRUCTIONS,
+      });
+      // Warm the bridge up so the extension is usually connected before the first tool call.
+      hub.connect().catch(() => {});
+      return;
+    }
+    case 'ping': return reply({});
+    case 'tools/list': return reply({ tools: LISTED_TOOLS });
+    case 'tools/call': {
+      const name = params && params.name;
+      const args = params && params.arguments;
+      queue = queue.then(async () => {
+        try {
+          reply(await callTool(String(name), args));
+        } catch (e) {
+          reply({ content: [text('Claufari failed: ' + (e && e.message ? e.message : String(e)))], isError: true });
+        }
+      });
+      return;
+    }
+    default:
+      if (isRequest) fail(-32601, `Method not found: ${method}`);
+  }
+}
+
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  input += chunk;
+  let nl;
+  while ((nl = input.indexOf('\n')) >= 0) {
+    const line = input.slice(0, nl).trim();
+    input = input.slice(nl + 1);
+    if (!line) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch (e) { send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); continue; }
+    handle(msg).catch((e) => { process.stderr.write('claufari: ' + String(e && e.stack || e) + '\n'); });
+  }
+});
+process.stdin.on('end', () => { queue.then(() => process.exit(0)); });
+process.on('SIGTERM', () => process.exit(0));
+process.on('SIGINT', () => process.exit(0));

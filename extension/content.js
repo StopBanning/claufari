@@ -1,0 +1,1906 @@
+// Claufari: the part that runs inside a page.
+//
+// It lives in the extension's isolated world, is loaded on demand only into tabs that
+// are in Claude's scope, and is driven entirely by the background page through
+// scripting.executeScript: globalThis.__cis.call(method, params) -> plain JSON.
+//
+// Safari gives extensions no debugger, so input here is synthesized: DOM events for the
+// pointer and keys, and the browser's own editing commands for text (those produce
+// genuine, trusted input events, which is what editors listen for).
+//
+// Nothing in this file uses timers or animation frames: pages in a background window are
+// throttled, and the background page does all the waiting.
+
+(() => {
+  const VERSION = '0.3.0';
+  if (globalThis.__cis && globalThis.__cis.version === VERSION) return;
+
+  const B = globalThis.browser || globalThis.chrome;
+
+  // ------------------------------------------------------------------ navigation hints
+
+  // Real browsers start a navigation a little after the click or key press that caused it.
+  // These listeners notice a form being submitted or a link being followed, so the
+  // background page knows to wait for the page change instead of answering too early.
+  let navigationExpected = false;
+  function watchWindow(win) {
+    try {
+      if (win.__cisWatched) return;
+      win.__cisWatched = true;
+      win.addEventListener('submit', (ev) => { if (!ev.defaultPrevented) navigationExpected = true; });
+      win.addEventListener('click', (ev) => {
+        if (ev.defaultPrevented || ev.button !== 0) return;
+        const path = ev.composedPath ? ev.composedPath() : [];
+        const link = path.find((n) => n && n.nodeType === 1 && (n.localName === 'a' || n.localName === 'area') && n.hasAttribute('href'));
+        if (!link) return;
+        const href = link.href || '';
+        if (!/^https?:/i.test(href)) return;
+        const here = win.location.href.split('#')[0];
+        if (href.split('#')[0] === here && href.includes('#')) return; // same page, different anchor
+        navigationExpected = true;
+      });
+      win.addEventListener('beforeunload', () => { navigationExpected = true; });
+    } catch (e) { /* cross-origin or detached window */ }
+  }
+  watchWindow(window);
+  const takeNavigationHint = () => { const v = navigationExpected; navigationExpected = false; return v; };
+
+  // ------------------------------------------------------------------ small helpers
+
+  const collapse = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  const clip = (s, n) => (s.length > n ? s.slice(0, Math.max(0, n - 1)) + '\u2026' : s);
+  const quote = (s) => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+  const winOf = (node) => (node.ownerDocument || node).defaultView || window;
+
+  function shadowOf(el) {
+    if (el.shadowRoot) return el.shadowRoot;
+    if (el.localName && el.localName.includes('-') && B && B.dom && B.dom.openOrClosedShadowRoot) {
+      try { return B.dom.openOrClosedShadowRoot(el); } catch (e) { /* not available for this element */ }
+    }
+    return null;
+  }
+
+  function childNodesOf(el) {
+    const sr = shadowOf(el);
+    if (sr) return sr.childNodes;
+    if (el.localName === 'slot' && el.assignedNodes) {
+      const assigned = el.assignedNodes({ flatten: true });
+      if (assigned.length) return assigned;
+    }
+    return el.childNodes;
+  }
+
+  // Parent in the rendered tree: through slots, out of shadow roots and same-origin frames.
+  function parentOf(node) {
+    if (node.assignedSlot) return node.assignedSlot;
+    const p = node.parentNode;
+    if (p && p.nodeType === 11 && p.host) return p.host;
+    if (!p || p.nodeType === 9) {
+      try { return (node.ownerDocument && node.ownerDocument.defaultView && node.ownerDocument.defaultView.frameElement) || null; } catch (e) { return null; }
+    }
+    return p;
+  }
+
+  function closestComposed(el, test) {
+    for (let n = el; n; n = parentOf(n)) {
+      if (n.nodeType === 1 && (typeof test === 'string' ? n.matches(test) : test(n))) return n;
+    }
+    return null;
+  }
+
+  function containsComposed(ancestor, node) {
+    for (let n = node; n; n = parentOf(n)) if (n === ancestor) return true;
+    return false;
+  }
+
+  function deepActive(doc) {
+    let a = (doc || document).activeElement;
+    for (let i = 0; a && i < 20; i++) {
+      const sr = shadowOf(a);
+      if (sr && sr.activeElement) { a = sr.activeElement; continue; }
+      if (a.localName === 'iframe' || a.localName === 'frame') {
+        let inner = null;
+        try { inner = a.contentDocument; } catch (e) { inner = null; }
+        if (inner && inner.activeElement) { a = inner.activeElement; continue; }
+      }
+      break;
+    }
+    return a;
+  }
+
+  // Offset of a same-origin frame's viewport inside the top-level viewport.
+  function frameOffset(node) {
+    let x = 0;
+    let y = 0;
+    let win = winOf(node);
+    for (let i = 0; win && win !== window && i < 20; i++) {
+      let fe = null;
+      try { fe = win.frameElement; } catch (e) { fe = null; }
+      if (!fe) break;
+      const r = fe.getBoundingClientRect();
+      x += r.left + fe.clientLeft;
+      y += r.top + fe.clientTop;
+      win = winOf(fe);
+    }
+    return { x, y };
+  }
+
+  // The element's box in top-level viewport coordinates, and a point inside it worth clicking.
+  function boxOf(el) {
+    const rects = el.getClientRects();
+    const r = rects.length > 1 ? rects[0] : el.getBoundingClientRect();
+    const o = frameOffset(el);
+    return { x: r.left + o.x, y: r.top + o.y, w: r.width, h: r.height };
+  }
+
+  function inViewport(box) {
+    return box.w > 0 && box.h > 0 && box.x < window.innerWidth && box.y < window.innerHeight && box.x + box.w > 0 && box.y + box.h > 0;
+  }
+
+  // The part of a box that can actually be seen: cut down by every ancestor that clips or
+  // scrolls its content, by enclosing frames, and by the viewport. Width or height 0 means
+  // it is scrolled out of sight. `cache` (a Map) saves repeated style lookups in one pass.
+  function clipToVisible(node, box, cache) {
+    let left = box.x;
+    let top = box.y;
+    let right = box.x + box.w;
+    let bottom = box.y + box.h;
+    for (let n = parentOf(node); n; n = parentOf(n)) {
+      if (n.nodeType !== 1) continue;
+      let clip = cache ? cache.get(n) : undefined;
+      if (clip === undefined) {
+        clip = null;
+        const doc = n.ownerDocument;
+        const isFrame = n.localName === 'iframe' || n.localName === 'frame';
+        let clips = isFrame;
+        if (!clips && n !== doc.documentElement && n !== doc.body) {
+          const cs = winOf(n).getComputedStyle(n);
+          clips = cs.overflowX !== 'visible' || cs.overflowY !== 'visible';
+        }
+        if (clips) {
+          const r = n.getBoundingClientRect();
+          const o = frameOffset(n);
+          clip = { l: r.left + o.x + n.clientLeft, t: r.top + o.y + n.clientTop };
+          clip.r = clip.l + n.clientWidth;
+          clip.b = clip.t + n.clientHeight;
+        }
+        if (cache) cache.set(n, clip);
+      }
+      if (!clip) continue;
+      left = Math.max(left, clip.l);
+      top = Math.max(top, clip.t);
+      right = Math.min(right, clip.r);
+      bottom = Math.min(bottom, clip.b);
+    }
+    left = Math.max(left, 0);
+    top = Math.max(top, 0);
+    right = Math.min(right, window.innerWidth);
+    bottom = Math.min(bottom, window.innerHeight);
+    return { x: left, y: top, w: Math.max(0, right - left), h: Math.max(0, bottom - top) };
+  }
+
+  const visibleBox = (el, cache) => clipToVisible(el, boxOf(el), cache);
+
+  // Box of a text node's first line, in top-level viewport coordinates.
+  function textBox(textNode) {
+    try {
+      const range = textNode.ownerDocument.createRange();
+      range.selectNodeContents(textNode);
+      const rects = range.getClientRects();
+      const r = rects.length ? rects[0] : range.getBoundingClientRect();
+      const o = frameOffset(textNode);
+      return { x: r.left + o.x, y: r.top + o.y, w: r.width, h: r.height };
+    } catch (e) {
+      return { x: 0, y: 0, w: 0, h: 0 };
+    }
+  }
+
+  // ------------------------------------------------------------------ element references
+
+  let refCounter = 0;
+  let refBase = 0; // frames embedded from another site number their refs from a block of their own
+  const refToElement = new Map();
+  const elementToRef = new WeakMap();
+
+  function refFor(el) {
+    let n = elementToRef.get(el);
+    if (!n) {
+      n = ++refCounter;
+      elementToRef.set(el, n);
+      refToElement.set(n, new WeakRef(el));
+    }
+    return 'ref_' + (refBase + n);
+  }
+
+  function elementFor(ref) {
+    const m = /^ref_(\d+)$/.exec(String(ref == null ? '' : ref).trim());
+    if (!m) throw new Error(`"${ref}" is not an element reference. Use a ref_N value from read_page or find.`);
+    const weak = refToElement.get(Number(m[1]) - refBase);
+    const el = weak && weak.deref();
+    if (!el || !el.isConnected) {
+      throw new Error(`${m[0]} is no longer on the page (it re-rendered or the page changed). Call read_page or find again for fresh references.`);
+    }
+    return el;
+  }
+
+  // ------------------------------------------------------------------ frames from other sites
+  //
+  // A frame from another origin is a separate world: this script cannot look inside it.
+  // Each frame runs its own copy of this script instead. A parent hands the frame a random
+  // token by postMessage; the background page asks every frame which token it was given,
+  // and so learns which frame sits inside which <iframe> element. Actions that land on such
+  // a frame are passed back to the background page (as an Elsewhere) to be sent there.
+
+  class Elsewhere {
+    constructor(token, x, y) { this.token = token; this.x = x; this.y = y; }
+  }
+
+  const frameTokens = new WeakMap();
+  let parentToken = null;
+
+  function isForeignFrame(el) {
+    if (!el || el.nodeType !== 1 || (el.localName !== 'iframe' && el.localName !== 'frame')) return false;
+    try { return !el.contentDocument; } catch (e) { return true; }
+  }
+
+  function tokenFor(frame) {
+    let token = frameTokens.get(frame);
+    if (!token) {
+      const parts = new Uint32Array(3);
+      crypto.getRandomValues(parts);
+      token = 'f' + Array.from(parts, (n) => n.toString(36)).join('');
+      frameTokens.set(frame, token);
+    }
+    return token;
+  }
+
+  window.addEventListener('message', (ev) => {
+    const data = ev.data;
+    if (!data || typeof data !== 'object' || typeof data.__cisFrame !== 'string') return;
+    if (window.parent === window || ev.source !== window.parent) return;
+    parentToken = data.__cisFrame;
+    ev.stopImmediatePropagation(); // the page's own listeners need not see this
+  }, true);
+
+  // Where the frame's own viewport starts, in this document's top-level viewport coordinates.
+  function frameArea(frame) {
+    const box = boxOf(frame);
+    return { x: box.x + frame.clientLeft, y: box.y + frame.clientTop, w: frame.clientWidth, h: frame.clientHeight };
+  }
+
+  function listFrames() {
+    const out = [];
+    const visit = (root) => {
+      for (const el of root.querySelectorAll('iframe, frame')) {
+        if (isForeignFrame(el)) {
+          try { el.contentWindow.postMessage({ __cisFrame: tokenFor(el) }, '*'); } catch (e) { continue; }
+          out.push(Object.assign({ token: tokenFor(el), ref: refFor(el) }, frameArea(el)));
+        } else {
+          let inner = null;
+          try { inner = el.contentDocument; } catch (e) { inner = null; }
+          if (inner) visit(inner);
+        }
+      }
+    };
+    visit(document);
+    return out;
+  }
+
+  const frameToken = () => parentToken;
+  function setFrame(p) { refBase = (Number(p.key) || 0) * 1000000; return { key: Number(p.key) || 0 }; }
+  function frameOrigin(p) {
+    const el = elementFor(p.ref);
+    if (p.reveal) {
+      const seen = clipToVisible(el, boxOf(el));
+      if (!(seen.w > 8 && seen.h > 8)) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    }
+    // WebKit ignores focus() calls made inside a frame from another site unless that frame
+    // already holds the focus, so the parent hands it over first.
+    if (p.focus) { try { el.focus({ preventScroll: true }); } catch (e) { /* not focusable */ } }
+    return frameArea(el);
+  }
+
+  // ------------------------------------------------------------------ roles, names, state
+
+  const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'meta', 'link', 'title', 'base', 'br', 'wbr', 'source', 'track', 'param', 'col', 'colgroup', 'datalist', 'option', 'optgroup']);
+  const INPUT_ROLES = {
+    button: 'button', submit: 'button', reset: 'button', image: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider',
+    number: 'spinbutton', search: 'searchbox', file: 'file-input', color: 'color-input', date: 'date-input', month: 'date-input',
+    week: 'date-input', time: 'time-input', 'datetime-local': 'date-input',
+  };
+  const TAG_ROLES = {
+    button: 'button', summary: 'button', textarea: 'textbox', img: 'img', nav: 'navigation', main: 'main', header: 'banner',
+    footer: 'contentinfo', aside: 'complementary', form: 'form', article: 'article', ul: 'list', ol: 'list', menu: 'list', li: 'listitem',
+    table: 'table', tr: 'row', td: 'cell', th: 'columnheader', dialog: 'dialog', details: 'group', fieldset: 'group', legend: 'legend',
+    iframe: 'iframe', frame: 'iframe', video: 'video', audio: 'audio', canvas: 'canvas', progress: 'progressbar', meter: 'meter',
+    hr: 'separator', figure: 'figure', figcaption: 'caption', caption: 'caption', blockquote: 'blockquote', pre: 'code', dl: 'list', dt: 'term', dd: 'definition',
+    h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading',
+  };
+  const INTERACTIVE_ROLES = new Set(['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'textbox',
+    'searchbox', 'combobox', 'listbox', 'slider', 'spinbutton', 'treeitem', 'file-input', 'color-input', 'date-input', 'time-input']);
+  const STRUCTURAL_ROLES = new Set(['heading', 'navigation', 'main', 'banner', 'contentinfo', 'complementary', 'form', 'region', 'article', 'list', 'listitem',
+    'table', 'row', 'cell', 'columnheader', 'rowheader', 'dialog', 'alertdialog', 'alert', 'status', 'group', 'legend', 'figure', 'caption', 'blockquote', 'code',
+    'term', 'definition', 'tablist', 'tabpanel', 'menu', 'menubar', 'toolbar', 'tree', 'grid', 'gridcell', 'search', 'img', 'iframe', 'video', 'audio', 'canvas',
+    'progressbar', 'meter', 'separator', 'tooltip']);
+  const REF_ROLES = new Set(['heading', 'navigation', 'main', 'form', 'region', 'article', 'list', 'table', 'dialog', 'alertdialog', 'group', 'figure', 'img',
+    'iframe', 'video', 'audio', 'canvas', 'tablist', 'tabpanel', 'menu', 'menubar', 'toolbar', 'tree', 'grid', 'search', 'complementary', 'banner', 'contentinfo']);
+  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number', '']);
+  const SELECTABLE_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'password', '']);
+  const WHOLE_VALUE_TYPES = new Set(['number', 'date', 'month', 'week', 'time', 'datetime-local', 'color', 'range']);
+
+  const inputType = (el) => (el.getAttribute('type') || 'text').toLowerCase();
+  const isTextControl = (el) => !!el && (el.localName === 'textarea' || (el.localName === 'input' && TEXT_INPUT_TYPES.has(inputType(el))));
+  const isEditable = (el) => !!el && el.nodeType === 1 && el.isContentEditable;
+  const editableRoot = (el) => { let r = el; while (r.parentElement && r.parentElement.isContentEditable) r = r.parentElement; return r; };
+
+  function roleOf(el) {
+    const explicit = (el.getAttribute('role') || '').trim().split(/\s+/)[0];
+    if (explicit && explicit !== 'presentation' && explicit !== 'none') return explicit;
+    const tag = el.localName;
+    if (tag === 'a' || tag === 'area') return el.hasAttribute('href') ? 'link' : 'generic';
+    if (tag === 'input') {
+      const type = inputType(el);
+      if (type === 'hidden') return null;
+      if (el.hasAttribute('list')) return 'combobox';
+      return INPUT_ROLES[type] || 'textbox';
+    }
+    if (tag === 'select') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
+    if (tag === 'section') return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'region' : 'generic';
+    if (tag === 'svg') return 'img';
+    if (tag === 'label') return 'label';
+    return TAG_ROLES[tag] || 'generic';
+  }
+
+  function isSensitive(el) {
+    if (el.localName !== 'input' && el.localName !== 'textarea') return false;
+    if (inputType(el) === 'password') return true;
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (/password|one-time-code|cc-(number|csc|exp)/.test(ac)) return true;
+    const hint = ((el.getAttribute('name') || '') + ' ' + (el.id || '')).toLowerCase();
+    return /passw|pwd|secret|otp|one.?time|cvv|cvc|card.?num|ccnum|ssn|social.?sec|routing|iban|api.?key|token/.test(hint);
+  }
+
+  function ariaName(el) {
+    const label = el.getAttribute('aria-label');
+    if (label && label.trim()) return collapse(label);
+    const ids = el.getAttribute('aria-labelledby');
+    if (ids) {
+      const root = el.getRootNode();
+      const text = ids.split(/\s+/).map((id) => (root.getElementById ? root.getElementById(id) : null) || el.ownerDocument.getElementById(id))
+        .filter(Boolean).map((n) => collapse(n.textContent)).join(' ');
+      if (text.trim()) return collapse(text);
+    }
+    return '';
+  }
+
+  function labelText(label, control) {
+    // The label's words, without the text of the control it wraps.
+    let out = '';
+    const walk = (node) => {
+      for (const child of node.childNodes) {
+        if (child === control) continue;
+        if (child.nodeType === 3) out += child.nodeValue;
+        else if (child.nodeType === 1 && !['select', 'textarea', 'script', 'style'].includes(child.localName)) walk(child);
+      }
+    };
+    walk(label);
+    return collapse(out);
+  }
+
+  function controlName(el) {
+    const tag = el.localName;
+    if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && tag !== 'meter' && tag !== 'progress') return '';
+    if (el.labels && el.labels.length) {
+      const text = Array.from(el.labels).map((l) => labelText(l, el)).join(' ').trim();
+      if (text) return text;
+    }
+    if (tag === 'input' && ['button', 'submit', 'reset'].includes(inputType(el))) return collapse(el.value) || inputType(el);
+    if (tag === 'input' && inputType(el) === 'image') return collapse(el.alt) || 'image button';
+    return collapse(el.getAttribute('placeholder') || el.title || el.getAttribute('name') || '');
+  }
+
+  function fallbackName(el) {
+    const tag = el.localName;
+    if (tag === 'img') return collapse(el.alt || el.title || '');
+    if (tag === 'svg') {
+      const t = el.querySelector(':scope > title');
+      return collapse((t && t.textContent) || el.getAttribute('title') || '');
+    }
+    if (tag === 'iframe' || tag === 'frame') return collapse(el.title || el.getAttribute('name') || '');
+    return collapse(el.title || '');
+  }
+
+  function attributesOf(el, role, focused) {
+    const out = [];
+    const tag = el.localName;
+    if (tag === 'a' || tag === 'area') {
+      let href = el.getAttribute('href') || '';
+      try {
+        const u = new URL(el.href, location.href);
+        href = u.origin === location.origin ? u.pathname + u.search + u.hash : u.href;
+      } catch (e) { /* keep the raw attribute */ }
+      if (href) out.push('href=' + quote(clip(href, 110)));
+      if (el.target === '_blank') out.push('new-tab');
+    }
+    if (tag === 'input' || tag === 'textarea') {
+      const type = tag === 'input' ? inputType(el) : '';
+      if (type && type !== 'text') out.push('type=' + quote(type));
+      if (type === 'checkbox' || type === 'radio') out.push(el.checked ? 'checked' : 'unchecked');
+      else if (type === 'file') out.push(el.files && el.files.length ? `files=${el.files.length}` : 'no-file');
+      else if (!['button', 'submit', 'reset', 'image'].includes(type)) {
+        if (isSensitive(el)) out.push(el.value ? 'value=[hidden]' : 'empty');
+        else if (el.value) out.push('value=' + quote(clip(collapse(el.value), 80)));
+        const ph = el.getAttribute('placeholder');
+        if (ph && collapse(ph)) out.push('placeholder=' + quote(clip(collapse(ph), 60)));
+      }
+      if (el.readOnly) out.push('readonly');
+      if (el.required) out.push('required');
+    }
+    if (tag === 'select') {
+      const chosen = Array.from(el.selectedOptions || []).map((o) => collapse(o.textContent));
+      out.push('value=' + quote(clip(chosen.join(', '), 80)));
+      const options = Array.from(el.options || []);
+      const shown = options.slice(0, 12).map((o) => quote(clip(collapse(o.textContent), 40)));
+      out.push('options=[' + shown.join(', ') + (options.length > 12 ? `, \u2026+${options.length - 12} more` : '') + ']');
+    }
+    if (role === 'heading') {
+      const level = el.getAttribute('aria-level') || (/^h[1-6]$/.test(tag) ? tag[1] : '');
+      if (level) out.push('level=' + level);
+    }
+    const checked = el.getAttribute('aria-checked');
+    if (checked && tag !== 'input') out.push(checked === 'true' ? 'checked' : checked === 'mixed' ? 'mixed' : 'unchecked');
+    const expanded = el.getAttribute('aria-expanded');
+    if (expanded) out.push(expanded === 'true' ? 'expanded' : 'collapsed');
+    if (tag === 'details') out.push(el.open ? 'expanded' : 'collapsed');
+    if (el.getAttribute('aria-selected') === 'true') out.push('selected');
+    if (el.getAttribute('aria-pressed') === 'true') out.push('pressed');
+    if (el.getAttribute('aria-current') && el.getAttribute('aria-current') !== 'false') out.push('current');
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') out.push('disabled');
+    if (el.getAttribute('aria-invalid') === 'true') out.push('invalid');
+    if (isEditable(el) && tag !== 'input' && tag !== 'textarea') out.push('editable');
+    if (tag === 'iframe' || tag === 'frame') {
+      try { out.push('src=' + quote(clip(new URL(el.src, location.href).origin, 80))); } catch (e) { /* no usable src */ }
+    }
+    if (focused === el) out.push('focused');
+    return out;
+  }
+
+  // ------------------------------------------------------------------ outline of the page
+
+  function mergeText(items) {
+    const out = [];
+    for (const item of items) {
+      const prev = out[out.length - 1];
+      if (item.t !== undefined && prev && prev.t !== undefined && !prev.sealed && !item.sealed) {
+        prev.t = prev.t + (prev.trail || item.lead ? ' ' : '') + item.t;
+        prev.trail = item.trail;
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  function namesIn(items) {
+    const parts = [];
+    for (const it of items) {
+      if (it.t !== undefined) parts.push(it.t);
+      else {
+        if (it.name) parts.push(it.name);
+        else if (it.kids && it.kids.length) parts.push(namesIn(it.kids));
+      }
+    }
+    return collapse(parts.join(' '));
+  }
+
+  const hasInteractive = (items) => items.some((it) => it.t === undefined && (it.interactive || hasInteractive(it.kids || [])));
+
+  function build(el, ctx, pointerParent) {
+    if (ctx.count >= ctx.maxNodes) { ctx.overflow = true; return []; }
+    const tag = el.localName;
+    if (SKIP_TAGS.has(tag) || el === overlay.host) return [];
+    const win = winOf(el);
+    const cs = win.getComputedStyle(el);
+    if (cs.display === 'none') return [];
+    if (el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('inert')) return [];
+    const parent = el.parentElement;
+    if (parent && parent.localName === 'details' && !parent.open && tag !== 'summary') return [];
+    const invisible = cs.visibility === 'hidden' || cs.visibility === 'collapse';
+
+    const role = roleOf(el);
+    if (role === null) return [];
+
+    const pointer = cs.cursor === 'pointer';
+    let interactive = false;
+    let shownRole = role;
+    if (!invisible) {
+      if (INTERACTIVE_ROLES.has(role)) interactive = true;
+      else if (isEditable(el) && !(parent && parent.isContentEditable)) { interactive = true; if (role === 'generic') shownRole = 'textbox'; }
+      else if (el.hasAttribute('tabindex') && Number(el.getAttribute('tabindex')) >= 0) interactive = true;
+      else if (el.hasAttribute('onclick') || el.hasAttribute('jsaction')) interactive = true;
+      else if ((tag === 'video' || tag === 'audio') && el.controls) interactive = true;
+      else if (pointer && !pointerParent && tag !== 'label' && tag !== 'html' && tag !== 'body') interactive = true; // styled as clickable
+      if (interactive && shownRole === 'generic') shownRole = 'clickable';
+    }
+
+    const makeNode = (kids, name) => {
+      ctx.count++;
+      const node = { role: shownRole, name: name || '', kids, interactive, el };
+      if (interactive || REF_ROLES.has(shownRole)) node.ref = refFor(el);
+      node.attrs = attributesOf(el, shownRole, ctx.focused);
+      if (interactive || ctx.wantBoxes) {
+        const box = boxOf(el);
+        const seen = clipToVisible(el, box, ctx.clips);
+        node.box = box;
+        node.seen = seen;
+        if (interactive && !(seen.w > 0 && seen.h > 0)) node.attrs.push(box.w === 0 && box.h === 0 ? 'no-box' : 'offscreen');
+      }
+      return node;
+    };
+
+    // Controls and media are leaves.
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'img' || tag === 'video' || tag === 'audio' || tag === 'canvas' ||
+        tag === 'progress' || tag === 'meter' || tag === 'hr' || tag === 'svg') {
+      if (invisible) return [];
+      const name = ariaName(el) || controlName(el) || fallbackName(el);
+      if (tag === 'hr') return ctx.filter === 'all' ? [makeNode([], '')] : [];
+      if ((tag === 'img' || tag === 'svg' || tag === 'canvas') && !name && !interactive) return [];
+      return [makeNode([], name)];
+    }
+
+    if (tag === 'iframe' || tag === 'frame') {
+      if (invisible) return [];
+      let inner = null;
+      try { inner = el.contentDocument; } catch (e) { inner = null; }
+      if (inner && inner.defaultView) watchWindow(inner.defaultView);
+      const kids = inner && inner.body ? mergeText(build(inner.body, ctx, false)) : [];
+      const node = makeNode(kids, ariaName(el) || fallbackName(el));
+      if (!inner) node.attrs.push('{{cis-frame:' + tokenFor(el) + '}}');
+      return [node];
+    }
+
+    let kids = [];
+    for (const child of childNodesOf(el)) {
+      if (child.nodeType === 3) {
+        if (invisible) continue;
+        const value = child.nodeValue;
+        const t = collapse(value);
+        if (t) kids.push({ t, lead: /^\s/.test(value), trail: /\s$/.test(value), el, node: child });
+      } else if (child.nodeType === 1) {
+        const sub = build(child, ctx, pointer || pointerParent);
+        for (const item of sub) kids.push(item);
+      }
+    }
+    kids = mergeText(kids);
+
+    const explicit = ariaName(el);
+    const emit = !invisible && (interactive || explicit || (STRUCTURAL_ROLES.has(shownRole) && shownRole !== 'generic') || shownRole === 'label');
+    if (!emit || shownRole === 'label') {
+      // Transparent: children move up. Text from separate blocks stays on separate lines.
+      const inline = cs.display.startsWith('inline') || cs.display === 'contents';
+      if (!inline) for (const k of kids) if (k.t !== undefined) k.sealed = true;
+      return kids;
+    }
+
+    const allText = kids.every((k) => k.t !== undefined);
+    if (allText) return [makeNode([], explicit || namesIn(kids) || fallbackName(el))];
+    if (interactive && !hasInteractive(kids)) return [makeNode([], explicit || namesIn(kids) || fallbackName(el))];
+    const name = explicit || (shownRole === 'heading' || interactive ? clip(namesIn(kids), 150) : '') || fallbackName(el);
+    return [makeNode(kids, name)];
+  }
+
+  function outline(params) {
+    const p = params || {};
+    const ctx = {
+      filter: p.filter === 'interactive' ? 'interactive' : 'all',
+      count: 0,
+      maxNodes: 12000,
+      overflow: false,
+      focused: deepActive(document),
+      wantBoxes: !!p.wantBoxes,
+      clips: new Map(),
+    };
+    let rootEl = document.body || document.documentElement;
+    if (p.refId) rootEl = elementFor(p.refId);
+    const items = rootEl ? mergeText(build(rootEl, ctx, false)) : [];
+    return { items, ctx };
+  }
+
+  function lineFor(node) {
+    let line = node.role;
+    if (node.name) line += ' ' + quote(clip(node.name, 160));
+    if (node.ref) line += ' [' + node.ref + ']';
+    if (node.attrs && node.attrs.length) line += ' ' + node.attrs.join(' ');
+    return line;
+  }
+
+  function readPage(params) {
+    const p = params || {};
+    const maxDepth = Math.max(1, Math.min(Number(p.depth) || 25, 60));
+    const maxChars = Math.max(500, Math.min(Number(p.maxChars) || 50000, 400000));
+    const { items, ctx } = outline(p);
+    const lines = [];
+    let chars = 0;
+    let cut = false;
+    let hiddenDeeper = 0;
+    const push = (line) => {
+      if (cut) return;
+      if (chars + line.length + 1 > maxChars) { cut = true; return; }
+      lines.push(line);
+      chars += line.length + 1;
+    };
+    const walk = (list, depth) => {
+      for (const it of list) {
+        if (cut) return;
+        if (it.t !== undefined) {
+          if (ctx.filter === 'all') push(' '.repeat(depth) + 'text ' + quote(clip(it.t, 300)));
+          continue;
+        }
+        if (ctx.filter === 'interactive') {
+          // A frame from another site is listed too, so its own controls can be filled in under it.
+          if (it.interactive || (it.attrs && it.attrs.some((a) => a.startsWith('{{cis-frame:')))) push(lineFor(it));
+          walk(it.kids, depth);
+          continue;
+        }
+        push(' '.repeat(depth) + lineFor(it));
+        if (it.kids.length) {
+          if (depth + 1 >= maxDepth) hiddenDeeper += it.kids.length;
+          else walk(it.kids, depth + 1);
+        }
+      }
+    };
+    walk(items, 0);
+    const notes = [];
+    if (!lines.length) notes.push(ctx.filter === 'interactive' ? '(no interactive elements found)' : '(the page has no readable content yet)');
+    if (cut) notes.push(`[output cut at ${maxChars} characters: narrow it with ref_id, filter "interactive", or raise max_chars]`);
+    if (hiddenDeeper) notes.push(`[${hiddenDeeper} item(s) nested deeper than depth ${maxDepth} were left out: pass ref_id to read inside a container]`);
+    if (ctx.overflow) notes.push('[the page has more than 12000 elements; the outline stops there]');
+    const scroller = document.scrollingElement || document.documentElement;
+    notes.push(`Viewport ${window.innerWidth}x${window.innerHeight}, scrolled to ${Math.round(window.scrollX)},${Math.round(window.scrollY)} of ${scroller.scrollWidth}x${scroller.scrollHeight}`);
+    return { text: lines.join('\n') + '\n\n' + notes.join('\n'), body: lines.join('\n'), notes };
+  }
+
+  // ------------------------------------------------------------------ find
+
+  const ROLE_WORDS = {
+    button: ['button', 'clickable'], btn: ['button', 'clickable'], link: ['link'], links: ['link'],
+    input: ['textbox', 'searchbox', 'combobox', 'spinbutton'], field: ['textbox', 'searchbox', 'combobox', 'spinbutton'], box: ['textbox', 'searchbox', 'checkbox'],
+    textbox: ['textbox', 'searchbox'], textarea: ['textbox'], checkbox: ['checkbox', 'switch'], radio: ['radio'], toggle: ['switch', 'checkbox'],
+    dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'], menu: ['combobox', 'listbox', 'menu', 'menuitem'], image: ['img'], picture: ['img'], img: ['img'],
+    heading: ['heading'], title: ['heading'], tab: ['tab'], slider: ['slider'], form: ['form'], table: ['table'], dialog: ['dialog', 'alertdialog'], modal: ['dialog', 'alertdialog'],
+    upload: ['file-input'], file: ['file-input'], video: ['video'], frame: ['iframe'], iframe: ['iframe'],
+  };
+
+  function find(params) {
+    const query = collapse((params && params.query) || '').toLowerCase();
+    if (!query) throw new Error('find needs a query.');
+    const tokens = query.split(/[^\p{L}\p{N}_@.#/-]+/u).filter(Boolean);
+    const { items, ctx } = outline({ filter: 'all', wantBoxes: true });
+    const flat = [];
+    const walk = (list) => {
+      for (const it of list) {
+        if (it.t !== undefined) flat.push({ role: 'text', name: it.t, el: it.el, textNode: it.node, interactive: false, attrs: [] });
+        else { flat.push(it); walk(it.kids); }
+      }
+    };
+    walk(items);
+
+    const scored = [];
+    const scoreOf = new Map();
+    for (const node of flat) {
+      const el = node.el;
+      const name = (node.name || '').toLowerCase();
+      const extra = el && el.nodeType === 1 && node.role !== 'text'
+        ? [el.id, el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('aria-description'), el.getAttribute('data-testid'), el.getAttribute('alt')].filter(Boolean).join(' ')
+        : '';
+      const hay = (node.role + ' ' + name + ' ' + (node.attrs || []).join(' ') + ' ' + extra).toLowerCase();
+      let score = 0;
+      let ok = true;
+      for (const tok of tokens) {
+        const roles = ROLE_WORDS[tok];
+        if (roles && roles.includes(node.role)) { score += 2; continue; }
+        if (name.includes(tok)) { score += 3; continue; }
+        if (hay.includes(tok)) { score += 1; continue; }
+        ok = false;
+        break;
+      }
+      if (!ok) continue;
+      if (name === query) score += 10;
+      else if (name.includes(query)) score += 5;
+      if (node.interactive) score += 2;
+      if (node.role === 'text') score -= 1;
+      score -= Math.min(name.length, 400) / 200; // prefer the tightest match
+      scored.push({ node, score });
+      scoreOf.set(node, score);
+    }
+    scored.sort((a, b) => b.score - a.score);
+
+    const seen = new Set();
+    const named = new Set();
+    const matches = [];
+    for (const { node } of scored) {
+      const el = node.el;
+      if (!el || seen.has(el)) continue;
+      // A label's text names its control; listing both would be the same thing twice.
+      if (node.role === 'text' && named.has(node.name)) continue;
+      seen.add(el);
+      if (node.role !== 'text' && node.name) named.add(node.name);
+      let box = node.box || boxOf(el);
+      let shown = node.seen;
+      if (node.textNode) { box = textBox(node.textNode); shown = clipToVisible(node.textNode, box, ctx.clips); }
+      if (!shown) shown = clipToVisible(el, box, ctx.clips);
+      const visible = shown.w > 0 && shown.h > 0;
+      const at = visible ? shown : box;
+      matches.push({
+        ref: refFor(el),
+        role: node.role,
+        name: clip(node.name || '', 120),
+        attrs: (node.attrs || []).filter((a) => !a.startsWith('options=') && !a.startsWith('{{cis-frame:') && a !== 'offscreen').slice(0, 4),
+        score: Math.round(scoreOf.get(node) * 100) / 100,
+        x: Math.round(at.x + at.w / 2),
+        y: Math.round(at.y + at.h / 2),
+        visible,
+      });
+    }
+    return { matches: matches.slice(0, 20), total: matches.length, foreignFrames: Array.from(document.querySelectorAll('iframe, frame')).filter(isForeignFrame).length };
+  }
+
+  // ------------------------------------------------------------------ page text
+
+  function composedText(el, out) {
+    for (const child of childNodesOf(el)) {
+      if (child.nodeType === 3) { const t = collapse(child.nodeValue); if (t) out.push(t); continue; }
+      if (child.nodeType !== 1 || SKIP_TAGS.has(child.localName) || child === overlay.host) continue;
+      if (winOf(child).getComputedStyle(child).display === 'none') continue;
+      composedText(child, out);
+    }
+    return out;
+  }
+
+  function pageText(params) {
+    const maxChars = Math.max(500, Math.min(Number(params && params.maxChars) || 50000, 1000000));
+    const body = document.body;
+    if (!body) return { title: document.title, url: location.href, source: 'none', text: '', truncated: false };
+    const bodyText = body.innerText || '';
+    let source = 'body';
+    let text = bodyText;
+    let best = null;
+    let bestLength = 0;
+    for (const candidate of document.querySelectorAll('article, main, [role="main"]')) {
+      const length = (candidate.innerText || '').length;
+      if (length > bestLength) { best = candidate; bestLength = length; }
+    }
+    if (best && bestLength > 600 && bestLength > bodyText.length * 0.35) { source = best.localName; text = best.innerText; }
+    if (text.trim().length < 200) {
+      // Pages built from web components keep their text in shadow roots, which innerText skips.
+      const deep = composedText(body, []).join('\n');
+      if (deep.length > text.trim().length * 1.5) { text = deep; source = 'body (including shadow roots)'; }
+    }
+    text = text.replace(/[ \t\f\v]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    const truncated = text.length > maxChars;
+    if (truncated) text = text.slice(0, maxChars);
+    return { title: document.title, url: location.href, source, text, truncated };
+  }
+
+  // ------------------------------------------------------------------ hit testing
+
+  function elementAtPoint(x, y) {
+    let doc = document;
+    let ox = 0;
+    let oy = 0;
+    let el = null;
+    for (let i = 0; i < 20; i++) {
+      const stack = doc.elementsFromPoint ? doc.elementsFromPoint(x - ox, y - oy) : [doc.elementFromPoint(x - ox, y - oy)];
+      let hit = stack.find((n) => n && n !== overlay.host) || null;
+      if (!hit) break;
+      for (let j = 0; j < 20; j++) {
+        const sr = shadowOf(hit);
+        if (!sr || !sr.elementFromPoint) break;
+        const inner = sr.elementFromPoint(x - ox, y - oy);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      el = hit;
+      if (hit.localName === 'iframe' || hit.localName === 'frame') {
+        let inner = null;
+        try { inner = hit.contentDocument; } catch (e) { inner = null; }
+        if (!inner) break;
+        const r = hit.getBoundingClientRect();
+        ox += r.left + hit.clientLeft;
+        oy += r.top + hit.clientTop;
+        doc = inner;
+        continue;
+      }
+      break;
+    }
+    return { el, x: x - ox, y: y - oy, topX: x, topY: y };
+  }
+
+  function describe(el) {
+    if (!el || el.nodeType !== 1) return 'the page';
+    const role = roleOf(el) || el.localName;
+    const name = ariaName(el) || controlName(el) || fallbackName(el) || clip(collapse(el.innerText || el.textContent || ''), 60);
+    if (role !== 'generic') return name ? `${role} ${quote(clip(name, 60))}` : `${role} <${el.localName}>`;
+    const id = el.id ? '#' + el.id : '';
+    return name ? `<${el.localName}${id}> ${quote(clip(name, 60))}` : `<${el.localName}${id}>`;
+  }
+
+  // Resolve a target given as a ref (scrolled into view first) or as a viewport point.
+  function resolveTarget(p) {
+    if (p.ref) {
+      const el = elementFor(p.ref);
+      if (isForeignFrame(el)) {
+        const seenFrame = clipToVisible(el, boxOf(el));
+        if (!(seenFrame.w > 8 && seenFrame.h > 8)) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        throw new Elsewhere(tokenFor(el), el.clientWidth / 2, el.clientHeight / 2);
+      }
+      let box = boxOf(el);
+      let seen = clipToVisible(el, box);
+      // Bring it into view unless a comfortable part of it already is.
+      const enough = seen.w >= Math.min(box.w, 12) && seen.h >= Math.min(box.h, 12) && seen.w > 0 && seen.h > 0;
+      if (!enough) {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        box = boxOf(el);
+        seen = clipToVisible(el, box);
+      }
+      // Fixed or absolutely placed elements can escape an ancestor's clip: fall back to the plain box.
+      const aim = seen.w > 0 && seen.h > 0 ? seen : box;
+      const topX = aim.x + Math.min(aim.w / 2, Math.max(aim.w - 1, 0));
+      const topY = aim.y + Math.min(aim.h / 2, Math.max(aim.h - 1, 0));
+      const o = frameOffset(el);
+      const onScreen = topX >= 0 && topY >= 0 && topX <= window.innerWidth && topY <= window.innerHeight;
+      const hit = aim.w > 0 && aim.h > 0 && onScreen ? elementAtPoint(topX, topY).el : null;
+      let note = '';
+      let target = el;
+      if (hit && (containsComposed(el, hit) || containsComposed(hit, el))) {
+        if (containsComposed(el, hit)) target = hit; // the innermost thing under the pointer, as a real click would hit
+      } else if (hit) {
+        note = `Another element (${describe(hit)}) is on top of it at that point; the event was sent to the referenced element anyway.`;
+      } else if (box.w === 0 && box.h === 0) {
+        note = 'The element has no visible box; the event was sent to it directly.';
+      }
+      return { el: target, refEl: el, x: topX - o.x, y: topY - o.y, topX, topY, note };
+    }
+    if (!Array.isArray(p.point) || p.point.length !== 2 || !p.point.every((n) => Number.isFinite(Number(n)))) {
+      throw new Error('This action needs either "ref" or "coordinate": [x, y].');
+    }
+    const x = Number(p.point[0]);
+    const y = Number(p.point[1]);
+    if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) {
+      throw new Error(`(${Math.round(x)}, ${Math.round(y)}) is outside the page's viewport (${window.innerWidth}x${window.innerHeight}). Take a new screenshot, or scroll first.`);
+    }
+    const at = elementAtPoint(x, y);
+    if (!at.el) throw new Error(`Nothing is at (${Math.round(x)}, ${Math.round(y)}).`);
+    if (isForeignFrame(at.el)) {
+      const r = at.el.getBoundingClientRect();
+      throw new Elsewhere(tokenFor(at.el), at.x - r.left - at.el.clientLeft, at.y - r.top - at.el.clientTop);
+    }
+    return { el: at.el, refEl: at.el, x: at.x, y: at.y, topX: x, topY: y, note: '' };
+  }
+
+  // ------------------------------------------------------------------ synthetic pointer
+
+  const NON_BUBBLING = new Set(['mouseenter', 'mouseleave', 'pointerenter', 'pointerleave']);
+
+  function parseModifiers(text) {
+    const m = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+    for (const part of String(text || '').toLowerCase().split('+').map((s) => s.trim()).filter(Boolean)) {
+      if (part === 'ctrl' || part === 'control') m.ctrlKey = true;
+      else if (part === 'shift') m.shiftKey = true;
+      else if (part === 'alt' || part === 'option' || part === 'opt') m.altKey = true;
+      else if (part === 'cmd' || part === 'meta' || part === 'command' || part === 'win' || part === 'windows' || part === 'super') m.metaKey = true;
+    }
+    return m;
+  }
+
+  function pointerEvent(el, type, x, y, extra) {
+    const win = winOf(el);
+    const init = Object.assign({
+      bubbles: !NON_BUBBLING.has(type), cancelable: !NON_BUBBLING.has(type), composed: true, view: win,
+      clientX: x, clientY: y, screenX: x + (win.screenX || 0), screenY: y + (win.screenY || 0), button: 0, buttons: 0, detail: 0,
+    }, extra || {});
+    let ev;
+    if (type.startsWith('pointer') && win.PointerEvent) {
+      ev = new win.PointerEvent(type, Object.assign({ pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1, pressure: init.buttons ? 0.5 : 0 }, init));
+    } else if (type === 'wheel') {
+      ev = new win.WheelEvent(type, init);
+    } else if (type.startsWith('drag') || type === 'drop') {
+      ev = new win.DragEvent(type, init);
+    } else {
+      ev = new win.MouseEvent(type, init);
+    }
+    return el.dispatchEvent(ev);
+  }
+
+  let hovered = null; // WeakRef of the element the synthetic pointer is over
+
+  function ancestorsOf(el) {
+    const list = [];
+    for (let n = el; n && n.nodeType === 1; n = parentOf(n)) list.push(n);
+    return list;
+  }
+
+  function hoverTo(el, x, y, mods) {
+    const previous = hovered && hovered.deref();
+    if (previous !== el) {
+      const nextChain = ancestorsOf(el);
+      if (previous && previous.isConnected) {
+        const px = x;
+        const py = y;
+        pointerEvent(previous, 'pointerout', px, py, Object.assign({ relatedTarget: el }, mods));
+        pointerEvent(previous, 'mouseout', px, py, Object.assign({ relatedTarget: el }, mods));
+        for (const n of ancestorsOf(previous)) {
+          if (nextChain.includes(n)) break;
+          pointerEvent(n, 'pointerleave', px, py, Object.assign({ relatedTarget: el }, mods));
+          pointerEvent(n, 'mouseleave', px, py, Object.assign({ relatedTarget: el }, mods));
+        }
+      }
+      const prevChain = previous && previous.isConnected ? ancestorsOf(previous) : [];
+      pointerEvent(el, 'pointerover', x, y, Object.assign({ relatedTarget: previous || null }, mods));
+      pointerEvent(el, 'mouseover', x, y, Object.assign({ relatedTarget: previous || null }, mods));
+      for (const n of nextChain.filter((a) => !prevChain.includes(a)).reverse()) {
+        pointerEvent(n, 'pointerenter', x, y, Object.assign({ relatedTarget: previous || null }, mods));
+        pointerEvent(n, 'mouseenter', x, y, Object.assign({ relatedTarget: previous || null }, mods));
+      }
+      hovered = new WeakRef(el);
+    }
+    pointerEvent(el, 'pointermove', x, y, mods);
+    pointerEvent(el, 'mousemove', x, y, mods);
+  }
+
+  const CLICK_FOCUSABLE = 'input:not([type="hidden"]), textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [tabindex], iframe, summary';
+
+  function placeCaret(root, x, y) {
+    const doc = root.ownerDocument;
+    const sel = winOf(root).getSelection();
+    let range = null;
+    try { range = doc.caretRangeFromPoint ? doc.caretRangeFromPoint(x, y) : null; } catch (e) { range = null; }
+    if (!range || !root.contains(range.startContainer)) {
+      if (sel.rangeCount && root.contains(sel.anchorNode)) return; // keep the caret the editor already has
+      range = doc.createRange();
+      range.selectNodeContents(root);
+      range.collapse(false);
+    }
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  // Inside a frame from another site WebKit ignores focus() until a person has interacted
+  // with that frame. There the field Claude clicked is remembered instead, the page is told
+  // about it with focus events, and text is put in directly.
+  let virtualFocus = null;
+  function fireFocus(el, type, bubbles) {
+    try { el.dispatchEvent(new (winOf(el).FocusEvent)(type, { bubbles, composed: true, view: winOf(el) })); } catch (e) { /* ignore */ }
+  }
+  function setVirtualFocus(el) {
+    const previous = virtualFocus && virtualFocus.deref();
+    if (previous === el) return;
+    if (previous && previous.isConnected) { fireFocus(previous, 'focusout', true); fireFocus(previous, 'blur', false); }
+    virtualFocus = el ? new WeakRef(el) : null;
+    if (el) { fireFocus(el, 'focusin', true); fireFocus(el, 'focus', false); }
+  }
+
+  // What pressing the mouse button does by default: move focus and the caret.
+  function focusFromPointer(el, x, y) {
+    const doc = el.ownerDocument;
+    const target = closestComposed(el, (n) => n.matches(CLICK_FOCUSABLE) || n.isContentEditable);
+    const active = deepActive(doc);
+    if (target && !target.disabled) {
+      const focusEl = target.isContentEditable ? editableRoot(target) : target;
+      if (active !== focusEl) {
+        try { focusEl.focus({ preventScroll: true }); } catch (e) { /* not focusable after all */ }
+        setVirtualFocus(deepActive(doc) === focusEl ? null : focusEl);
+        if (isTextControl(focusEl) && SELECTABLE_INPUT_TYPES.has(focusEl.localName === 'textarea' ? '' : inputType(focusEl))) {
+          try { const n = focusEl.value.length; focusEl.setSelectionRange(n, n); } catch (e) { /* no selection API for this type */ }
+        }
+      }
+      if (focusEl.isContentEditable) placeCaret(focusEl, x, y);
+    } else {
+      setVirtualFocus(null);
+      if (active && active !== doc.body && active !== doc.documentElement && !containsComposed(active, el)) {
+        try { active.blur(); } catch (e) { /* nothing to blur */ }
+      }
+    }
+  }
+
+  function selectWordAt(el, x, y) {
+    if (isTextControl(el)) {
+      try {
+        const value = el.value;
+        const pos = el.selectionStart == null ? value.length : el.selectionStart;
+        let a = pos;
+        let b = pos;
+        while (a > 0 && /\S/.test(value[a - 1])) a--;
+        while (b < value.length && /\S/.test(value[b])) b++;
+        el.setSelectionRange(a, b);
+      } catch (e) { /* type without selection */ }
+      return;
+    }
+    const doc = el.ownerDocument;
+    const sel = winOf(el).getSelection();
+    try {
+      const range = doc.caretRangeFromPoint ? doc.caretRangeFromPoint(x, y) : null;
+      if (!range) return;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      sel.modify('move', 'backward', 'word');
+      sel.modify('extend', 'forward', 'word');
+    } catch (e) { /* selection not available here */ }
+  }
+
+  function selectBlockAt(el) {
+    if (isTextControl(el)) { try { el.select(); } catch (e) { /* ignore */ } return; }
+    const block = closestComposed(el, (n) => { const d = winOf(n).getComputedStyle(n).display; return !d.startsWith('inline') && d !== 'contents'; }) || el;
+    try {
+      const range = el.ownerDocument.createRange();
+      range.selectNodeContents(block);
+      const sel = winOf(el).getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (e) { /* ignore */ }
+  }
+
+  function click(p) {
+    const target = resolveTarget(p);
+    const mods = parseModifiers(p.modifiers);
+    const button = p.button === 'right' ? 2 : p.button === 'middle' ? 1 : 0;
+    const buttons = button === 2 ? 2 : button === 1 ? 4 : 1;
+    const count = Math.max(1, Math.min(Number(p.count) || 1, 3));
+    let el = target.el;
+    const { x, y } = target;
+    const notes = [];
+    if (target.note) notes.push(target.note);
+    let opened = null;
+    let prevented = false;
+
+    hoverTo(el, x, y, mods);
+    for (let i = 1; i <= count; i++) {
+      pointerEvent(el, 'pointerdown', x, y, Object.assign({ button, buttons }, mods));
+      const downAllowed = pointerEvent(el, 'mousedown', x, y, Object.assign({ button, buttons, detail: i }, mods));
+      if (downAllowed) focusFromPointer(el, x, y);
+      if (!el.isConnected) { // the page re-rendered under the pointer between press and release
+        const again = elementAtPoint(target.topX, target.topY).el;
+        if (again) el = again;
+      }
+      pointerEvent(el, 'pointerup', x, y, Object.assign({ button, buttons: 0 }, mods));
+      pointerEvent(el, 'mouseup', x, y, Object.assign({ button, buttons: 0, detail: i }, mods));
+      if (button === 2) {
+        pointerEvent(el, 'contextmenu', x, y, Object.assign({ button: 2, buttons: 0 }, mods));
+      } else if (button === 1) {
+        pointerEvent(el, 'auxclick', x, y, Object.assign({ button: 1, detail: i }, mods));
+      } else {
+        // Links that want a new tab or window: synthetic clicks cannot open one (the pop-up
+        // blocker wants a real user gesture), so the URL is handed to the extension instead.
+        const win = winOf(el);
+        const anchor = closestComposed(el, 'a[href], area[href]');
+        let guard = null;
+        if (anchor) {
+          const t = (anchor.getAttribute('target') || '').toLowerCase();
+          const elsewhere = (t && !['_self', '_top', '_parent'].includes(t)) || mods.metaKey;
+          if (elsewhere && /^https?:/i.test(anchor.href)) {
+            guard = (ev) => { if (!ev.defaultPrevented) { ev.preventDefault(); opened = anchor.href; } };
+            win.addEventListener('click', guard, { once: true });
+          }
+        }
+        const allowed = pointerEvent(el, 'click', x, y, Object.assign({ button: 0, buttons: 0, detail: i }, mods));
+        if (guard) win.removeEventListener('click', guard);
+        if (!allowed && !opened) prevented = true;
+        if (i === 2) { pointerEvent(el, 'dblclick', x, y, Object.assign({ detail: 2 }, mods)); selectWordAt(el, x, y); }
+        if (i === 3) selectBlockAt(el);
+      }
+    }
+
+    const control = closestComposed(target.refEl, 'select, input[type="file"]');
+    if (control && control.localName === 'select' && button === 0) {
+      notes.push('This is a native <select>: its menu cannot be opened by a synthetic click. Set it with form_input (ref, value = option text).');
+    } else if (control && button === 0) {
+      notes.push('This is a file input: its picker cannot be opened by a synthetic click. Use file_upload with this ref.');
+    }
+    if (button === 2) notes.push('Safari\'s own context menu does not open for synthetic clicks; only the page\'s "contextmenu" handlers ran.');
+
+    return { target: describe(target.refEl), x: Math.round(target.topX), y: Math.round(target.topY), opened, prevented, notes };
+  }
+
+  function hover(p) {
+    const target = resolveTarget(p);
+    hoverTo(target.el, target.x, target.y, parseModifiers(p.modifiers));
+    return {
+      target: describe(target.refEl), x: Math.round(target.topX), y: Math.round(target.topY),
+      notes: ['Mouse-over handlers ran. Styles that depend on CSS :hover do not change for a synthetic pointer.'].concat(target.note ? [target.note] : []),
+    };
+  }
+
+  // ------------------------------------------------------------------ scrolling
+
+  function scrollerFor(el, dx, dy) {
+    for (let n = el; n; n = parentOf(n)) {
+      if (n.nodeType !== 1) continue;
+      const doc = n.ownerDocument;
+      if (n === doc.documentElement || n === doc.body) {
+        const root = doc.scrollingElement || doc.documentElement;
+        const canY = root.scrollHeight - root.clientHeight > 1;
+        const canX = root.scrollWidth - root.clientWidth > 1;
+        if ((dy && canY) || (dx && canX) || winOf(n) === window) return root;
+        continue; // a frame that cannot scroll: keep climbing out of it
+      }
+      const cs = winOf(n).getComputedStyle(n);
+      const canY = /auto|scroll|overlay/.test(cs.overflowY) && n.scrollHeight - n.clientHeight > 1;
+      const canX = /auto|scroll|overlay/.test(cs.overflowX) && n.scrollWidth - n.clientWidth > 1;
+      if ((dy && canY) || (dx && canX)) return n;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function scroll(p) {
+    const dx = Number(p.dx) || 0;
+    const dy = Number(p.dy) || 0;
+    const target = resolveTarget(p);
+    let el = target.el;
+    const allowed = pointerEvent(el, 'wheel', target.x, target.y, { deltaX: dx, deltaY: dy, deltaMode: 0 });
+    let moved = { x: 0, y: 0 };
+    let scroller = null;
+    if (allowed) {
+      for (let i = 0; i < 12 && el; i++) {
+        scroller = scrollerFor(el, dx, dy);
+        const before = { x: scroller.scrollLeft, y: scroller.scrollTop };
+        scroller.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+        moved = { x: scroller.scrollLeft - before.x, y: scroller.scrollTop - before.y };
+        if (moved.x || moved.y) break;
+        const doc = scroller.ownerDocument;
+        const isRoot = scroller === (doc.scrollingElement || doc.documentElement);
+        if (isRoot && winOf(scroller) === window) break;
+        el = parentOf(isRoot ? doc.documentElement : scroller); // chain to the next scrollable ancestor
+      }
+    }
+    const root = document.scrollingElement || document.documentElement;
+    return {
+      moved,
+      handledByPage: !allowed,
+      inside: scroller && scroller !== root ? describe(scroller) : 'the page',
+      page: { x: Math.round(root.scrollLeft), y: Math.round(root.scrollTop), maxX: Math.max(0, root.scrollWidth - root.clientWidth), maxY: Math.max(0, root.scrollHeight - root.clientHeight) },
+    };
+  }
+
+  function scrollTo(p) {
+    const el = elementFor(p.ref);
+    el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    const box = boxOf(el);
+    const seen = clipToVisible(el, box);
+    const visible = seen.w > 0 && seen.h > 0;
+    const at = visible ? seen : box;
+    return { target: describe(el), x: Math.round(at.x + at.w / 2), y: Math.round(at.y + at.h / 2), visible };
+  }
+
+  // ------------------------------------------------------------------ keyboard and text
+
+  const KEY_ALIASES = {
+    enter: 'Enter', return: 'Enter', esc: 'Escape', escape: 'Escape', tab: 'Tab', space: ' ', spacebar: ' ', backspace: 'Backspace', delete: 'Delete', del: 'Delete',
+    up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight',
+    pageup: 'PageUp', pagedown: 'PageDown', page_up: 'PageUp', page_down: 'PageDown', home: 'Home', end: 'End', insert: 'Insert', plus: '+', minus: '-',
+  };
+  const NAMED_KEYS = {
+    Enter: ['Enter', 13], Escape: ['Escape', 27], Tab: ['Tab', 9], ' ': ['Space', 32], Backspace: ['Backspace', 8], Delete: ['Delete', 46],
+    ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
+    PageUp: ['PageUp', 33], PageDown: ['PageDown', 34], Home: ['Home', 36], End: ['End', 35], Insert: ['Insert', 45],
+  };
+  const PUNCTUATION = {
+    '-': ['Minus', 189], '=': ['Equal', 187], '[': ['BracketLeft', 219], ']': ['BracketRight', 221], '\\': ['Backslash', 220], ';': ['Semicolon', 186],
+    "'": ['Quote', 222], ',': ['Comma', 188], '.': ['Period', 190], '/': ['Slash', 191], '`': ['Backquote', 192],
+  };
+  const SHIFTED = {
+    '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9', ')': '0', '_': '-', '+': '=', '{': '[', '}': ']', '|': '\\',
+    ':': ';', '"': "'", '<': ',', '>': '.', '?': '/', '~': '`',
+  };
+
+  function keyInfo(key) {
+    if (NAMED_KEYS[key]) return { key, code: NAMED_KEYS[key][0], keyCode: NAMED_KEYS[key][1], printable: key === ' ' };
+    const f = /^F(\d{1,2})$/.exec(key);
+    if (f) return { key, code: key, keyCode: 111 + Number(f[1]), printable: false };
+    if ([...key].length !== 1) return { key, code: '', keyCode: 0, printable: false };
+    let shift = false;
+    let base = key;
+    if (SHIFTED[key]) { base = SHIFTED[key]; shift = true; }
+    if (/^[a-z]$/i.test(base)) return { key, code: 'Key' + base.toUpperCase(), keyCode: base.toUpperCase().charCodeAt(0), printable: true, shift: shift || (base !== base.toLowerCase()) };
+    if (/^[0-9]$/.test(base)) return { key, code: 'Digit' + base, keyCode: 48 + Number(base), printable: true, shift };
+    if (PUNCTUATION[base]) return { key, code: PUNCTUATION[base][0], keyCode: PUNCTUATION[base][1], printable: true, shift };
+    return { key, code: '', keyCode: 0, printable: true, shift: false };
+  }
+
+  function keyEvent(el, type, info, mods) {
+    const win = winOf(el);
+    const charCode = type === 'keypress' ? (info.key === 'Enter' ? 13 : info.key.codePointAt(0)) : 0;
+    const code = type === 'keypress' ? charCode : info.keyCode;
+    const ev = new win.KeyboardEvent(type, {
+      key: info.key, code: info.code, location: 0, repeat: false, bubbles: true, cancelable: true, composed: true, view: win,
+      ctrlKey: mods.ctrlKey, shiftKey: mods.shiftKey || !!info.shift, altKey: mods.altKey, metaKey: mods.metaKey,
+      keyCode: code, which: code, charCode,
+    });
+    return el.dispatchEvent(ev);
+  }
+
+  function execCommand(doc, command, value) {
+    try { return doc.execCommand(command, false, value == null ? null : value); } catch (e) { return false; }
+  }
+
+  function fireInput(el, inputType, data) {
+    const win = winOf(el);
+    el.dispatchEvent(new win.InputEvent('input', { bubbles: true, composed: true, inputType, data: data == null ? null : data }));
+  }
+
+  // Replace the selection in a text control without the editing commands (used when they refuse).
+  function spliceControl(el, text) {
+    const win = winOf(el);
+    try {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      if (start == null) throw new Error('no selection');
+      el.setRangeText(text, start, end, 'end');
+    } catch (e) {
+      const proto = el.localName === 'textarea' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, el.value + text);
+    }
+    fireInput(el, 'insertText', text);
+  }
+
+  function setWholeValue(el, value) {
+    const win = winOf(el);
+    const proto = el.localName === 'textarea' ? win.HTMLTextAreaElement.prototype : el.localName === 'select' ? win.HTMLSelectElement.prototype : win.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    fireInput(el, 'insertReplacementText', String(value));
+    el.dispatchEvent(new win.Event('change', { bubbles: true }));
+  }
+
+  // Insert text where the caret is. Returns how it went in, or '' when nothing accepts text.
+  function insertText(el, text) {
+    if (!el) return '';
+    const doc = el.ownerDocument;
+    if (isTextControl(el)) {
+      if (el.readOnly || el.disabled) return '';
+      const before = el.value;
+      if (execCommand(doc, 'insertText', text) && el.value !== before) return 'typed';
+      spliceControl(el, text);
+      return el.value !== before ? 'set' : '';
+    }
+    if (isEditable(el)) {
+      const root = editableRoot(el);
+      const before = root.textContent;
+      if (execCommand(doc, 'insertText', text) && root.textContent !== before) return 'typed';
+      // No real focus here (a frame from another site): insert at the caret directly.
+      try {
+        const sel = winOf(el).getSelection();
+        let range = sel.rangeCount ? sel.getRangeAt(0) : null;
+        if (!range || !root.contains(range.startContainer)) {
+          range = doc.createRange();
+          range.selectNodeContents(root);
+          range.collapse(false);
+        }
+        range.deleteContents();
+        const node = doc.createTextNode(text);
+        range.insertNode(node);
+        range.setStartAfter(node);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        fireInput(root, 'insertText', text);
+        return 'set';
+      } catch (e) {
+        return '';
+      }
+    }
+    return '';
+  }
+
+  function tabbables(doc) {
+    const list = Array.from(doc.querySelectorAll('a[href], area[href], button, input, select, textarea, summary, iframe, [tabindex], [contenteditable=""], [contenteditable="true"]'));
+    const usable = list.filter((el) => {
+      if (el.disabled || el.tabIndex < 0) return false;
+      if (el.localName === 'input' && inputType(el) === 'hidden') return false;
+      const cs = winOf(el).getComputedStyle(el);
+      if (cs.visibility === 'hidden') return false;
+      return el.getClientRects().length > 0;
+    });
+    const positive = usable.filter((el) => el.tabIndex > 0).sort((a, b) => a.tabIndex - b.tabIndex);
+    return positive.concat(usable.filter((el) => el.tabIndex === 0));
+  }
+
+  function moveFocus(doc, direction) {
+    const list = tabbables(doc);
+    if (!list.length) return;
+    const active = doc.activeElement;
+    let index = list.indexOf(active);
+    if (index < 0) {
+      // Start from where the focused node sits in document order.
+      index = direction > 0 ? -1 : list.length;
+      if (active && active !== doc.body) {
+        const after = list.findIndex((el) => active.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+        index = direction > 0 ? (after < 0 ? list.length : after) - 1 : (after < 0 ? list.length : after);
+      }
+    }
+    const next = list[(index + direction + list.length) % list.length];
+    try {
+      next.focus();
+      if (isTextControl(next)) next.select();
+    } catch (e) { /* could not focus */ }
+  }
+
+  function implicitSubmit(input) {
+    const form = input.form;
+    if (!form) return;
+    const submitter = Array.from(form.elements).find((e) => (e.localName === 'button' && (e.type === 'submit' || !e.getAttribute('type'))) || (e.localName === 'input' && ['submit', 'image'].includes(inputType(e))));
+    if (submitter) { if (!submitter.disabled) submitter.click(); return; }
+    const fields = Array.from(form.elements).filter((e) => e.localName === 'input' && TEXT_INPUT_TYPES.has(inputType(e)));
+    if (fields.length === 1) { if (form.requestSubmit) form.requestSubmit(); else form.submit(); }
+  }
+
+  function moveCaretInControl(el, key, mods) {
+    let start;
+    let end;
+    try { start = el.selectionStart; end = el.selectionEnd; } catch (e) { return; }
+    if (start == null) return;
+    const length = el.value.length;
+    const backward = el.selectionDirection === 'backward';
+    let focusPos = backward ? start : end;
+    const anchor = backward ? end : start;
+    const lineStart = (pos) => el.value.lastIndexOf('\n', pos - 1) + 1;
+    const lineEnd = (pos) => { const i = el.value.indexOf('\n', pos); return i < 0 ? length : i; };
+    const toLineEdge = mods.metaKey;
+    if (key === 'ArrowLeft') focusPos = toLineEdge ? lineStart(focusPos) : (!mods.shiftKey && start !== end ? start : Math.max(0, focusPos - 1));
+    else if (key === 'ArrowRight') focusPos = toLineEdge ? lineEnd(focusPos) : (!mods.shiftKey && start !== end ? end : Math.min(length, focusPos + 1));
+    else if (key === 'Home') focusPos = lineStart(focusPos);
+    else if (key === 'End') focusPos = lineEnd(focusPos);
+    else if (key === 'ArrowUp') {
+      if (el.localName === 'textarea' && !mods.metaKey) { const ls = lineStart(focusPos); if (ls === 0) focusPos = 0; else { const col = focusPos - ls; const ps = lineStart(ls - 1); focusPos = Math.min(ps + col, ls - 1); } } else focusPos = 0;
+    } else if (key === 'ArrowDown') {
+      if (el.localName === 'textarea' && !mods.metaKey) { const le = lineEnd(focusPos); if (le === length) focusPos = length; else { const col = focusPos - lineStart(focusPos); focusPos = Math.min(le + 1 + col, lineEnd(le + 1)); } } else focusPos = length;
+    }
+    try {
+      if (mods.shiftKey) el.setSelectionRange(Math.min(anchor, focusPos), Math.max(anchor, focusPos), focusPos < anchor ? 'backward' : 'forward');
+      else el.setSelectionRange(focusPos, focusPos);
+    } catch (e) { /* type without selection */ }
+  }
+
+  function scrollByKey(doc, key, mods) {
+    const root = doc.scrollingElement || doc.documentElement;
+    const page = Math.max(40, winOf(root).innerHeight * 0.9);
+    const map = {
+      ArrowDown: [0, 40], ArrowUp: [0, -40], ArrowLeft: [-40, 0], ArrowRight: [40, 0], PageDown: [0, page], PageUp: [0, -page],
+      ' ': [0, mods.shiftKey ? -page : page],
+    };
+    if (key === 'Home' || (key === 'ArrowUp' && mods.metaKey)) root.scrollTo({ top: 0, behavior: 'instant' });
+    else if (key === 'End' || (key === 'ArrowDown' && mods.metaKey)) root.scrollTo({ top: root.scrollHeight, behavior: 'instant' });
+    else if (map[key]) root.scrollBy({ left: map[key][0], top: map[key][1], behavior: 'instant' });
+  }
+
+  // What the key would do if the user pressed it. Returns a short note when the key cannot be honoured.
+  function defaultKeyAction(el, info, mods) {
+    const doc = el.ownerDocument;
+    const key = info.key;
+    const text = isTextControl(el);
+    const rich = isEditable(el);
+    const command = mods.metaKey || mods.ctrlKey;
+    const lower = key.toLowerCase();
+
+    if (command && !mods.altKey) {
+      if (lower === 'a') { if (text) { try { el.select(); } catch (e) { /* ignore */ } } else execCommand(doc, 'selectAll'); return ''; }
+      if (lower === 'z') { execCommand(doc, mods.shiftKey ? 'redo' : 'undo'); return ''; }
+      if (lower === 'y') { execCommand(doc, 'redo'); return ''; }
+      if (lower === 'c' || lower === 'x') { return execCommand(doc, lower === 'c' ? 'copy' : 'cut') ? '' : 'Safari did not allow the clipboard command without a real key press.'; }
+      if (lower === 'v') return 'Paste cannot be triggered from a script. Use the "type" action or form_input to enter the text instead.';
+      if (lower === 'b' && rich) { execCommand(doc, 'bold'); return ''; }
+      if (lower === 'i' && rich) { execCommand(doc, 'italic'); return ''; }
+      if (lower === 'u' && rich) { execCommand(doc, 'underline'); return ''; }
+      if (key === 'Backspace' && (text || rich)) {
+        if (rich) { try { winOf(el).getSelection().modify('extend', 'backward', 'lineboundary'); } catch (e) { /* ignore */ } execCommand(doc, 'delete'); }
+        else { try { const pos = el.selectionStart; const ls = el.value.lastIndexOf('\n', pos - 1) + 1; el.setSelectionRange(ls, el.selectionEnd); } catch (e) { /* ignore */ } if (!execCommand(doc, 'delete')) spliceControl(el, ''); }
+        return '';
+      }
+      if (!key.startsWith('Arrow') && key !== 'Enter') return ''; // other shortcuts belong to the page's own handlers
+    }
+
+    switch (key) {
+      case 'Enter':
+        if (el.localName === 'textarea') { if (!execCommand(doc, 'insertLineBreak')) insertText(el, '\n'); return ''; }
+        if (rich) { execCommand(doc, mods.shiftKey ? 'insertLineBreak' : 'insertParagraph'); return ''; }
+        if (el.localName === 'input') { const t = inputType(el); if (t === 'checkbox' || t === 'radio' || t === 'file') return ''; if (['button', 'submit', 'reset', 'image'].includes(t)) { el.click(); return ''; } implicitSubmit(el); return ''; }
+        if (el.localName === 'button' || el.localName === 'summary' || (el.localName === 'a' && el.hasAttribute('href')) || ['button', 'link', 'menuitem', 'tab', 'option'].includes(el.getAttribute('role'))) { el.click(); return ''; }
+        return '';
+      case ' ':
+        if (text || rich) { insertText(el, ' '); return ''; }
+        if (el.localName === 'button' || el.localName === 'summary' || (el.localName === 'input' && ['checkbox', 'radio', 'button', 'submit', 'reset'].includes(inputType(el))) || ['button', 'checkbox', 'switch', 'radio', 'tab', 'menuitem'].includes(el.getAttribute('role'))) { el.click(); return ''; }
+        if (el.localName === 'select') return 'A native <select> menu cannot be opened by a synthetic key press. Use form_input.';
+        scrollByKey(doc, key, mods);
+        return '';
+      case 'Tab':
+        moveFocus(doc, mods.shiftKey ? -1 : 1);
+        return '';
+      case 'Backspace':
+      case 'Delete': {
+        if (!text && !rich) return '';
+        const forward = key === 'Delete';
+        if (mods.altKey) {
+          if (rich) { try { winOf(el).getSelection().modify('extend', forward ? 'forward' : 'backward', 'word'); } catch (e) { /* ignore */ } }
+          else { try { const v = el.value; let a = el.selectionStart; let b = el.selectionEnd; if (a === b) { if (forward) { while (b < v.length && /\s/.test(v[b])) b++; while (b < v.length && /\S/.test(v[b])) b++; } else { while (a > 0 && /\s/.test(v[a - 1])) a--; while (a > 0 && /\S/.test(v[a - 1])) a--; } el.setSelectionRange(a, b); } } catch (e) { /* ignore */ } }
+        }
+        if (!execCommand(doc, forward ? 'forwardDelete' : 'delete') && text) {
+          try {
+            let a = el.selectionStart; let b = el.selectionEnd;
+            if (a === b) { if (forward) b = Math.min(el.value.length, b + 1); else a = Math.max(0, a - 1); }
+            el.setRangeText('', a, b, 'end');
+            fireInput(el, forward ? 'deleteContentForward' : 'deleteContentBackward', null);
+          } catch (e) { /* type without selection */ }
+        }
+        return '';
+      }
+      case 'ArrowLeft': case 'ArrowRight': case 'ArrowUp': case 'ArrowDown': case 'Home': case 'End': case 'PageUp': case 'PageDown': {
+        if (text && key !== 'PageUp' && key !== 'PageDown') { moveCaretInControl(el, key, mods); return ''; }
+        if (rich) {
+          const sel = winOf(el).getSelection();
+          const alter = mods.shiftKey ? 'extend' : 'move';
+          const table = {
+            ArrowLeft: ['backward', mods.metaKey ? 'lineboundary' : mods.altKey ? 'word' : 'character'], ArrowRight: ['forward', mods.metaKey ? 'lineboundary' : mods.altKey ? 'word' : 'character'],
+            ArrowUp: ['backward', mods.metaKey ? 'documentboundary' : 'line'], ArrowDown: ['forward', mods.metaKey ? 'documentboundary' : 'line'],
+            Home: ['backward', 'lineboundary'], End: ['forward', 'lineboundary'], PageUp: ['backward', 'paragraph'], PageDown: ['forward', 'paragraph'],
+          };
+          try { sel.modify(alter, table[key][0], table[key][1]); } catch (e) { /* ignore */ }
+          return '';
+        }
+        if (el.localName === 'select' && (key === 'ArrowUp' || key === 'ArrowDown')) {
+          const next = el.selectedIndex + (key === 'ArrowDown' ? 1 : -1);
+          if (next >= 0 && next < el.options.length && !el.options[next].disabled) { el.selectedIndex = next; fireInput(el, 'insertReplacementText', el.value); el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true })); }
+          return '';
+        }
+        if (el.localName === 'input' && inputType(el) === 'radio' && key.startsWith('Arrow')) {
+          const group = Array.from(doc.querySelectorAll('input[type="radio"]')).filter((r) => r.name === el.name && r.form === el.form && !r.disabled);
+          const next = group[(group.indexOf(el) + (key === 'ArrowDown' || key === 'ArrowRight' ? 1 : -1) + group.length) % group.length];
+          if (next && next !== el) { next.focus(); next.click(); }
+          return '';
+        }
+        if (el.localName === 'input' && ['range', 'number'].includes(inputType(el)) && key.startsWith('Arrow')) {
+          try { if (key === 'ArrowUp' || key === 'ArrowRight') el.stepUp(); else el.stepDown(); fireInput(el, 'insertReplacementText', el.value); el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true })); } catch (e) { /* no step */ }
+          return '';
+        }
+        scrollByKey(doc, key, mods);
+        return '';
+      }
+      case 'Escape': {
+        const dialog = Array.from(doc.querySelectorAll('dialog[open]')).pop();
+        if (dialog && dialog.matches(':modal')) {
+          const cancel = new (winOf(el).Event)('cancel', { cancelable: true });
+          if (dialog.dispatchEvent(cancel)) dialog.close();
+        }
+        return '';
+      }
+      default:
+        if (info.printable && !command && (text || rich)) insertText(el, key);
+        return '';
+    }
+  }
+
+  function focusedTarget() {
+    const active = deepActive(document);
+    if (active && active.nodeType === 1 && active !== document.body && active !== document.documentElement) return active;
+    const remembered = virtualFocus && virtualFocus.deref();
+    if (remembered && remembered.isConnected) return remembered;
+    if (active && active.nodeType === 1) return active;
+    return document.body || document.documentElement;
+  }
+
+  function pressOne(chord) {
+    const parts = chord.split('+').map((s) => s.trim());
+    // "+" itself as a key: "cmd++" or "+".
+    let keyPart = parts.pop();
+    if (keyPart === '' && chord.endsWith('+')) keyPart = '+';
+    const mods = parseModifiers(parts.join('+'));
+    let key = KEY_ALIASES[keyPart.toLowerCase()] || keyPart;
+    if (/^f\d{1,2}$/i.test(key)) key = key.toUpperCase();
+    if ([...key].length > 1 && !NAMED_KEYS[key] && !/^F\d{1,2}$/.test(key)) {
+      const known = Object.keys(NAMED_KEYS).find((k) => k.toLowerCase() === key.toLowerCase());
+      if (!known) throw new Error(`Unknown key "${keyPart}". Use names like Enter, Tab, Escape, Backspace, ArrowDown, PageDown, or chords like cmd+a.`);
+      key = known;
+    }
+    if ([...key].length === 1 && mods.shiftKey && /[a-z]/.test(key)) key = key.toUpperCase();
+    const info = keyInfo(key);
+    const el = focusedTarget();
+    let note = '';
+    const allowed = keyEvent(el, 'keydown', info, mods);
+    if (allowed) {
+      if ((info.printable || key === 'Enter') && !mods.metaKey && !mods.ctrlKey) keyEvent(el, 'keypress', info, mods);
+      note = defaultKeyAction(el, info, mods) || '';
+    }
+    keyEvent(el.isConnected ? el : focusedTarget(), 'keyup', info, mods);
+    return note;
+  }
+
+  function focusElsewhere() {
+    const active = deepActive(document);
+    if (isForeignFrame(active)) throw new Elsewhere(tokenFor(active));
+  }
+
+  function key(p) {
+    focusElsewhere();
+    const sequence = collapse(p.keys || '').split(' ').filter(Boolean);
+    if (!sequence.length) throw new Error('The key action needs "text": a key or chord such as "Enter" or "cmd+a".');
+    const repeat = Math.max(1, Math.min(Number(p.repeat) || 1, 100));
+    const notes = new Set();
+    for (let r = 0; r < repeat; r++) {
+      for (const chord of sequence) {
+        const note = pressOne(chord);
+        if (note) notes.add(note);
+      }
+    }
+    return { pressed: sequence.join(' ') + (repeat > 1 ? ` x${repeat}` : ''), focus: describe(focusedTarget()), notes: Array.from(notes) };
+  }
+
+  function type(p) {
+    const text = String(p.text == null ? '' : p.text);
+    if (!text) throw new Error('The type action needs non-empty "text".');
+    focusElsewhere();
+    const start = focusedTarget();
+    const noMods = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+    const notes = [];
+
+    if (start.localName === 'input' && WHOLE_VALUE_TYPES.has(inputType(start))) {
+      setWholeValue(start, text);
+      return { typed: text.length, into: describe(start), value: start.value, notes: start.value === text ? [] : [`This ${inputType(start)} field did not accept "${clip(text, 40)}" as a value.`] };
+    }
+
+    let inserted = 0;
+    let method = '';
+    for (const ch of Array.from(text.replace(/\r\n?/g, '\n'))) {
+      if (ch === '\n') { pressOne('Enter'); inserted++; continue; }
+      if (ch === '\t') { pressOne('Tab'); inserted++; continue; }
+      const el = focusedTarget();
+      const info = keyInfo(ch);
+      const allowed = keyEvent(el, 'keydown', info, noMods);
+      if (allowed) {
+        keyEvent(el, 'keypress', info, noMods);
+        const how = insertText(focusedTarget(), ch);
+        if (how) { inserted++; method = method || how; }
+      }
+      keyEvent(el.isConnected ? el : focusedTarget(), 'keyup', info, noMods);
+    }
+    const target = focusedTarget();
+    const accepts = isTextControl(start) || isEditable(start);
+    if (!accepts) notes.push('No text field was focused, so the keys went to the page itself (useful for page shortcuts, but nothing was inserted). Click a field first.');
+    else if (inserted < Array.from(text).length) notes.push('The page blocked or ignored some of the keystrokes.');
+    const result = { typed: inserted, into: describe(start), notes };
+    if (isTextControl(target) && !isSensitive(target)) result.value = clip(target.value, 200);
+    return result;
+  }
+
+  // ------------------------------------------------------------------ drag
+
+  function drag(p) {
+    const from = resolveTarget({ point: p.from });
+    const mods = parseModifiers(p.modifiers);
+    const steps = 8;
+    const notes = [];
+    hoverTo(from.el, from.x, from.y, mods);
+    pointerEvent(from.el, 'pointerdown', from.x, from.y, Object.assign({ button: 0, buttons: 1 }, mods));
+    const downAllowed = pointerEvent(from.el, 'mousedown', from.x, from.y, Object.assign({ button: 0, buttons: 1, detail: 1 }, mods));
+    if (downAllowed) focusFromPointer(from.el, from.x, from.y);
+
+    const source = closestComposed(from.el, (n) => n.draggable === true);
+    let transfer = null;
+    let native = false;
+    if (source && downAllowed) {
+      try {
+        transfer = new DataTransfer();
+        native = pointerEvent(source, 'dragstart', from.x, from.y, Object.assign({ dataTransfer: transfer, buttons: 1 }, mods));
+      } catch (e) { native = false; }
+    }
+
+    let last = from;
+    let accepted = false;
+    for (let i = 1; i <= steps; i++) {
+      const tx = p.from[0] + ((p.to[0] - p.from[0]) * i) / steps;
+      const ty = p.from[1] + ((p.to[1] - p.from[1]) * i) / steps;
+      const at = elementAtPoint(Math.max(0, Math.min(tx, window.innerWidth - 1)), Math.max(0, Math.min(ty, window.innerHeight - 1)));
+      if (!at.el) continue;
+      if (native) {
+        if (at.el !== last.el) pointerEvent(at.el, 'dragenter', at.x, at.y, Object.assign({ dataTransfer: transfer, buttons: 1 }, mods));
+        pointerEvent(source, 'drag', at.x, at.y, Object.assign({ dataTransfer: transfer, buttons: 1 }, mods));
+        accepted = !pointerEvent(at.el, 'dragover', at.x, at.y, Object.assign({ dataTransfer: transfer, buttons: 1 }, mods));
+        if (at.el !== last.el && last.el.isConnected) pointerEvent(last.el, 'dragleave', at.x, at.y, Object.assign({ dataTransfer: transfer, buttons: 1 }, mods));
+      } else {
+        hoverTo(at.el, at.x, at.y, Object.assign({ buttons: 1 }, mods));
+      }
+      last = at;
+    }
+    if (native) {
+      if (accepted) pointerEvent(last.el, 'drop', last.x, last.y, Object.assign({ dataTransfer: transfer }, mods));
+      else notes.push('The element under the release point did not accept the drop.');
+      pointerEvent(source.isConnected ? source : last.el, 'dragend', last.x, last.y, Object.assign({ dataTransfer: transfer }, mods));
+    }
+    pointerEvent(last.el, 'pointerup', last.x, last.y, Object.assign({ button: 0, buttons: 0 }, mods));
+    pointerEvent(last.el, 'mouseup', last.x, last.y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
+    return { from: describe(from.el), to: describe(last.el), htmlDragAndDrop: native, notes };
+  }
+
+  // ------------------------------------------------------------------ forms
+
+  function formInput(p) {
+    const el = elementFor(p.ref);
+    const win = winOf(el);
+    const value = p.value;
+    const tag = el.localName;
+    if (el.disabled) throw new Error(`${describe(el)} is disabled.`);
+
+    if (tag === 'select') {
+      const wanted = Array.isArray(value) ? value.map(String) : [String(value)];
+      const options = Array.from(el.options);
+      const pick = (w) => options.find((o) => o.value === w) || options.find((o) => collapse(o.textContent) === collapse(w)) ||
+        options.find((o) => collapse(o.textContent).toLowerCase() === collapse(w).toLowerCase()) || options.find((o) => collapse(o.textContent).toLowerCase().includes(collapse(w).toLowerCase()));
+      const chosen = wanted.map(pick);
+      if (chosen.some((o) => !o)) {
+        throw new Error(`No option matches ${quote(wanted[chosen.findIndex((o) => !o)])}. Options: ${options.slice(0, 40).map((o) => quote(collapse(o.textContent))).join(', ')}`);
+      }
+      if (el.multiple) for (const o of options) o.selected = chosen.includes(o);
+      else el.selectedIndex = options.indexOf(chosen[0]);
+      fireInput(el, 'insertReplacementText', el.value);
+      el.dispatchEvent(new win.Event('change', { bubbles: true }));
+      return { target: describe(el), now: Array.from(el.selectedOptions).map((o) => collapse(o.textContent)).join(', ') };
+    }
+
+    if (tag === 'input' && (inputType(el) === 'checkbox' || inputType(el) === 'radio')) {
+      const want = typeof value === 'string' ? !/^(false|0|off|no|unchecked|)$/i.test(value.trim()) : !!value;
+      if (el.checked !== want) {
+        if (inputType(el) === 'radio' && !want) throw new Error('A radio button cannot be unchecked directly; check another one in its group.');
+        el.click();
+      }
+      return { target: describe(el), now: el.checked ? 'checked' : 'unchecked' };
+    }
+
+    const roleAttr = el.getAttribute('role');
+    if ((roleAttr === 'checkbox' || roleAttr === 'switch') && typeof value === 'boolean') {
+      const current = el.getAttribute('aria-checked') === 'true';
+      if (current !== value) el.click();
+      return { target: describe(el), now: el.getAttribute('aria-checked') === 'true' ? 'checked' : 'unchecked' };
+    }
+
+    if (tag === 'input' && inputType(el) === 'file') throw new Error('This is a file input. Use file_upload with this ref.');
+
+    if (tag === 'input' && WHOLE_VALUE_TYPES.has(inputType(el))) {
+      try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      setWholeValue(el, String(value));
+      if (el.value !== String(value) && inputType(el) !== 'color') throw new Error(`The ${inputType(el)} field did not accept ${quote(String(value))} (it now holds ${quote(el.value)}).`);
+      return { target: describe(el), now: el.value };
+    }
+
+    if (isTextControl(el)) {
+      if (el.readOnly) throw new Error(`${describe(el)} is read-only.`);
+      const textValue = String(value);
+      try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      try { el.select(); } catch (e) { /* ignore */ }
+      const doc = el.ownerDocument;
+      let done = false;
+      if (textValue === '') done = (el.value === '') || (execCommand(doc, 'delete') && el.value === '');
+      else done = execCommand(doc, 'insertText', textValue) && el.value === textValue;
+      if (!done) {
+        const proto = tag === 'textarea' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, textValue);
+        fireInput(el, 'insertReplacementText', textValue);
+      }
+      el.dispatchEvent(new win.Event('change', { bubbles: true }));
+      const out = { target: describe(el) };
+      if (el.value !== textValue) out.note = `The field now holds ${isSensitive(el) ? 'a different value' : quote(clip(el.value, 80))}: the page may have reformatted or limited the input.`;
+      else out.now = isSensitive(el) ? '[hidden]' : clip(el.value, 120);
+      return out;
+    }
+
+    if (isEditable(el)) {
+      const root = editableRoot(el);
+      try { root.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      const range = el.ownerDocument.createRange();
+      range.selectNodeContents(root);
+      const sel = win.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const textValue = String(value);
+      const ok = textValue === '' ? execCommand(el.ownerDocument, 'delete') : execCommand(el.ownerDocument, 'insertText', textValue);
+      if (!ok) throw new Error('The editor did not accept the text.');
+      return { target: describe(root), now: clip(collapse(root.innerText), 120) };
+    }
+
+    throw new Error(`${describe(el)} is not a form control. Click it instead, or pick the input inside it with find.`);
+  }
+
+  // ------------------------------------------------------------------ files
+
+  const uploads = new Map(); // upload id -> { name, type, parts: [] }
+
+  function uploadChunk(p) {
+    let entry = uploads.get(p.id);
+    if (!entry) { entry = { name: p.name, type: p.type || 'application/octet-stream', parts: [] }; uploads.set(p.id, entry); }
+    const binary = atob(p.data);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    entry.parts.push(bytes);
+    return { received: entry.parts.length };
+  }
+
+  function uploadCommit(p) {
+    const files = [];
+    for (const id of p.ids || []) {
+      const entry = uploads.get(id);
+      uploads.delete(id);
+      if (!entry) throw new Error('The upload data did not arrive in the page; try again.');
+      files.push(new File(entry.parts, entry.name, { type: entry.type, lastModified: Date.now() }));
+    }
+    if (!files.length) throw new Error('No files to upload.');
+    const target = p.ref ? { el: elementFor(p.ref) } : resolveTarget({ point: p.point });
+    const el = target.el;
+    const win = winOf(el);
+
+    let input = null;
+    if (el.localName === 'input' && inputType(el) === 'file') input = el;
+    if (!input && el.localName === 'label' && el.control && el.control.localName === 'input' && inputType(el.control) === 'file') input = el.control;
+    if (!input) input = el.querySelector && el.querySelector('input[type="file"]');
+    if (!input) {
+      const label = closestComposed(el, 'label');
+      if (label && label.control && inputType(label.control) === 'file') input = label.control;
+    }
+    if (!input) {
+      // A styled button next to a hidden input: look a few levels up for exactly one file input.
+      let scope = el.parentElement;
+      for (let i = 0; i < 4 && scope && !input; i++, scope = scope.parentElement) {
+        const found = scope.querySelectorAll('input[type="file"]');
+        if (found.length === 1) input = found[0];
+        else if (found.length > 1) break;
+      }
+    }
+
+    const transfer = new win.DataTransfer();
+    if (input) {
+      if (input.disabled) throw new Error('That file input is disabled.');
+      if (!input.multiple && files.length > 1) throw new Error('That file input takes one file; you gave ' + files.length + '.');
+      for (const f of files) transfer.items.add(f);
+      input.files = transfer.files;
+      input.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
+      input.dispatchEvent(new win.Event('change', { bubbles: true }));
+      return { how: 'file input', target: describe(input), files: Array.from(input.files).map((f) => `${f.name} (${f.size} bytes)`) };
+    }
+
+    // No file input: treat the element as a drop zone.
+    for (const f of files) transfer.items.add(f);
+    const box = boxOf(el);
+    const o = frameOffset(el);
+    const x = box.x + box.w / 2 - o.x;
+    const y = box.y + box.h / 2 - o.y;
+    pointerEvent(el, 'dragenter', x, y, { dataTransfer: transfer });
+    const accepted = !pointerEvent(el, 'dragover', x, y, { dataTransfer: transfer });
+    if (!accepted) {
+      pointerEvent(el, 'dragleave', x, y, { dataTransfer: transfer });
+      throw new Error(`${describe(el)} is not a file input and did not accept a dropped file. Find the page's <input type="file"> (find "file" or read_page) and pass its ref.`);
+    }
+    pointerEvent(el, 'drop', x, y, { dataTransfer: transfer });
+    return { how: 'drop', target: describe(el), files: files.map((f) => `${f.name} (${f.size} bytes)`) };
+  }
+
+  // ------------------------------------------------------------------ the "Claude is here" marker
+
+  const overlay = { host: null, root: null, label: null, shown: false };
+
+  function ensureOverlay() {
+    if (overlay.host && overlay.host.isConnected) return;
+    const host = document.createElement('claufari-marker');
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'all: initial !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important; pointer-events: none !important; display: block !important;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = `
+      .frame { position: fixed; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 3px rgba(255, 138, 61, 0.95), inset 0 0 22px 2px rgba(255, 138, 61, 0.35); }
+      .pill { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); pointer-events: auto; display: flex; align-items: center; gap: 10px;
+        font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: #fff; background: rgba(28, 30, 38, 0.92);
+        border: 1px solid rgba(255, 138, 61, 0.9); border-radius: 999px; padding: 7px 8px 7px 14px; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35); white-space: nowrap; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: #ff8a3d; }
+      button { all: unset; cursor: pointer; font: 600 12px/1 -apple-system, BlinkMacSystemFont, sans-serif; color: #1c1e26; background: #ff8a3d; border-radius: 999px; padding: 6px 12px; }
+      button:hover { background: #ffa566; }
+      .stopped .frame { box-shadow: inset 0 0 0 3px rgba(150, 150, 160, 0.9); }
+      .stopped .dot { background: #9a9aa6; }
+    `;
+    const wrap = document.createElement('div');
+    const frame = document.createElement('div');
+    frame.className = 'frame';
+    const pill = document.createElement('div');
+    pill.className = 'pill';
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    const label = document.createElement('span');
+    label.textContent = 'Claude is using this tab';
+    const stop = document.createElement('button');
+    stop.type = 'button';
+    stop.textContent = 'Stop';
+    // Only a real click from the person at the Mac counts: synthetic events (including
+    // Claude's own, and anything the page dispatches) are not trusted.
+    stop.addEventListener('click', (ev) => {
+      if (!ev.isTrusted) return;
+      ev.stopPropagation();
+      label.textContent = 'Stopping\u2026';
+      try { B.runtime.sendMessage({ type: 'cis-stop' }); } catch (e) { /* background unreachable */ }
+    });
+    pill.append(dot, label, stop);
+    wrap.append(frame, pill);
+    root.append(style, wrap);
+    overlay.host = host;
+    overlay.root = wrap;
+    overlay.label = label;
+    overlay.stop = stop;
+    (document.documentElement || document).appendChild(host);
+  }
+
+  function setOverlay(p) {
+    const mode = (p && p.mode) || 'show';
+    if (mode === 'remove') {
+      if (overlay.host) overlay.host.remove();
+      overlay.host = null;
+      overlay.shown = false;
+      return { shown: false };
+    }
+    if (mode === 'hide') {
+      if (overlay.host) overlay.host.style.setProperty('display', 'none', 'important');
+      return { shown: false };
+    }
+    ensureOverlay();
+    overlay.host.style.setProperty('display', 'block', 'important');
+    overlay.shown = true;
+    const stopped = !!(p && p.stopped);
+    overlay.root.className = stopped ? 'stopped' : '';
+    overlay.label.textContent = stopped ? 'Claude is stopped (resume from the toolbar button)' : (p && p.label) || 'Claude is using this tab';
+    overlay.stop.style.display = stopped ? 'none' : '';
+    return { shown: true };
+  }
+
+  // ------------------------------------------------------------------ page facts
+
+  function info() {
+    const root = document.scrollingElement || document.documentElement;
+    return {
+      url: location.href,
+      title: document.title,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dpr: window.devicePixelRatio || 1,
+      scrollX: Math.round(window.scrollX),
+      scrollY: Math.round(window.scrollY),
+      pageWidth: root ? root.scrollWidth : 0,
+      pageHeight: root ? root.scrollHeight : 0,
+      readyState: document.readyState,
+      visibility: document.visibilityState,
+      focused: document.hasFocus(),
+      foreignFrames: Array.from(document.querySelectorAll('iframe, frame')).filter(isForeignFrame).length,
+    };
+  }
+
+  function locate(p) {
+    const target = resolveTarget(p);
+    return { target: describe(target.refEl) };
+  }
+
+  function boxFor(p) {
+    const el = elementFor(p.ref);
+    const box = boxOf(el);
+    return { target: describe(el), x: box.x, y: box.y, w: box.w, h: box.h, visible: inViewport(box) };
+  }
+
+  const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor,
+    locate, listFrames, frameToken, setFrame, frameOrigin };
+
+  globalThis.__cis = {
+    version: VERSION,
+    call(method, params) {
+      try {
+        const fn = methods[method];
+        if (!fn) return { __cisError: `Unknown page method "${method}".` };
+        navigationExpected = false;
+        const value = fn(params || {});
+        const out = { ok: value === undefined ? null : value };
+        if (takeNavigationHint()) out.navigating = true;
+        return out;
+      } catch (e) {
+        if (e instanceof Elsewhere) return { cross: { token: e.token, x: e.x, y: e.y } };
+        return { __cisError: (e && e.message) || String(e) };
+      }
+    },
+  };
+})();

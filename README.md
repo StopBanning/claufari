@@ -1,0 +1,149 @@
+# Claufari
+
+Lets Claude drive your real Safari on a Mac, with your sign-ins, through a Safari web
+extension and a local MCP server. The tools are named like the ones in Claude in Chrome,
+so Claude uses Safari the way it already uses Chrome.
+
+Unofficial. Not made by, or affiliated with, Anthropic or Apple. "Claude" is Anthropic's
+trademark.
+
+![Claude reading a Wikipedia page in Safari](docs/real-safari-wikipedia.jpg)
+
+## Status, honestly
+
+- **Experimental.** Written in an evening (27 Nov 2026), almost entirely by Claude under
+  one person's direction, and used on one Mac: macOS 27.2.1, Safari 27.2, Apple silicon.
+- **Not the first.** Several projects did this earlier and are further along. Look at them
+  before choosing this one:
+  - [achiya-automation/safari-mcp](https://github.com/achiya-automation/safari-mcp): the
+    largest; AppleScript plus an optional extension, real OS-level clicks, one-command install.
+  - [Epistates/MCPSafari](https://github.com/Epistates/MCPSafari): extension-based, signed
+    releases through Homebrew, Safari profiles.
+  - [chriscantu/claude-safari-extension](https://github.com/chriscantu/claude-safari-extension),
+    [KLon777/claude-in-safari](https://github.com/KLon777/claude-in-safari),
+    [morphqdd/safari-claude](https://github.com/morphqdd/safari-claude) and
+    [Yutianworkshop/background-safari-mcp](https://github.com/Yutianworkshop/background-safari-mcp):
+    the same idea with different trade-offs.
+  - Apple's own `safaridriver --mcp` (Safari 27): a separate automation session without
+    your sign-ins.
+- **No real clicks yet.** Pointer and key events are synthesized inside the page
+  (`isTrusted` is false). Sites that insist on a genuine user gesture will not respond.
+  Some of the projects above have a real-click path; this one does not.
+
+## What it does
+
+An MCP server with these tools: `navigate`, `computer`, `read_page`, `find`, `form_input`,
+`get_page_text`, `javascript_tool`, `tabs_context`, `tabs_create`, `tabs_close`,
+`read_console_messages`, `read_network_requests`, `resize_window`, `file_upload`,
+`upload_image`, `gif_creator`, `browser_batch`, `browser_dialogs`, `safari_status`.
+
+- Claude works in its own Safari window, in the background. It never takes focus and works
+  while Safari is hidden.
+- Claude sees only its own tabs, plus tabs you share from the toolbar button. Each Claude
+  session gets its own window, which closes when the session ends.
+- A tab Claude is using has an orange outline and a Stop button. Stop reacts only to a real
+  click and pauses everything until you resume from the toolbar button.
+- `read_page` and `find` reach into shadow DOM and into frames, including frames embedded
+  from other sites.
+- Pages in a hidden window keep running: Safari freezes timers, animation frames and CSS
+  animations there, and a small in-page layer restores them.
+- `confirm()` and `prompt()` are answered Cancel unless Claude first asks for OK with
+  `browser_dialogs`. Password and card fields never show their values.
+
+## Install
+
+You need macOS with Safari, Node, the Xcode Command Line Tools, and a code-signing
+identity of type "Apple Development" in your keychain (a free Apple ID can create one in
+Xcode's account settings). Without one the build is signed ad hoc, and Safari then needs
+Developer > "Allow unsigned extensions" switched on after every launch.
+
+```
+git clone https://github.com/StopBanning/claufari.git
+cd claufari
+scripts/install.sh
+claude mcp add claufari -s user -- node "$HOME/Applications/Claufari.app/Contents/Resources/server/mcp-server.js"
+```
+
+Then, in Safari > Settings > Extensions, tick **Claufari** and choose which websites it may
+use. Start a new Claude session; the tools appear as `mcp__claufari__*`.
+
+`scripts/install.sh` creates a random secret for this Mac in
+`~/Library/Application Support/Claufari/config.json` and builds it into the extension, so
+only your extension and your bridge can talk to each other. Optional settings in that
+file: `"keepAlive": false` turns off the hidden-page layer; `"keepWindows": true` leaves
+Claude's windows open when sessions end.
+
+## How it fits together
+
+```
+Claude session ── stdio ──> server/mcp-server.js ─┐
+Claude session ── stdio ──> server/mcp-server.js ─┼─ unix socket ─> server/hub.js
+                                                  ┘                     ▲
+                              WebSocket on 127.0.0.1, both sides prove  │
+                              they hold the secret made on this Mac     │
+                                                                        │
+                    Safari ── Claufari web extension ───────────────────┘
+                                 background page  → tabs, windows, screenshots, network log
+                                 content.js       → reading the page, synthesized input
+                                 page-hook.js     → console log, dialogs, hidden-page layer
+```
+
+- `server/` is plain Node with no dependencies. The hub starts on demand and exits ten
+  minutes after the last Claude session leaves.
+- `extension/` is a Manifest V2 web extension with a persistent background page.
+- `app/` is the small Mac app Safari requires every extension to live in.
+  `scripts/build-app.sh` builds and signs it with the Command Line Tools alone.
+
+## Limits
+
+- Pointer and key events are synthesized. Text entry uses the browser's own editing
+  commands, so `input` events are genuine. Native pop-ups do not open: use `form_input`
+  for `<select>` and `file_upload` for file inputs. Pop-up windows, clipboard writes,
+  sound autoplay and passkeys will not fire.
+- On sites with a strict content security policy, `javascript_tool` runs in the
+  extension's isolated world (same DOM, no page variables) and says so.
+- Inside a frame from another site, Safari refuses keyboard focus until a person has
+  interacted with the frame. Text is inserted directly there; `javascript_tool` runs in
+  the top page only.
+- CSS `:hover` does not change for the synthetic pointer; mouse-over handlers do run.
+- Console and network logs start when a tab enters Claude's scope.
+- Anything Claude does in Safari, it does as you. Text on a web page can try to instruct
+  the model. Use a client that asks before sensitive actions.
+
+## Tests
+
+```
+scripts/build-rig.sh     # once: builds the WebKit harness
+node test/e2e.js         # 151 checks in the harness; touches nothing in Safari
+node test/live.js        # 55 checks in your real Safari, in its own background window
+node test/call.js <tool> '<json>' ...   # one-off calls
+```
+
+`test/rig` is a small WebKit host that loads the extension through the same
+`WKWebExtension` layer Safari uses, parked off screen and never activated.
+`test/probe` measures what WebKit allows an extension to do.
+
+## Uninstall
+
+```
+claude mcp remove claufari -s user
+rm -rf ~/Applications/Claufari.app ~/Library/"Application Support"/Claufari
+```
+
+## Notes for contributors
+
+- Extension scripts must be pure ASCII: WebKit reads them as Latin-1. `scripts/ascii.py`
+  rewrites anything else as `\uXXXX`; `scripts/install.sh` refuses to build otherwise.
+- Safari gives a tab a new id when it moves between an extension page and a website. The
+  background page follows the swap (`moveTab`, `followTab`).
+- A navigation requested before a new window's first page has loaded is silently dropped;
+  `ensureWindow` waits and `navigate` retries.
+- Frames from other sites each run their own copy of `content.js`. A parent hands a frame
+  a random token by `postMessage`; the background page asks every frame for its token to
+  learn which frame id sits in which `<iframe>`, and `act()` routes each action there.
+- `safari_status {"trace": true}` returns the extension's recent events (ids only).
+- `build.local` (not committed) can set `BUNDLE_ID` and `SIGN_IDENTITY` for your Mac.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

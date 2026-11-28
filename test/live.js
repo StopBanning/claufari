@@ -1,0 +1,318 @@
+'use strict';
+// Live check against the REAL Safari through the installed bridge and extension.
+//
+//   node test/live.js
+//
+// It opens its own Safari window (in the background), drives pages from a local test
+// site, and closes its tabs at the end. It never looks at or touches your own tabs.
+
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const site = require('./site.js');
+
+const ROOT = path.join(__dirname, '..');
+const SERVER = process.env.MCP_SERVER || path.join(ROOT, 'server', 'mcp-server.js');
+const OUT = process.env.OUT_DIR || path.join(ROOT, 'build', 'live');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok: !!ok });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || detail === undefined ? '' : '\n      ' + String(detail).replace(/\n/g, '\n      ').slice(0, 1500)}`);
+  return !!ok;
+}
+
+class Mcp {
+  constructor() {
+    this.proc = spawn(process.execPath, [SERVER], { env: { ...process.env, CIS_NO_LAUNCH: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.pending = new Map();
+    this.nextId = 1;
+    let buf = '';
+    this.proc.stdout.setEncoding('utf8');
+    this.proc.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        let msg; try { msg = JSON.parse(line); } catch (e) { continue; }
+        const p = this.pending.get(msg.id);
+        if (p) { this.pending.delete(msg.id); p(msg); }
+      }
+    });
+  }
+  rpc(method, params) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`no answer to ${method} in 120 s`)); }, 120000);
+      this.pending.set(id, (m) => { clearTimeout(timer); resolve(m); });
+      this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+  async init() {
+    await this.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'live-check', version: '1' } });
+    this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  }
+  async tool(name, args) {
+    const started = Date.now();
+    const r = await this.rpc('tools/call', { name, arguments: args || {} });
+    const result = r.result || { content: [{ type: 'text', text: JSON.stringify(r.error) }], isError: true };
+    return {
+      text: (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n'),
+      images: (result.content || []).filter((c) => c.type === 'image'),
+      isError: !!result.isError,
+      ms: Date.now() - started,
+    };
+  }
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const web = await site.start();
+  const U = (p) => web.origin + p;
+  const mcp = new Mcp();
+  const mine = [];
+  const refOf = (r) => { const m = /(ref_\d+)/.exec(r.text); return m ? m[1] : null; };
+  const pointOf = (r) => { const m = /at \((\d+), (\d+)\)/.exec(r.text); return m ? [Number(m[1]), Number(m[2])] : null; };
+  const findRef = async (tabId, q) => refOf(await mcp.tool('find', { tabId, query: q }));
+  const js = async (tabId, code) => (await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId, text: code })).text.split('\n(')[0].trim();
+  const save = (r, name) => { if (r.images[0]) fs.writeFileSync(path.join(OUT, name), Buffer.from(r.images[0].data, 'base64')); };
+  const only = process.env.ONLY ? new RegExp(process.env.ONLY, 'i') : null;
+  const section = async (name, fn) => {
+    if (only && !only.test(name) && name !== 'connect') return;
+    console.log(`\n# ${name}`);
+    try { await fn(); } catch (e) { check(`${name}: no exception`, false, (e && e.stack) || e); }
+  };
+  let tab = null;
+
+  try {
+    await mcp.init();
+    await section('connect', async () => {
+      const status = await mcp.tool('safari_status');
+      console.log('      ' + status.text.replace(/\n/g, '\n      '));
+      if (!check('the extension in real Safari is connected', !status.isError && /Connected\./.test(status.text), status.text)) throw new Error('not connected');
+      const ctx = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text);
+      check('Claude gets its own window and tab', ctx.tabs.length >= 1, JSON.stringify(ctx));
+      tab = ctx.tabs[0].tabId;
+      mine.push(tab);
+      const start = await mcp.tool('computer', { action: 'screenshot', tabId: tab });
+      check('screenshot of the start page', start.images.length === 1, start.text);
+      save(start, 'start.jpg');
+      console.log(`      (${start.text}; ${start.ms} ms)`);
+      const nav = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      check('navigate', !nav.isError && /Title: Test form/.test(nav.text), nav.text);
+      console.log(`      (navigate took ${nav.ms} ms)`);
+    });
+
+    await section('read', async () => {
+      const page = await mcp.tool('read_page', { tabId: tab });
+      check('read_page', /heading "Test form"/.test(page.text) && /textbox "Email address"/.test(page.text) && !/hunter2/.test(page.text), page.text.slice(0, 1500));
+      console.log(`      (read_page took ${page.ms} ms)`);
+      const found = await mcp.tool('find', { tabId: tab, query: 'send button' });
+      check('find', /button "Send form"/.test(found.text), found.text);
+      const info = await js(tab, 'JSON.stringify({ focus: document.hasFocus(), vis: document.visibilityState, dpr: devicePixelRatio, inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight], ua: navigator.userAgent.replace(/^.*Version/, "Version") })');
+      console.log('      page facts: ' + info);
+      const text = await mcp.tool('get_page_text', { tabId: tab });
+      check('get_page_text', /I agree to the terms/.test(text.text), text.text.slice(0, 400));
+    });
+
+    await section('type', async () => {
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'email address') });
+      const typed = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'ada@example.com' });
+      check('type into a field', /The field now reads: "ada@example.com"/.test(typed.text), typed.text);
+      check('input events are trusted', await js(tab, "document.documentElement.getAttribute('data-input-email')") === 'T:insertText', await js(tab, "document.documentElement.getAttribute('data-input-email')"));
+      check('key events carry codes', await js(tab, "document.documentElement.getAttribute('data-key-email')") === 'm/KeyM/77', await js(tab, "document.documentElement.getAttribute('data-key-email')"));
+      const sel = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'plan dropdown'), value: 'Pro plan' });
+      check('form_input select', /to "Pro plan"/.test(sel.text), sel.text);
+      const chk = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'agree terms'), value: true });
+      check('form_input checkbox', /"checked"/.test(chk.text), chk.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'notes') });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'line one\nline two' });
+      check('textarea newline', await js(tab, "JSON.stringify(document.getElementById('notes').value)") === '"line one\\nline two"', await js(tab, "JSON.stringify(document.getElementById('notes').value)"));
+      await mcp.tool('computer', { action: 'key', tabId: tab, text: 'cmd+a Backspace' });
+      check('cmd+a Backspace', await js(tab, "document.getElementById('notes').value.length") === '0');
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'rich note') });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'Hello rich text' });
+      check('contenteditable', await js(tab, "document.getElementById('rich').innerText.trim()") === 'Hello rich text', await js(tab, "document.getElementById('rich').innerText"));
+    });
+
+    await section('look and click', async () => {
+      const shot = await mcp.tool('computer', { action: 'screenshot', tabId: tab });
+      check('screenshot of a real page', shot.images.length === 1 && shot.images[0].data.length > 8000, shot.text);
+      save(shot, 'form.jpg');
+      console.log(`      (${shot.text}; ${shot.ms} ms)`);
+      const where = await mcp.tool('find', { tabId: tab, query: 'count clicks' });
+      const pt = pointOf(where);
+      const click = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: pt });
+      const out = await js(tab, "document.getElementById('out').textContent");
+      const m = /counter=1 trusted=false at=(\d+),(\d+)/.exec(out);
+      check('click by screenshot coordinate lands on the button', /Clicked button "Count clicks"/.test(click.text) && m, click.text + '\n' + out);
+      const zoom = await mcp.tool('computer', { action: 'zoom', tabId: tab, region: [0, 0, 400, 200] });
+      check('zoom', zoom.images.length === 1, zoom.text);
+      save(zoom, 'zoom.png');
+    });
+
+    await section('dialogs console network', async () => {
+      const ask = await findRef(tab, 'delete everything');
+      const first = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: ask });
+      check('confirm() answered Cancel and reported', /answered "Cancel" automatically/.test(first.text), first.text);
+      await mcp.tool('browser_dialogs', { tabId: tab, action: 'accept_next' });
+      const second = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: ask });
+      check('armed confirm answers OK', /Answered OK/.test(second.text), second.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'write to console') });
+      const con = await mcp.tool('read_console_messages', { tabId: tab });
+      check('console capture', /hello from the page/.test(con.text) && /something broke/.test(con.text), con.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'call the api') });
+      await sleep(500);
+      const net = await mcp.tool('read_network_requests', { tabId: tab, urlPattern: '/api/echo' });
+      check('network capture', /\/api\/echo\?x=1/.test(net.text) && /200/.test(net.text), net.text);
+    });
+
+    await section('javascript', async () => {
+      check('page world', await js(tab, 'window.pageSecretGlobal') === 'visible-only-in-page-world', await js(tab, 'window.pageSecretGlobal'));
+      const awaited = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: 'await fetch("/api/echo").then((r) => r.json())' });
+      check('top-level await', /"ok": true/.test(awaited.text), awaited.text);
+    });
+
+    await section('files', async () => {
+      const file = path.join(OUT, 'cis-upload.txt');
+      fs.writeFileSync(file, 'hello from the test file');
+      const up = await mcp.tool('file_upload', { tabId: tab, ref: await findRef(tab, 'attachment'), paths: [file] });
+      await sleep(300);
+      check('file_upload', !up.isError && /file=cis-upload\.txt size=24/.test(await js(tab, "document.getElementById('out').textContent")), up.text);
+    });
+
+    await section('navigation', async () => {
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'full name') });
+      const enter = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'Enter' });
+      check('Enter submits the form', /navigated to .*submitted\.html/.test(enter.text), enter.text);
+      const back = await mcp.tool('navigate', { tabId: tab, url: 'back' });
+      check('back', /form\.html/.test(back.text), back.text);
+      const fwd = await mcp.tool('navigate', { tabId: tab, url: 'forward' });
+      check('forward', /submitted\.html/.test(fwd.text), fwd.text);
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      const link = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'opens elsewhere') });
+      const m = /new tab: tab (\d+) is now/.exec(link.text);
+      check('target=_blank link opens a tab in scope', !!m, link.text);
+      if (m) mine.push(Number(m[1]));
+    });
+
+    await section('scroll and components', async () => {
+      const other = mine[1] != null ? mine[1] : tab;
+      if (other === tab) await mcp.tool('navigate', { tabId: tab, url: U('/long.html?from=blank') });
+      const down = await mcp.tool('computer', { action: 'scroll', tabId: other, coordinate: [400, 400], scroll_direction: 'down', scroll_amount: 5 });
+      check('scroll', /down by 500 px/.test(down.text), down.text);
+      const shot = await mcp.tool('computer', { action: 'screenshot', tabId: other });
+      check('screenshot of the second tab (after switching)', shot.images.length === 1, shot.text);
+      save(shot, 'long.jpg');
+      await mcp.tool('navigate', { tabId: other, url: U('/components.html') });
+      const page = await mcp.tool('read_page', { tabId: other });
+      check('shadow root and frame are readable', /button "Shadow button"/.test(page.text) && /button "Frame button"/.test(page.text), page.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: other, ref: await findRef(other, 'shadow button') });
+      await mcp.tool('computer', { action: 'left_click', tabId: other, coordinate: pointOf(await mcp.tool('find', { tabId: other, query: 'frame button' })) });
+      const out = await js(other, "document.getElementById('out').textContent");
+      check('clicks inside shadow root and frame', /shadow clicked/.test(out) && /frame clicked/.test(out), out);
+      const from = pointOf(await mcp.tool('find', { tabId: other, query: 'drag me' }));
+      const to = pointOf(await mcp.tool('find', { tabId: other, query: 'drop zone' }));
+      const drag = await mcp.tool('computer', { action: 'left_click_drag', tabId: other, start_coordinate: from, coordinate: to });
+      check('drag and drop', /dropped the draggable/.test(await js(other, "document.getElementById('out').textContent")), drag.text);
+      const csp = await mcp.tool('navigate', { tabId: other, url: U('/csp.html') });
+      const strict = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: other, text: 'document.title + " / " + typeof window.strictGlobal' });
+      check('strict CSP: js falls back to the isolated world', /Strict CSP page \/ undefined/.test(strict.text) && /isolated world/.test(strict.text), csp.text + '\n' + strict.text);
+    });
+
+    await section('stays alive in the background', async () => {
+      await mcp.tool('navigate', { tabId: tab, url: U('/clock.html') });
+      await sleep(3000);
+      const report = JSON.parse(await js(tab, 'clockReport()'));
+      console.log('      ' + JSON.stringify(report).slice(0, 600));
+      const count = (s) => Number((/^(\d+) fires/.exec(s) || [0, 0])[1]);
+      const really = await js(tab, 'window.__cisHook && window.__cisHook.keepAlive ? String(window.__cisHook.keepAlive.hidden()) : "no hook"');
+      console.log('      window really hidden from Safari\'s point of view: ' + really);
+      check('repeating timers keep firing (100 ms interval, 3 s)', count(report.interval100) >= 20, report.interval100);
+      check('animation frames keep coming', count(report.raf) >= 20, report.raf);
+      check('page believes it is visible', report.visibility === 'visible', report.visibility);
+      const fade = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: `
+        const box = document.createElement('div');
+        box.style.cssText = 'width:10px;height:10px;opacity:0;transition:opacity 300ms';
+        document.body.prepend(box);
+        let ended = 0; box.addEventListener('transitionend', () => ended++);
+        void box.offsetWidth; box.style.opacity = '1';
+        await new Promise((r) => setTimeout(r, 900));
+        JSON.stringify({ opacity: getComputedStyle(box).opacity, ended })` });
+      check('a fade-in completes and reports its end', /"opacity":"1","ended":1/.test(fade.text), fade.text);
+    });
+
+    await section('alive', async () => {
+      await mcp.tool('navigate', { tabId: tab, url: U('/alive.html') });
+      await sleep(2000);
+      console.log('      after 2 s idle:        ' + await js(tab, 'aliveReport()'));
+      await mcp.tool('computer', { action: 'scroll', tabId: tab, coordinate: [400, 400], scroll_direction: 'down', scroll_amount: 10 });
+      await mcp.tool('computer', { action: 'scroll', tabId: tab, coordinate: [400, 400], scroll_direction: 'down', scroll_amount: 10 });
+      await mcp.tool('computer', { action: 'scroll', tabId: tab, coordinate: [400, 400], scroll_direction: 'down', scroll_amount: 10 });
+      await sleep(1500);
+      console.log('      after scrolling down:  ' + await js(tab, 'aliveReport()'));
+      await mcp.tool('computer', { action: 'screenshot', tabId: tab, scale: 0.2 });
+      await sleep(300);
+      console.log('      after a screenshot:    ' + await js(tab, 'aliveReport()'));
+      check('alive page measured', true);
+    });
+
+
+    await section('frames from other sites', async () => {
+      const t = tab;
+      await mcp.tool('navigate', { tabId: t, url: U('/outer.html') });
+      await sleep(400);
+      const page = await mcp.tool('read_page', { tabId: t });
+      check('read_page fills in a frame from another site', /iframe "Embedded widget" \[ref_\d+\]/.test(page.text) && /\n\s+textbox "Coupon code" \[ref_1\d{6}\]/.test(page.text) && /button "Apply coupon" \[ref_1\d{6}\]/.test(page.text) && !/cis-frame/.test(page.text), page.text);
+      const inter = await mcp.tool('read_page', { tabId: t, filter: 'interactive' });
+      check('the interactive listing includes the frame\'s controls', /button "Apply coupon" \[ref_1\d{6}\]/.test(inter.text) && /textbox "Outer field" \[ref_\d{1,5}\]/.test(inter.text), inter.text);
+      const found = await mcp.tool('find', { tabId: t, query: 'coupon code' });
+      check('find looks inside the frame', /ref_1\d{6}: textbox "Coupon code".*\(in an embedded frame\)/.test(found.text), found.text);
+      const click = await mcp.tool('computer', { action: 'left_click', tabId: t, ref: refOf(found) });
+      check('click by ref inside the frame', !click.isError && /Clicked textbox "Coupon code"/.test(click.text), click.text);
+      const typed = await mcp.tool('computer', { action: 'type', tabId: t, text: 'SAVE10' });
+      check('typing goes to the frame that has the focus', /The field now reads: "SAVE10"/.test(typed.text) && /code=SAVE10 [Tu]/.test(await js(tab, "document.getElementById('out').textContent")), typed.text + '\n' + await js(tab, "document.getElementById('out').textContent"));
+      const apply = await mcp.tool('find', { tabId: t, query: 'apply coupon' });
+      const pt = pointOf(apply);
+      const byPoint = await mcp.tool('computer', { action: 'left_click', tabId: t, coordinate: pt });
+      const said = await js(tab, "document.getElementById('out').textContent");
+      check('click by coordinate lands inside the frame', /Clicked button "Apply coupon" at \(\d+, \d+\)/.test(byPoint.text) && /apply clicked code=SAVE10/.test(said), byPoint.text + '\n' + said);
+      const back = /at \((\d+), (\d+)\)/.exec(byPoint.text);
+      check('the reported position is in top-page pixels', back && Math.abs(Number(back[1]) - pt[0]) <= 2 && Math.abs(Number(back[2]) - pt[1]) <= 2, byPoint.text + ' vs ' + pt);
+      const size = await mcp.tool('form_input', { tabId: t, ref: refOf(await mcp.tool('find', { tabId: t, query: 'size' })), value: 'Large' });
+      const gift = await mcp.tool('form_input', { tabId: t, ref: refOf(await mcp.tool('find', { tabId: t, query: 'gift wrap' })), value: true });
+      const said2 = await js(tab, "document.getElementById('out').textContent");
+      check('form_input inside the frame', /size=Large/.test(said2) && /gift=true/.test(said2), size.text + gift.text + said2);
+      await mcp.tool('computer', { action: 'left_click', tabId: t, ref: refOf(found) });
+      const keys = await mcp.tool('computer', { action: 'key', tabId: t, text: 'cmd+a Backspace' });
+      check('key presses reach the frame', !keys.isError && /key Backspace/.test(await js(tab, "document.getElementById('out').textContent")) && /code= /.test(await js(tab, "document.getElementById('out').textContent")), keys.text + await js(tab, "document.getElementById('out').textContent"));
+      await mcp.tool('computer', { action: 'left_click', tabId: t, ref: refOf(await mcp.tool('find', { tabId: t, query: 'outer field' })) });
+      await mcp.tool('computer', { action: 'type', tabId: t, text: 'top level' });
+      check('focus comes back to the top page', await js(tab, "document.getElementById('outerInput').value") === 'top level', await js(tab, "document.getElementById('outerInput').value"));
+      const far = await mcp.tool('computer', { action: 'left_click', tabId: t, ref: refOf(await mcp.tool('find', { tabId: t, query: 'far button' })) });
+      check('a ref deep inside the frame is scrolled into view and clicked', !far.isError && /far clicked/.test(await js(tab, "document.getElementById('out').textContent")), far.text);
+      const wheel = await mcp.tool('computer', { action: 'scroll', tabId: t, coordinate: pt, scroll_direction: 'up', scroll_amount: 5 });
+      check('the wheel scrolls inside the frame', /Scrolled the page up by \d+ px/.test(wheel.text), wheel.text);
+      await sleep(900);
+      check('timers inside the frame are kept alive too', /inner timer alive/.test(await js(tab, "document.getElementById('out').textContent")), await js(tab, "document.getElementById('out').textContent"));
+      const con = await mcp.tool('read_console_messages', { tabId: t, pattern: 'inner frame' });
+      check('console output from the frame is captured', /inner frame ready/.test(con.text), con.text);
+    });
+
+    await section('resize', async () => {
+      const r = await mcp.tool('resize_window', { tabId: tab, width: 1000, height: 760 });
+      check('resize_window really changes the viewport', /Resized the window to 1000x760\. The page viewport is now 1000x/.test(r.text), r.text);
+      console.log('      ' + r.text);
+    });
+  } finally {
+    if (!process.env.KEEP_TABS) {
+      for (const id of mine.reverse()) { try { await mcp.tool('tabs_close', { tabId: id }); } catch (e) { /* already closed */ } }
+    }
+    const failed = results.filter((r) => !r.ok);
+    console.log(`\n${results.length - failed.length}/${results.length} live checks passed` + (failed.length ? `; FAILED: ${failed.map((f) => f.name).join(' | ')}` : ''));
+    mcp.proc.kill();
+    web.server.close();
+    process.exit(failed.length ? 1 : 0);
+  }
+})();

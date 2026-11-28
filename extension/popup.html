@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<style>
+  body { margin: 0; padding: 14px; width: 290px; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; color: #1c1e26; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #b9bcc8; flex: none; }
+  .dot.on { background: #2fb36a; } .dot.stop { background: #e5484d; }
+  p { margin: 6px 0; color: #5d6072; }
+  button { font: inherit; padding: 6px 10px; border-radius: 7px; border: 1px solid #c9ccd8; background: #fff; color: inherit; cursor: pointer; width: 100%; margin-top: 8px; }
+  button.primary { background: #ff8a3d; border-color: #ff8a3d; color: #1c1e26; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  small { display: block; margin-top: 10px; color: #8a8d9c; }
+  @media (prefers-color-scheme: dark) { body { color: #eef0f6; background: #1e2029; } p { color: #a9adbf; } button { background: #2a2d3a; border-color: #3c4052; } button.primary { color: #1c1e26; } }
+</style>
+</head>
+<body>
+  <h1>Claufari</h1>
+  <div class="row"><span class="dot" id="dot"></span><span id="line">Checking…</span></div>
+  <p id="detail"></p>
+  <button id="pause" class="primary" hidden></button>
+  <button id="share" hidden></button>
+  <small>Unofficial local build. Claude only sees tabs in its own window and tabs you share here.</small>
+  <script src="popup.js"></script>
+</body>
+</html>

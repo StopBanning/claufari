@@ -1,0 +1,213 @@
+'use strict';
+// A small local website for the end-to-end tests. Every page records what happened to it
+// in the DOM (data attributes and #out), so tests can check results independently of the
+// tool that produced them.
+
+const http = require('http');
+
+const head = (title, extra = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>
+<style>body{font:15px/1.5 -apple-system,sans-serif;margin:24px;max-width:760px}label{display:block;margin:10px 0}input,select,textarea,button{font:inherit}
+#out{background:#f3f3f3;padding:8px;min-height:1.5em;white-space:pre-wrap}.box{border:1px solid #999;padding:8px;margin:10px 0}</style>${extra}</head>`;
+
+const FORM = `${head('Test form')}<body>
+<h1>Test form</h1>
+<nav aria-label="Primary"><a href="/long.html">Long page</a> · <a id="blank" href="/long.html?from=blank" target="_blank">Opens elsewhere</a></nav>
+<form id="f" action="/submitted.html" method="get">
+  <label>Email address <input id="email" name="email" type="email" placeholder="you@example.com"></label>
+  <label>Full name <input id="name" name="name" type="text"></label>
+  <label>Password <input id="pw" name="pw" type="password" value="hunter2-secret"></label>
+  <label>Plan <select id="plan" name="plan"><option value="">Choose…</option><option value="free">Free</option><option value="pro">Pro plan</option><option value="team">Team</option></select></label>
+  <label><input id="agree" name="agree" type="checkbox"> I agree to the terms</label>
+  <label><input type="radio" name="size" value="s"> Small</label>
+  <label><input type="radio" name="size" value="l"> Large</label>
+  <label>Quantity <input id="qty" name="qty" type="number" min="0" max="99"></label>
+  <label>Notes <textarea id="notes" name="notes" rows="3" cols="40"></textarea></label>
+  <div id="rich" class="box" contenteditable="true" role="textbox" aria-label="Rich note"></div>
+  <label>Attachment <input id="file" name="file" type="file"></label>
+  <button id="send" type="submit">Send form</button>
+</form>
+<p><button id="counter" type="button">Count clicks</button> <button id="ask" type="button">Delete everything</button>
+<button id="logger" type="button">Write to console</button> <button id="fetcher" type="button">Call the API</button>
+<span id="divbtn" style="cursor:pointer;border:1px solid #555;padding:2px 8px">Styled span button</span></p>
+<pre id="out"></pre>
+<script>
+  window.pageSecretGlobal = 'visible-only-in-page-world';
+  var out = document.getElementById('out');
+  var events = [];
+  function note(s) { events.push(s); out.textContent = events.join('\\n'); document.documentElement.setAttribute('data-events', events.join('|')); }
+  var clicks = 0;
+  document.getElementById('counter').addEventListener('click', function (e) { clicks++; note('counter=' + clicks + ' trusted=' + e.isTrusted + ' at=' + Math.round(e.clientX) + ',' + Math.round(e.clientY)); });
+  document.getElementById('divbtn').addEventListener('click', function () { note('divbtn clicked'); });
+  document.getElementById('ask').addEventListener('click', function () { note(confirm('Really delete everything?') ? 'deleted' : 'kept'); });
+  document.getElementById('logger').addEventListener('click', function () { console.log('hello from the page', { n: 42 }); console.warn('careful now'); console.error('something broke'); note('logged'); });
+  document.getElementById('fetcher').addEventListener('click', function () { fetch('/api/echo?x=1').then(function (r) { return r.json(); }).then(function (j) { note('api=' + j.ok); }); });
+  ['email', 'name', 'notes', 'rich', 'qty'].forEach(function (id) {
+    var el = document.getElementById(id);
+    el.addEventListener('input', function (e) { document.documentElement.setAttribute('data-input-' + id, (e.isTrusted ? 'T' : 'u') + ':' + (e.inputType || '')); });
+    el.addEventListener('keydown', function (e) { document.documentElement.setAttribute('data-key-' + id, e.key + '/' + e.code + '/' + e.keyCode); });
+  });
+  document.getElementById('plan').addEventListener('change', function (e) { note('plan=' + e.target.value); });
+  document.getElementById('agree').addEventListener('change', function (e) { note('agree=' + e.target.checked); });
+  document.getElementById('file').addEventListener('change', function (e) {
+    var f = e.target.files[0];
+    if (!f) return;
+    f.text().then(function (t) { note('file=' + f.name + ' size=' + f.size + ' type=' + f.type + ' text=' + t.slice(0, 40)); });
+  });
+  document.getElementById('f').addEventListener('submit', function () { sessionStorage.setItem('submitted', 'yes'); });
+</script></body></html>`;
+
+const LONG = `${head('Long page')}<body>
+<h1>Long page</h1>
+<p><a id="home" href="/form.html">Back to the form</a></p>
+<div id="inner" class="box" style="height:160px;overflow:auto"><div style="height:900px">Inner scroller<br><button id="deep" type="button" style="margin-top:700px">Deep inside</button></div></div>
+${Array.from({ length: 60 }, (_, i) => `<p id="p${i}">Paragraph ${i}: the quick brown fox jumps over the lazy dog.</p>`).join('\n')}
+<button id="bottom" type="button">Bottom button</button>
+<pre id="out"></pre>
+<script>
+  document.getElementById('bottom').addEventListener('click', function () { document.getElementById('out').textContent = 'bottom clicked'; });
+  document.getElementById('deep').addEventListener('click', function () { document.documentElement.setAttribute('data-deep', 'clicked'); });
+</script></body></html>`;
+
+const CSP = `${head('Strict CSP page')}<body><h1>Strict page</h1><p id="msg">Inline scripts and eval are forbidden here.</p>
+<button id="b" type="button">Strict button</button><script src="/csp.js"></script></body></html>`;
+const CSP_JS = `window.strictGlobal = 'page-world-only'; document.getElementById('b').addEventListener('click', function () { document.getElementById('msg').textContent = 'strict button clicked'; });`;
+
+const COMPONENTS = `${head('Components')}<body><h1>Components</h1>
+<fancy-card></fancy-card>
+<iframe id="inner" title="Inner frame" src="/frame.html" width="420" height="140"></iframe>
+<div id="drop" class="box" style="height:60px">Drop zone</div>
+<div id="drag" class="box" draggable="true" style="width:120px">Drag me</div>
+<div id="hover" class="box" style="width:160px">Hover target</div>
+<input id="keys" type="text" aria-label="Key recorder">
+<pre id="out"></pre>
+<script>
+  var out = document.getElementById('out');
+  function note(s) { out.textContent += s + '\\n'; }
+  customElements.define('fancy-card', class extends HTMLElement {
+    constructor() { super(); var r = this.attachShadow({ mode: 'open' }); r.innerHTML = '<p>Inside the shadow root</p><button id="sb" type="button">Shadow button</button>'; r.getElementById('sb').addEventListener('click', function () { note('shadow clicked'); }); }
+  });
+  var drop = document.getElementById('drop');
+  drop.addEventListener('dragover', function (e) { e.preventDefault(); });
+  drop.addEventListener('drop', function (e) { e.preventDefault(); var f = e.dataTransfer.files[0]; note(f ? 'dropped file ' + f.name : 'dropped ' + e.dataTransfer.getData('text/plain')); });
+  document.getElementById('drag').addEventListener('dragstart', function (e) { e.dataTransfer.setData('text/plain', 'the draggable'); });
+  document.getElementById('hover').addEventListener('mouseenter', function () { note('hover entered'); });
+  document.getElementById('keys').addEventListener('keydown', function (e) { note('key ' + e.key + ' code=' + e.code + ' keyCode=' + e.keyCode + ' meta=' + e.metaKey + ' shift=' + e.shiftKey); });
+</script></body></html>`;
+
+const FRAME = `${head('Frame')}<body style="margin:8px"><p>Text inside the frame</p><button id="fb" type="button">Frame button</button>
+<script>document.getElementById('fb').addEventListener('click', function () { parent.document.getElementById('out').textContent += 'frame clicked\\n'; });</script></body></html>`;
+
+const ALIVE = `${head('Alive?')}<body><h1>Is this page alive?</h1>
+<p id="facts"></p>
+<div style="height:3000px">spacer</div>
+<div id="lazy" class="box">lazy block</div>
+<img id="lazyimg" loading="lazy" src="/pixel.png?lazy" width="20" height="20" alt="lazy image">
+<script>
+  var t0 = performance.now();
+  var counts = { timer: 0, raf: 0, io: 0, imgLoaded: false, message: 0 };
+  setInterval(function () { counts.timer++; }, 100);
+  (function loop() { counts.raf++; requestAnimationFrame(loop); })();
+  new IntersectionObserver(function (entries) { entries.forEach(function (e) { if (e.isIntersecting) counts.io++; }); }).observe(document.getElementById('lazy'));
+  document.getElementById('lazyimg').addEventListener('load', function () { counts.imgLoaded = true; });
+  var ch = new MessageChannel(); ch.port1.onmessage = function () { counts.message++; if (counts.message < 100000) ch.port2.postMessage(1); }; ch.port2.postMessage(1);
+  window.aliveReport = function () { return JSON.stringify({ seconds: Math.round((performance.now() - t0) / 100) / 10, timer: counts.timer, raf: counts.raf, io: counts.io, imgLoaded: counts.imgLoaded, visibility: document.visibilityState, focus: document.hasFocus(), scrollY: Math.round(scrollY) }); };
+</script></body></html>`;
+
+// Records WHEN things fire, to measure how Safari throttles a page it considers hidden.
+const CLOCK = `${head('Clock')}<body><h1>Clock</h1><input id="q" type="text" aria-label="Search box"><pre id="out"></pre>
+<script>
+  var t0 = performance.now();
+  var rel = function () { return Math.round(performance.now() - t0); };
+  var fires = { interval100: [], timeout0: [], raf: [], message: 0, micro: 0, worker: [], debounce: [] };
+  setInterval(function () { if (fires.interval100.length < 400) fires.interval100.push(rel()); }, 100);
+  (function z() { if (fires.timeout0.length < 400) fires.timeout0.push(rel()); setTimeout(z, 0); })();
+  (function r() { if (fires.raf.length < 400) fires.raf.push(rel()); requestAnimationFrame(r); })();
+  var ch = new MessageChannel(); var mcStart = performance.now();
+  ch.port1.onmessage = function () { fires.message++; if (performance.now() - mcStart < 600000 && fires.message % 50 === 0) { setTimeout(function () { ch.port2.postMessage(1); }, 0); } else ch.port2.postMessage(1); };
+  try {
+    var blob = new Blob(['setInterval(function(){ postMessage(1); }, 100);'], { type: 'text/javascript' });
+    var w = new Worker(URL.createObjectURL(blob));
+    w.onmessage = function () { if (fires.worker.length < 400) fires.worker.push(rel()); };
+  } catch (e) { fires.workerError = String(e); }
+  var timer = null;
+  document.getElementById('q').addEventListener('input', function () {
+    var typedAt = rel();
+    clearTimeout(timer);
+    timer = setTimeout(function () { fires.debounce.push([typedAt, rel()]); document.getElementById('out').textContent = 'debounced search for ' + document.getElementById('q').value; }, 300);
+  });
+  window.clockReport = function () {
+    var summarize = function (a) { if (!a.length) return 'none'; var last = a[a.length - 1]; var inFirst = a.filter(function (x) { return x < 1000; }).length; var gaps = []; for (var i = Math.max(1, a.length - 6); i < a.length; i++) gaps.push(a[i] - a[i - 1]); return a.length + ' fires (first second: ' + inFirst + '), last at ' + last + ' ms, recent gaps ' + JSON.stringify(gaps); };
+    return JSON.stringify({ now: rel(), visibility: document.visibilityState, interval100: summarize(fires.interval100), timeout0: summarize(fires.timeout0), raf: summarize(fires.raf), worker100: fires.workerError || summarize(fires.worker), messages: fires.message, debounce: fires.debounce }, null, 1);
+  };
+</script></body></html>`;
+
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+const SUBMITTED = `${head('Submitted')}<body><h1>Form received</h1><pre id="query"></pre><script>document.getElementById('query').textContent = location.search;</script></body></html>`;
+
+// A page on ANOTHER origin (a second port), embedded by /outer.html. It tells its parent
+// what happened to it, so tests can check the result without reaching into the frame.
+const INNER = `${head('Inner widget')}<body style="margin:8px"><h2>Inner widget</h2>
+<label>Coupon code <input id="code" type="text"></label>
+<label>Size <select id="size"><option>Small</option><option>Medium</option><option>Large</option></select></label>
+<label><input id="gift" type="checkbox"> Gift wrap</label>
+<button id="apply" type="button">Apply coupon</button>
+<p style="margin-top:420px"><button id="far" type="button">Far button</button></p>
+<script>
+  function tell(s) { parent.postMessage({ innerSays: s }, '*'); }
+  var code = document.getElementById('code');
+  code.addEventListener('input', function (e) { tell('code=' + code.value + ' ' + (e.isTrusted ? 'T' : 'u')); });
+  code.addEventListener('keydown', function (e) { if (e.key.length > 1) tell('key ' + e.key); });
+  document.getElementById('size').addEventListener('change', function (e) { tell('size=' + e.target.value); });
+  document.getElementById('gift').addEventListener('change', function (e) { tell('gift=' + e.target.checked); });
+  document.getElementById('apply').addEventListener('click', function (e) { tell('apply clicked code=' + code.value + ' at=' + Math.round(e.clientX) + ',' + Math.round(e.clientY)); });
+  document.getElementById('far').addEventListener('click', function () { tell('far clicked'); });
+  var ticks = 0; setInterval(function () { ticks++; if (ticks === 15) tell('inner timer alive'); }, 100);
+  console.log('inner frame ready');
+</script></body></html>`;
+
+const outerPage = (innerOrigin) => `${head('Outer page')}<body><h1>Outer page</h1>
+<p><input id="outerInput" type="text" aria-label="Outer field"> <button id="outerButton" type="button">Outer button</button></p>
+<iframe id="widget" title="Embedded widget" src="${innerOrigin}/inner.html" width="520" height="260" style="border:3px solid #888"></iframe>
+<pre id="out"></pre>
+<script>
+  window.addEventListener('message', function (e) { if (e.data && e.data.innerSays) document.getElementById('out').textContent += e.data.innerSays + '\\n'; });
+  document.getElementById('outerButton').addEventListener('click', function () { document.getElementById('out').textContent += 'outer clicked\\n'; });
+</script></body></html>`;
+
+function start() {
+  const hits = [];
+  let innerOrigin = '';
+  const server = http.createServer((req, res) => {
+    const url = req.url.split('?')[0];
+    hits.push(req.method + ' ' + req.url);
+    const html = (body, headers = {}) => { res.writeHead(200, Object.assign({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }, headers)); res.end(body); };
+    if (url === '/form.html') return html(FORM);
+    if (url === '/long.html') return html(LONG);
+    if (url === '/components.html') return html(COMPONENTS);
+    if (url === '/frame.html') return html(FRAME);
+    if (url === '/submitted.html') return html(SUBMITTED);
+    if (url === '/alive.html') return html(ALIVE);
+    if (url === '/outer.html') return html(outerPage(innerOrigin));
+    if (url === '/clock.html') return html(CLOCK);
+    if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
+    if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });
+    if (url === '/csp.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(CSP_JS); }
+    if (url === '/api/echo') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: true })); }
+    if (url === '/missing.png') { res.writeHead(404); return res.end(); }
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    res.end('not found');
+  });
+  const inner = http.createServer((req, res) => {
+    if (req.url.split('?')[0] === '/inner.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(INNER); }
+    res.writeHead(404); res.end();
+  });
+  server.on('close', () => inner.close());
+  return new Promise((resolve) => inner.listen(0, '127.0.0.1', () => {
+    // "localhost" and "127.0.0.1" are different origins: the embedded page is cross-origin.
+    innerOrigin = `http://localhost:${inner.address().port}`;
+    server.listen(0, '127.0.0.1', () => resolve({ server, inner, hits, origin: `http://127.0.0.1:${server.address().port}`, innerOrigin }));
+  }));
+}
+
+module.exports = { start };

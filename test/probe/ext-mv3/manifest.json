@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "CIS Probe MV3",
+  "version": "0.0.1",
+  "description": "Measures what WebKit allows a web extension to do.",
+  "background": { "service_worker": "sw.js" },
+  "content_scripts": [{ "matches": ["<all_urls>"], "js": ["probe-content.js"], "run_at": "document_start" }],
+  "permissions": ["tabs", "storage", "webNavigation", "webRequest", "nativeMessaging", "scripting", "activeTab", "alarms", "cookies", "userScripts"],
+  "host_permissions": ["<all_urls>"],
+  "web_accessible_resources": [{ "resources": ["probe-page.js"], "matches": ["<all_urls>"] }],
+  "action": { "default_title": "Probe" }
+}

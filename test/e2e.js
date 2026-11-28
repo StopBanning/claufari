@@ -1,0 +1,620 @@
+'use strict';
+// End-to-end test: a real MCP client -> mcp-server.js -> hub.js -> the extension, loaded in
+// the WebKit rig (test/rig) -> real pages from test/site.js.
+//
+//   node test/e2e.js            RIG=<rig binary> OUT_DIR=<folder for screenshots>
+//
+// Everything runs in throwaway folders with its own port and secret; Safari and the
+// installed bridge are not touched.
+
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const site = require('./site.js');
+
+const ROOT = path.join(__dirname, '..');
+const RIG = process.env.RIG || path.join(ROOT, 'build', 'rig'); // scripts/build-rig.sh
+const OUT = process.env.OUT_DIR || path.join(ROOT, 'build', 'e2e');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok: !!ok });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || detail === undefined ? '' : '\n      ' + String(detail).replace(/\n/g, '\n      ').slice(0, 1200)}`);
+  return !!ok;
+}
+
+function freePort() {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+}
+
+function lineReader(stream, onLine) {
+  let buf = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim()) onLine(line); }
+  });
+}
+
+class McpClient {
+  constructor(env) {
+    this.proc = spawn(process.execPath, [path.join(ROOT, 'server', 'mcp-server.js')], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.pending = new Map();
+    this.nextId = 1;
+    this.stderr = '';
+    this.proc.stderr.on('data', (d) => { this.stderr += d; });
+    lineReader(this.proc.stdout, (line) => {
+      let msg;
+      try { msg = JSON.parse(line); } catch (e) { return; }
+      const p = this.pending.get(msg.id);
+      if (p) { this.pending.delete(msg.id); p(msg); }
+    });
+  }
+  rpc(method, params) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`no answer to ${method} in 120 s`)); }, 120000);
+      this.pending.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+      this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+  async init() {
+    const r = await this.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e-test', version: '1' } });
+    this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    return r.result;
+  }
+  async tool(name, args) {
+    const started = Date.now();
+    const r = await this.rpc('tools/call', { name, arguments: args || {} });
+    const result = r.result || { content: [{ type: 'text', text: JSON.stringify(r.error) }], isError: true };
+    const text = (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+    const images = (result.content || []).filter((c) => c.type === 'image');
+    return { text, images, isError: !!result.isError, ms: Date.now() - started };
+  }
+  stop() { try { this.proc.kill(); } catch (e) { /* gone */ } }
+}
+
+class Rig {
+  constructor(extDir) {
+    this.proc = spawn(RIG, ['--extension', extDir, '--size', '1280x900'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.waiters = new Map();
+    this.events = [];
+    this.nextId = 1;
+    lineReader(this.proc.stdout, (line) => {
+      let msg;
+      try { msg = JSON.parse(line); } catch (e) { return; }
+      if (msg.event === 'result' && this.waiters.has(msg.id)) { this.waiters.get(msg.id)(msg); this.waiters.delete(msg.id); }
+      else this.events.push(msg);
+    });
+  }
+  cmd(c) {
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { this.waiters.delete(id); resolve({ timeout: true }); }, 10000);
+      this.waiters.set(id, (m) => { clearTimeout(timer); resolve(m); });
+      this.proc.stdin.write(JSON.stringify({ ...c, id }) + '\n');
+    });
+  }
+  async tabFor(urlPart) {
+    const r = await this.cmd({ cmd: 'tabs' });
+    const t = (r.tabs || []).find((x) => x.url.includes(urlPart));
+    return t ? t.tab : null;
+  }
+  // Evaluate in the page directly through WebKit, bypassing the extension: an independent check.
+  async eval(urlPart, js) {
+    const tab = await this.tabFor(urlPart);
+    if (tab == null) return { error: 'no rig tab for ' + urlPart };
+    const r = await this.cmd({ cmd: 'eval', tab, js });
+    return r.error ? { error: r.error } : { value: r.value };
+  }
+  stop() { try { this.proc.stdin.write('{"cmd":"quit"}\n'); } catch (e) { /* gone */ } setTimeout(() => { try { this.proc.kill(); } catch (e) { /* gone */ } }, 300); }
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const home = fs.mkdtempSync('/tmp/cis-');
+  const extDir = path.join(home, 'ext');
+  fs.cpSync(path.join(ROOT, 'extension'), extDir, { recursive: true });
+  const port = await freePort();
+  const token = crypto.randomBytes(32).toString('hex');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port, token }), { mode: 0o600 });
+  fs.writeFileSync(path.join(extDir, 'config.js'), `globalThis.CIS_CONFIG = ${JSON.stringify({ port, token })};\n`);
+  const env = { ...process.env, CIS_HOME: home, CIS_NO_LAUNCH: '1', CIS_IDLE_EXIT_MS: '5000' };
+
+  const web = await site.start();
+  const rig = new Rig(extDir);
+  const mcp = new McpClient(env);
+  let second = null;
+  const only = process.env.ONLY ? new RegExp(process.env.ONLY, 'i') : null;
+  const section = async (name, fn) => {
+    if (only && !only.test(name) && name !== 'setup') return;
+    console.log(`\n# ${name}`);
+    try { await fn(); } catch (e) { check(`${name}: no exception`, false, e && e.stack || e); }
+  };
+
+  const U = (p) => web.origin + p;
+  let tab = null;
+  const refOf = (r) => { const m = /(ref_\d+)/.exec(r.text); return m ? m[1] : null; };
+  const pointOf = (r) => { const m = /at \((\d+), (\d+)\)/.exec(r.text); return m ? [Number(m[1]), Number(m[2])] : null; };
+  const findRef = async (tabId, query) => refOf(await mcp.tool('find', { tabId, query }));
+  const pageValue = async (urlPart, js) => (await rig.eval(urlPart, js)).value;
+  const outText = (urlPart) => pageValue(urlPart, "document.getElementById('out').textContent");
+
+  try {
+    await section('setup', async () => {
+      const init = await mcp.init();
+      check('initialize names the server', init.serverInfo && init.serverInfo.name === 'claufari', JSON.stringify(init.serverInfo));
+      check('initialize carries instructions', typeof init.instructions === 'string' && init.instructions.length > 200);
+      const list = (await mcp.rpc('tools/list', {})).result.tools.map((t) => t.name);
+      const expected = ['tabs_context', 'tabs_create', 'tabs_close', 'navigate', 'computer', 'read_page', 'find', 'form_input', 'get_page_text', 'javascript_tool',
+        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'safari_status'];
+      check('tools/list has every tool', expected.every((n) => list.includes(n)), list.join(','));
+      const status = await mcp.tool('safari_status');
+      check('safari_status: extension connected through the bridge', !status.isError && /Connected\./.test(status.text), status.text);
+      const empty = await mcp.tool('tabs_context', {});
+      check('tabs_context starts empty (the rig\'s own tab is not exposed)', /"tabs": \[\]/.test(empty.text), empty.text);
+      const ctx = await mcp.tool('tabs_context', { createIfEmpty: true });
+      const parsed = JSON.parse(ctx.text);
+      check('createIfEmpty opens one tab', parsed.tabs.length === 1, ctx.text);
+      tab = parsed.tabs[0].tabId;
+      const foreign = await mcp.tool('navigate', { tabId: 987654, url: U('/form.html') });
+      check('a tab outside the scope is refused', foreign.isError && /not one of your tabs/.test(foreign.text), foreign.text);
+      const blank = await mcp.tool('read_page', { tabId: tab });
+      check('the blank start page is harmless to read', /start page/.test(blank.text) || /This window belongs to Claude/.test(blank.text), blank.text);
+      const nav = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      check('navigate loads the page', !nav.isError && /Title: Test form/.test(nav.text), nav.text);
+      console.log(`      (navigate took ${nav.ms} ms)`);
+    });
+
+    await section('reading', async () => {
+      const all = await mcp.tool('read_page', { tabId: tab });
+      check('read_page: heading', /heading "Test form" \[ref_\d+\] level=1/.test(all.text), all.text);
+      check('read_page: labelled textbox with placeholder', /textbox "Email address" \[ref_\d+\] type="email" placeholder="you@example.com"/.test(all.text), all.text);
+      check('read_page: select with options', /combobox "Plan" \[ref_\d+\] value="Choose…" options=\["Choose…", "Free", "Pro plan", "Team"\]/.test(all.text), all.text);
+      check('read_page: password value is hidden', !/hunter2/.test(all.text) && /textbox "Password" \[ref_\d+\] type="password" value=\[hidden\]/.test(all.text), all.text);
+      check('read_page: link with href and new-tab mark', /link "Opens elsewhere" \[ref_\d+\] href="\/long\.html\?from=blank" new-tab/.test(all.text), all.text);
+      check('read_page: viewport footer', /Viewport \d+x\d+, scrolled to 0,0/.test(all.text), all.text.slice(-200));
+      const inter = await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
+      const lines = inter.text.split('\n\n')[0].split('\n');
+      check('interactive filter: every line has a ref', lines.length > 10 && lines.every((l) => /\[ref_\d+\]/.test(l)), inter.text);
+      check('interactive filter: cursor-pointer element is listed', /clickable "Styled span button" \[ref_\d+\]/.test(inter.text), inter.text);
+      const found = await mcp.tool('find', { tabId: tab, query: 'email' });
+      check('find: best match is the email field', /^1 match\(es\) for "email"/.test(found.text) && /^ref_\d+: textbox "Email address"/.test(found.text.split('\n')[1] || ''), found.text);
+      check('find: a label is not listed again beside its control', (found.text.match(/Email address/g) || []).length === 1, found.text);
+      const role = await mcp.tool('find', { tabId: tab, query: 'send button' });
+      check('find: role words work ("send button")', /ref_\d+: button "Send form"/.test(role.text), role.text);
+      const none = await mcp.tool('find', { tabId: tab, query: 'zebra unicorn' });
+      check('find: no match is a plain answer, not an error', !none.isError && /Nothing on the page matches/.test(none.text), none.text);
+      const txt = await mcp.tool('get_page_text', { tabId: tab });
+      check('get_page_text: title, url and body', /Title: Test form/.test(txt.text) && /I agree to the terms/.test(txt.text), txt.text);
+    });
+
+    await section('typing and forms', async () => {
+      const email = await findRef(tab, 'email address');
+      const click = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: email });
+      check('click by ref', !click.isError && /Clicked textbox "Email address"/.test(click.text), click.text);
+      const typed = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'ada@example.com' });
+      check('type reports the field value', /The field now reads: "ada@example.com"/.test(typed.text), typed.text);
+      check('page really has the value', await pageValue('/form.html', "document.getElementById('email').value") === 'ada@example.com');
+      check('typing produced trusted input events', await pageValue('/form.html', "document.documentElement.getAttribute('data-input-email')") === 'T:insertText');
+      check('key events carry key/code/keyCode', await pageValue('/form.html', "document.documentElement.getAttribute('data-key-email')") === 'm/KeyM/77',
+        await pageValue('/form.html', "document.documentElement.getAttribute('data-key-email')"));
+
+      const name = await findRef(tab, 'full name');
+      const set = await mcp.tool('form_input', { tabId: tab, ref: name, value: 'Ada Lovelace' });
+      check('form_input: text', /Set textbox "Full name" to "Ada Lovelace"/.test(set.text), set.text);
+      const plan = await findRef(tab, 'plan dropdown');
+      const sel = await mcp.tool('form_input', { tabId: tab, ref: plan, value: 'Pro plan' });
+      check('form_input: select by option text', /to "Pro plan"/.test(sel.text) && await pageValue('/form.html', "document.getElementById('plan').value") === 'pro', sel.text);
+      const bad = await mcp.tool('form_input', { tabId: tab, ref: plan, value: 'Platinum' });
+      check('form_input: unknown option lists the options', bad.isError && /No option matches "Platinum"\. Options: "Choose…", "Free"/.test(bad.text), bad.text);
+      const agree = await findRef(tab, 'agree terms');
+      const chk = await mcp.tool('form_input', { tabId: tab, ref: agree, value: true });
+      check('form_input: checkbox', /"checked"/.test(chk.text) && await pageValue('/form.html', "document.getElementById('agree').checked") === true, chk.text);
+      const qty = await findRef(tab, 'quantity');
+      const num = await mcp.tool('form_input', { tabId: tab, ref: qty, value: 7 });
+      check('form_input: number', await pageValue('/form.html', "document.getElementById('qty').value") === '7', num.text);
+      check('change events reached the page', /plan=pro/.test(await outText('/form.html')) && /agree=true/.test(await outText('/form.html')), await outText('/form.html'));
+
+      const notes = await findRef(tab, 'notes');
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: notes });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'line one\nline two' });
+      check('type: newline in a textarea', await pageValue('/form.html', "document.getElementById('notes').value") === 'line one\nline two',
+        JSON.stringify(await pageValue('/form.html', "document.getElementById('notes').value")));
+      const keys = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'cmd+a Backspace' });
+      check('key: cmd+a then Backspace clears the field', !keys.isError && await pageValue('/form.html', "document.getElementById('notes').value") === '', keys.text);
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'abc' });
+      await mcp.tool('computer', { action: 'key', tabId: tab, text: 'ArrowLeft', repeat: 2 });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'X' });
+      check('key: arrows move the caret (repeat)', await pageValue('/form.html', "document.getElementById('notes').value") === 'aXbc',
+        JSON.stringify(await pageValue('/form.html', "document.getElementById('notes').value")));
+
+      const rich = await findRef(tab, 'rich note');
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: rich });
+      const richTyped = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'Hello rich text' });
+      check('type: contenteditable', await pageValue('/form.html', "document.getElementById('rich').innerText.trim()") === 'Hello rich text', richTyped.text);
+      const tabKey = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'Tab' });
+      check('key: Tab moves focus on', /focus: file-input|focus: button|focus: /.test(tabKey.text) && await pageValue('/form.html', 'document.activeElement.id') !== 'rich', tabKey.text);
+    });
+
+    await section('pointer and screenshots', async () => {
+      const shot = await mcp.tool('computer', { action: 'screenshot', tabId: tab });
+      check('screenshot returns a JPEG', shot.images.length === 1 && shot.images[0].mimeType === 'image/jpeg' && shot.images[0].data.length > 5000, shot.text);
+      if (shot.images[0]) fs.writeFileSync(path.join(OUT, 'form.jpg'), Buffer.from(shot.images[0].data, 'base64'));
+      check('screenshot frame is the CSS viewport', /Screenshot ss_\d+: 1280x\d+ of http/.test(shot.text), shot.text);
+      console.log(`      (screenshot took ${shot.ms} ms)`);
+
+      const where = await mcp.tool('find', { tabId: tab, query: 'count clicks' });
+      const pt = pointOf(where);
+      const click = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: pt });
+      check('click by coordinate hits the button', /Clicked button "Count clicks"/.test(click.text), click.text);
+      const out = await outText('/form.html');
+      const m = /counter=1 trusted=false at=(\d+),(\d+)/.exec(out || '');
+      check('the page saw the click at that point', m && Math.abs(Number(m[1]) - pt[0]) <= 2 && Math.abs(Number(m[2]) - pt[1]) <= 2, `${out} vs ${pt}`);
+      const dbl = await mcp.tool('computer', { action: 'double_click', tabId: tab, coordinate: pt });
+      check('double_click fires two clicks', /counter=3/.test(await outText('/form.html')), dbl.text + ' / ' + await outText('/form.html'));
+      const span = await findRef(tab, 'styled span button');
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: span });
+      check('click on a non-semantic clickable', /divbtn clicked/.test(await outText('/form.html')));
+
+      const zoom = await mcp.tool('computer', { action: 'zoom', tabId: tab, region: [0, 0, 400, 200] });
+      check('zoom returns a sharper PNG crop', zoom.images.length === 1 && zoom.images[0].mimeType === 'image/png' && /800x400/.test(zoom.text), zoom.text);
+      if (zoom.images[0]) fs.writeFileSync(path.join(OUT, 'zoom.png'), Buffer.from(zoom.images[0].data, 'base64'));
+      const small = await mcp.tool('computer', { action: 'screenshot', tabId: tab, scale: 0.5 });
+      check('scale shrinks the image but keeps the coordinate frame', /Shown at 640x\d+; give coordinates in the 1280x/.test(small.text), small.text);
+      const outside = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: [5000, 5000] });
+      check('a point outside the viewport is refused with advice', outside.isError && /outside the page's viewport/.test(outside.text), outside.text);
+      const stale = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: 'ref_99999' });
+      check('a stale ref is refused with advice', stale.isError && /no longer on the page/.test(stale.text), stale.text);
+    });
+
+    await section('dialogs, console, network', async () => {
+      const ask = await findRef(tab, 'delete everything');
+      const first = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: ask });
+      check('confirm() is answered Cancel and reported', /The page asked \(confirm\): "Really delete everything\?"\. It was answered "Cancel" automatically/.test(first.text), first.text);
+      check('the page took the Cancel path', /kept/.test(await outText('/form.html')) && !/deleted/.test(await outText('/form.html')));
+      const arm = await mcp.tool('browser_dialogs', { tabId: tab, action: 'accept_next' });
+      check('browser_dialogs accept_next', !arm.isError && /answered OK/.test(arm.text), arm.text);
+      const second = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: ask });
+      check('the armed confirm answers OK once', /Answered OK, as you had set/.test(second.text) && /deleted/.test(await outText('/form.html')), second.text);
+      const third = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: ask });
+      check('arming lasts for one dialog only', /answered "Cancel" automatically/.test(third.text), third.text);
+      const list = await mcp.tool('browser_dialogs', { tabId: tab, action: 'list' });
+      check('browser_dialogs list', (list.text.match(/confirm:/g) || []).length === 3, list.text);
+
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'write to console') });
+      const con = await mcp.tool('read_console_messages', { tabId: tab });
+      check('console: log, warn and error captured', /LOG: hello from the page \{n: 42\}/.test(con.text) && /WARN: careful now/.test(con.text) && /ERROR: something broke/.test(con.text), con.text);
+      const errs = await mcp.tool('read_console_messages', { tabId: tab, onlyErrors: true });
+      check('console: onlyErrors', /something broke/.test(errs.text) && !/careful now/.test(errs.text), errs.text);
+      const pat = await mcp.tool('read_console_messages', { tabId: tab, pattern: 'careful', clear: true });
+      check('console: pattern + clear', /careful now/.test(pat.text) && !/something broke/.test(pat.text), pat.text);
+      const after = await mcp.tool('read_console_messages', { tabId: tab, pattern: 'careful' });
+      check('console: cleared entries are gone', /No console messages match/.test(after.text), after.text);
+
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'call the api') });
+      await sleep(400);
+      const netw = await mcp.tool('read_network_requests', { tabId: tab, urlPattern: '/api/echo' });
+      check('network: the fetch is recorded with its status', /GET http:\/\/127\.0\.0\.1:\d+\/api\/echo\?x=1 → 200/.test(netw.text), netw.text);
+      check('the page got the API answer', /api=true/.test(await outText('/form.html')));
+    });
+
+    await section('javascript', async () => {
+      const js = (code) => mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: code });
+      const title = await js('document.title');
+      check('js: expression value', title.text.trim() === 'Test form', title.text);
+      check('js: arithmetic', (await js('1 + 1')).text.trim() === '2');
+      const world = await js('window.pageSecretGlobal');
+      check('js: runs in the page\'s own world', world.text.trim() === 'visible-only-in-page-world', world.text);
+      const obj = await js('({ user: "ada", apiToken: "abc123", nested: { password: "pw", ok: true } })');
+      check('js: credential-looking keys are hidden', /"user": "ada"/.test(obj.text) && !/abc123/.test(obj.text) && !/"pw"/.test(obj.text) && /"ok": true/.test(obj.text), obj.text);
+      const jwt = await js('"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk"');
+      check('js: token-shaped strings are hidden', /hidden/.test(jwt.text) && !/eyJhbGci/.test(jwt.text), jwt.text);
+      const cookie = await js('document.cookie = "sid=supersecretvalue1"; document.cookie = "theme=dark"; document.cookie');
+      check('js: cookie values are hidden, names kept', /cookie values hidden; names: sid, theme/.test(cookie.text) && !/supersecretvalue1/.test(cookie.text), cookie.text);
+      const awaited = await js('await fetch("/api/echo").then((r) => r.json())');
+      check('js: top-level await', /"ok": true/.test(awaited.text), awaited.text);
+      const multi = await js('const a = [1, 2, 3]; a.map((n) => n * 2)');
+      check('js: statements then a final expression', /2,\s*4,\s*6/.test(multi.text.replace(/\s+/g, ' ')), multi.text);
+      const nodes = await js('document.querySelector("#send")');
+      check('js: DOM nodes are described', /^\[element\] <button id="send"/.test(nodes.text), nodes.text);
+      const str = await js('"plain " + "string"');
+      check('js: strings come back unquoted', str.text.trim() === 'plain string', str.text);
+      const lastAwait = await js('const r = await fetch("/api/echo");\nconst body = await r.json();\n// the last line is the value\n({ status: r.status, ok: body.ok })');
+      check('js: await + several statements still returns the last value', /"status": 200/.test(lastAwait.text) && /"ok": true/.test(lastAwait.text), lastAwait.text);
+      const explicit = await js('const x = await Promise.resolve(20);\nif (x > 10) { return "big:" + x; }\nreturn "small";');
+      check('js: explicit return works too', explicit.text.trim() === 'big:20', explicit.text);
+      const template = await js('const who = "world";\nawait null;\n`hello ${who}; { not a block }`');
+      check('js: templates and braces in strings do not confuse it', template.text.trim() === 'hello world; { not a block }', template.text);
+      const boom = await js('throw new Error("boom")');
+      check('js: an exception is an error result', boom.isError && /Error: boom/.test(boom.text), boom.text);
+      const undef = await js('void 0');
+      check('js: undefined', undef.text.trim() === 'undefined', undef.text);
+    });
+
+    await section('files', async () => {
+      const file = path.join(home, 'cis-upload.txt');
+      fs.writeFileSync(file, 'hello from the test file');
+      const ref = await findRef(tab, 'attachment');
+      const up = await mcp.tool('file_upload', { tabId: tab, ref, paths: [file] });
+      check('file_upload: attaches to the input', !up.isError && /Attached to file-input "Attachment": cis-upload\.txt \(24 bytes\)/.test(up.text), up.text);
+      await sleep(200);
+      check('the page read the file', /file=cis-upload\.txt size=24 type=text\/plain text=hello from the test file/.test(await outText('/form.html')), await outText('/form.html'));
+      const big = path.join(home, 'big.bin');
+      fs.writeFileSync(big, crypto.randomBytes(3 * 1024 * 1024));
+      const upBig = await mcp.tool('file_upload', { tabId: tab, ref, paths: [big] });
+      check('file_upload: a 3 MB file in chunks', !upBig.isError && /big\.bin \(3145728 bytes\)/.test(upBig.text), upBig.text);
+      console.log(`      (3 MB upload took ${upBig.ms} ms)`);
+      const missing = await mcp.tool('file_upload', { tabId: tab, ref, paths: ['/nonexistent/file.txt'] });
+      check('file_upload: missing file is a clear error', missing.isError && /No such file/.test(missing.text), missing.text);
+      const rel = await mcp.tool('file_upload', { tabId: tab, ref, paths: ['relative.txt'] });
+      check('file_upload: relative paths are refused', rel.isError && /not an absolute path/.test(rel.text), rel.text);
+    });
+
+    await section('navigation', async () => {
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'full name') });
+      const enter = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'Enter' });
+      check('Enter in a field submits the form', /The page navigated to http:\/\/127\.0\.0\.1:\d+\/submitted\.html\?/.test(enter.text), enter.text);
+      if (process.env.DEBUG_HISTORY) console.log('      history after submit:', JSON.stringify(await rig.cmd({ cmd: 'history', tab: await rig.tabFor('/submitted.html') })));
+      const txt = await mcp.tool('get_page_text', { tabId: tab });
+      check('submitted values arrive', /Form received/.test(txt.text) && /email=ada%40example\.com/.test(txt.text) && /plan=pro/.test(txt.text) && /agree=on/.test(txt.text), txt.text);
+      const back = await mcp.tool('navigate', { tabId: tab, url: 'back' });
+      check('navigate back', /form\.html/.test(back.text), back.text);
+      const histBefore = await rig.cmd({ cmd: 'history', tab: await rig.tabFor('/form.html') });
+      if (process.env.DEBUG_HISTORY) console.log('      back said:', back.text.replace(/\n/g, ' | '), '\n      rig events:', JSON.stringify(rig.events.slice(-8).map((e) => ({ ...e, url: e.url ? String(e.url).replace(/\?.*$/, '?…') : undefined }))));
+      const fwd = await mcp.tool('navigate', { tabId: tab, url: 'forward' });
+      check('navigate forward', /submitted\.html/.test(fwd.text), fwd.text + '\nhistory before: ' + JSON.stringify(histBefore));
+      const fwd2 = await mcp.tool('navigate', { tabId: tab, url: 'forward' });
+      check('forward at the end of the trail says so', !fwd2.isError && /nothing to go forward to/.test(fwd2.text), fwd2.text);
+      const bad = await mcp.tool('navigate', { tabId: tab, url: 'file:///etc/passwd' });
+      check('non-web schemes are refused', bad.isError && /Only http and https/.test(bad.text), bad.text);
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      const link = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'opens elsewhere') });
+      check('a target=_blank link opens a new tab in scope', /The link opens in a new tab: tab \d+ is now http:\/\/127\.0\.0\.1:\d+\/long\.html\?from=blank/.test(link.text), link.text);
+      const ctx = JSON.parse((await mcp.tool('tabs_context', {})).text);
+      check('tabs_context lists both tabs', ctx.tabs.length === 2 && ctx.tabs.some((t) => /from=blank/.test(t.url)), JSON.stringify(ctx.tabs));
+    });
+
+    let longTab = null;
+    await section('scrolling', async () => {
+      const ctx = JSON.parse((await mcp.tool('tabs_context', {})).text);
+      longTab = (ctx.tabs.find((t) => /from=blank/.test(t.url)) || {}).tabId;
+      if (longTab == null) {
+        const created = await mcp.tool('tabs_create', { url: U('/long.html?from=blank') });
+        longTab = Number(/Opened tab (\d+)/.exec(created.text)[1]);
+      }
+      const down = await mcp.tool('computer', { action: 'scroll', tabId: longTab, coordinate: [640, 600], scroll_direction: 'down', scroll_amount: 5 });
+      check('scroll down moves the page', /Scrolled the page down by 500 px/.test(down.text), down.text);
+      check('page scroll position (independent)', await pageValue('from=blank', 'Math.round(window.scrollY)') === 500);
+      const up = await mcp.tool('computer', { action: 'scroll', tabId: longTab, coordinate: [640, 600], scroll_direction: 'up', scroll_amount: 10 });
+      check('scroll up stops at the top', /by 500 px/.test(up.text) && /Page position: 0 of/.test(up.text), up.text);
+      const top = await mcp.tool('computer', { action: 'scroll', tabId: longTab, coordinate: [640, 600], scroll_direction: 'up' });
+      check('scrolling past the edge says so', /Nothing scrolled up: the page is already at its top/.test(top.text), top.text);
+      const inner = await mcp.tool('find', { tabId: longTab, query: 'inner scroller' });
+      const innerScroll = await mcp.tool('computer', { action: 'scroll', tabId: longTab, coordinate: pointOf(inner), scroll_direction: 'down', scroll_amount: 2 });
+      check('scroll inside a nested scroller', /Scrolled <div#inner>.* down by 200 px/.test(innerScroll.text) && await pageValue('from=blank', "document.getElementById('inner').scrollTop") === 200, innerScroll.text);
+      const deep = await mcp.tool('computer', { action: 'left_click', tabId: longTab, ref: await findRef(longTab, 'deep inside') });
+      check('clicking a ref scrolls it into view first', !deep.isError && await pageValue('from=blank', "document.documentElement.getAttribute('data-deep')") === 'clicked', deep.text);
+      const bottom = await findRef(longTab, 'bottom button');
+      const to = await mcp.tool('computer', { action: 'scroll_to', tabId: longTab, ref: bottom });
+      check('scroll_to brings a ref into view', /Scrolled to button "Bottom button"; it is now at \(\d+, \d+\)\./.test(to.text), to.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: longTab, ref: bottom });
+      check('the bottom button was clicked', await outText('from=blank') === 'bottom clicked');
+      const pd = await mcp.tool('computer', { action: 'key', tabId: longTab, text: 'cmd+ArrowUp' });
+      check('cmd+ArrowUp scrolls to the top', !pd.isError && await pageValue('from=blank', 'Math.round(window.scrollY)') === 0, pd.text);
+      const txt = await mcp.tool('get_page_text', { tabId: longTab, max_chars: 600 });
+      check('get_page_text honours max_chars', /cut at the character limit/.test(txt.text) && txt.text.length < 900, String(txt.text.length));
+    });
+
+    await section('strict CSP page', async () => {
+      const created = await mcp.tool('tabs_create', { url: U('/csp.html') });
+      const cspTab = Number(/Opened tab (\d+)/.exec(created.text)[1]);
+      check('tabs_create with a URL', /Title: Strict CSP page/.test(created.text), created.text);
+      const js = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: cspTab, text: 'document.title + " / " + typeof window.strictGlobal' });
+      check('js falls back to the isolated world and says so', /Strict CSP page \/ undefined/.test(js.text) && /isolated world/.test(js.text), js.text);
+      const click = await mcp.tool('computer', { action: 'left_click', tabId: cspTab, ref: await findRef(cspTab, 'strict button') });
+      check('clicks work under a strict CSP', !click.isError && await pageValue('/csp.html', "document.getElementById('msg').textContent") === 'strict button clicked', click.text);
+      const shot = await mcp.tool('computer', { action: 'screenshot', tabId: cspTab });
+      check('screenshot of the newly active tab', shot.images.length === 1, shot.text);
+      const closed = await mcp.tool('tabs_close', { tabId: cspTab });
+      check('tabs_close', /Closed tab/.test(closed.text), closed.text);
+      const gone = await mcp.tool('read_page', { tabId: cspTab });
+      check('a closed tab is no longer usable', gone.isError && /not one of your tabs/.test(gone.text), gone.text);
+    });
+
+    await section('components, frames, drag and drop', async () => {
+      await mcp.tool('navigate', { tabId: longTab, url: U('/components.html') });
+      const page = await mcp.tool('read_page', { tabId: longTab });
+      check('read_page looks into shadow roots', /button "Shadow button" \[ref_\d+\]/.test(page.text) && /text "Inside the shadow root"/.test(page.text), page.text);
+      check('read_page looks into same-origin frames', /iframe "Inner frame" \[ref_\d+\]/.test(page.text) && /\n\s+button "Frame button" \[ref_\d+\]/.test(page.text), page.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: longTab, ref: await findRef(longTab, 'shadow button') });
+      const frameBtn = await mcp.tool('find', { tabId: longTab, query: 'frame button' });
+      await mcp.tool('computer', { action: 'left_click', tabId: longTab, coordinate: pointOf(frameBtn) });
+      const out1 = await outText('/components.html');
+      check('click inside a shadow root (by ref)', /shadow clicked/.test(out1), out1);
+      check('click inside a frame (by coordinate)', /frame clicked/.test(out1), out1);
+      const hover = await mcp.tool('computer', { action: 'hover', tabId: longTab, ref: await findRef(longTab, 'hover target') });
+      check('hover runs mouse-enter handlers', /Hovering over/.test(hover.text) && /hover entered/.test(await outText('/components.html')), hover.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: longTab, ref: await findRef(longTab, 'key recorder') });
+      await mcp.tool('computer', { action: 'key', tabId: longTab, text: 'shift+a cmd+k Escape' });
+      const out2 = await outText('/components.html');
+      check('key chords reach page handlers with modifiers', /key A code=KeyA keyCode=65 meta=false shift=true/.test(out2) && /key k code=KeyK keyCode=75 meta=true shift=false/.test(out2) && /key Escape code=Escape keyCode=27/.test(out2), out2);
+      const from = pointOf(await mcp.tool('find', { tabId: longTab, query: 'drag me' }));
+      const to = pointOf(await mcp.tool('find', { tabId: longTab, query: 'drop zone' }));
+      const drag = await mcp.tool('computer', { action: 'left_click_drag', tabId: longTab, start_coordinate: from, coordinate: to });
+      check('HTML drag and drop', /HTML drag-and-drop/.test(drag.text) && /dropped the draggable/.test(await outText('/components.html')), drag.text + '\n' + await outText('/components.html'));
+      const file = path.join(home, 'dropped.txt');
+      fs.writeFileSync(file, 'x');
+      const dropZone = await findRef(longTab, 'drop zone');
+      const drop = await mcp.tool('file_upload', { tabId: longTab, ref: dropZone, paths: [file] });
+      check('file_upload onto a drop zone', /Dropped onto/.test(drop.text) && /dropped file dropped\.txt/.test(await outText('/components.html')), drop.text);
+      const shot = await mcp.tool('computer', { action: 'screenshot', tabId: longTab });
+      const id = /Screenshot (ss_\d+)/.exec(shot.text)[1];
+      if (shot.images[0]) fs.writeFileSync(path.join(OUT, 'components.jpg'), Buffer.from(shot.images[0].data, 'base64'));
+      const img = await mcp.tool('upload_image', { tabId: longTab, imageId: id, ref: dropZone, filename: 'shot.jpg' });
+      check('upload_image re-uses a screenshot', /Dropped onto/.test(img.text) && /dropped file shot\.jpg/.test(await outText('/components.html')), img.text);
+      const notInput = await mcp.tool('file_upload', { tabId: longTab, ref: await findRef(longTab, 'hover target'), paths: [file] });
+      check('file_upload on something that takes no files explains itself', notInput.isError && /did not accept a dropped file/.test(notInput.text), notInput.text);
+    });
+
+    await section('background pages stay alive', async () => {
+      await mcp.tool('navigate', { tabId: tab, url: U('/alive.html') });
+      const facts = async () => JSON.parse((await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: 'aliveReport()' })).text.split('\n(')[0]);
+      await sleep(2500);
+      const a = await facts();
+      const really = await rig.eval('/alive.html', 'window.__cisHook && window.__cisHook.keepAlive ? window.__cisHook.keepAlive.hidden() : null');
+      check('the rig page really is hidden (the hard case)', really.value === true, JSON.stringify(really));
+      check('repeating timers keep firing in a hidden page', a.timer >= 15, JSON.stringify(a));
+      check('animation frames keep coming in a hidden page', a.raf >= 10, JSON.stringify(a));
+      check('the page is told it is visible and focused', a.visibility === 'visible' && a.focus === true, JSON.stringify(a));
+      const fade = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: `
+        const box = document.createElement('div');
+        box.style.cssText = 'width:10px;height:10px;opacity:0;transition:opacity 300ms, width 300ms';
+        document.body.prepend(box);
+        let ended = 0; box.addEventListener('transitionend', () => ended++);
+        void box.offsetWidth; box.style.opacity = '1'; box.style.width = '80px';
+        await new Promise((r) => setTimeout(r, 900));
+        JSON.stringify({ opacity: getComputedStyle(box).opacity, width: box.getBoundingClientRect().width, ended })` });
+      const f = JSON.parse(fade.text.split('\n(')[0]);
+      check('fade-ins complete and their end events arrive', f.opacity === '1' && f.width === 80 && f.ended >= 2, fade.text);
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+    });
+
+
+    await section('frames from other sites', async () => {
+      const t = tab;
+      await mcp.tool('navigate', { tabId: t, url: U('/outer.html') });
+      await sleep(400);
+      const page = await mcp.tool('read_page', { tabId: t });
+      check('read_page fills in a frame from another site', /iframe "Embedded widget" \[ref_\d+\]/.test(page.text) && /\n\s+textbox "Coupon code" \[ref_1\d{6}\]/.test(page.text) && /button "Apply coupon" \[ref_1\d{6}\]/.test(page.text) && !/cis-frame/.test(page.text), page.text);
+      const inter = await mcp.tool('read_page', { tabId: t, filter: 'interactive' });
+      check('the interactive listing includes the frame\'s controls', /button "Apply coupon" \[ref_1\d{6}\]/.test(inter.text) && /textbox "Outer field" \[ref_\d{1,5}\]/.test(inter.text), inter.text);
+      const found = await mcp.tool('find', { tabId: t, query: 'coupon code' });
+      check('find looks inside the frame', /ref_1\d{6}: textbox "Coupon code".*\(in an embedded frame\)/.test(found.text), found.text);
+      const click = await mcp.tool('computer', { action: 'left_click', tabId: t, ref: refOf(found) });
+      check('click by ref inside the frame', !click.isError && /Clicked textbox "Coupon code"/.test(click.text), click.text);
+      const typed = await mcp.tool('computer', { action: 'type', tabId: t, text: 'SAVE10' });
+      check('typing goes to the frame that has the focus', /The field now reads: "SAVE10"/.test(typed.text) && /code=SAVE10 [Tu]/.test(await outText('/outer.html')), typed.text + '\n' + await outText('/outer.html'));
+      const apply = await mcp.tool('find', { tabId: t, query: 'apply coupon' });
+      const pt = pointOf(apply);
+      const byPoint = await mcp.tool('computer', { action: 'left_click', tabId: t, coordinate: pt });
+      const said = await outText('/outer.html');
+      check('click by coordinate lands inside the frame', /Clicked button "Apply coupon" at \(\d+, \d+\)/.test(byPoint.text) && /apply clicked code=SAVE10/.test(said), byPoint.text + '\n' + said);
+      const back = /at \((\d+), (\d+)\)/.exec(byPoint.text);
+      check('the reported position is in top-page pixels', back && Math.abs(Number(back[1]) - pt[0]) <= 2 && Math.abs(Number(back[2]) - pt[1]) <= 2, byPoint.text + ' vs ' + pt);
+      const size = await mcp.tool('form_input', { tabId: t, ref: refOf(await mcp.tool('find', { tabId: t, query: 'size' })), value: 'Large' });
+      const gift = await mcp.tool('form_input', { tabId: t, ref: refOf(await mcp.tool('find', { tabId: t, query: 'gift wrap' })), value: true });
+      const said2 = await outText('/outer.html');
+      check('form_input inside the frame', /size=Large/.test(said2) && /gift=true/.test(said2), size.text + gift.text + said2);
+      await mcp.tool('computer', { action: 'left_click', tabId: t, ref: refOf(found) });
+      const keys = await mcp.tool('computer', { action: 'key', tabId: t, text: 'cmd+a Backspace' });
+      check('key presses reach the frame', !keys.isError && /key Backspace/.test(await outText('/outer.html')) && /code= /.test(await outText('/outer.html')), keys.text + await outText('/outer.html'));
+      await mcp.tool('computer', { action: 'left_click', tabId: t, ref: refOf(await mcp.tool('find', { tabId: t, query: 'outer field' })) });
+      await mcp.tool('computer', { action: 'type', tabId: t, text: 'top level' });
+      check('focus comes back to the top page', await pageValue('/outer.html', "document.getElementById('outerInput').value") === 'top level', await pageValue('/outer.html', "document.getElementById('outerInput').value"));
+      const far = await mcp.tool('computer', { action: 'left_click', tabId: t, ref: refOf(await mcp.tool('find', { tabId: t, query: 'far button' })) });
+      check('a ref deep inside the frame is scrolled into view and clicked', !far.isError && /far clicked/.test(await outText('/outer.html')), far.text);
+      const wheel = await mcp.tool('computer', { action: 'scroll', tabId: t, coordinate: pt, scroll_direction: 'up', scroll_amount: 5 });
+      check('the wheel scrolls inside the frame', /Scrolled the page up by \d+ px/.test(wheel.text), wheel.text);
+      await sleep(900);
+      check('timers inside the frame are kept alive too', /inner timer alive/.test(await outText('/outer.html')), await outText('/outer.html'));
+      const con = await mcp.tool('read_console_messages', { tabId: t, pattern: 'inner frame' });
+      check('console output from the frame is captured', /inner frame ready/.test(con.text), con.text);
+    });
+
+    await section('batch, resize, sessions', async () => {
+      const batch = await mcp.tool('browser_batch', { actions: [
+        { name: 'navigate', input: { tabId: tab, url: U('/form.html') } },
+        { name: 'find', input: { tabId: tab, query: 'full name' } },
+        { name: 'computer', input: { action: 'screenshot', tabId: tab, scale: 0.4 } },
+      ] });
+      check('browser_batch runs every step and returns each result', !batch.isError && /\[1\/3\] navigate/.test(batch.text) && /\[2\/3\] find/.test(batch.text) && /\[3\/3\] computer screenshot/.test(batch.text) && batch.images.length === 1, batch.text);
+      const failing = await mcp.tool('browser_batch', { actions: [
+        { name: 'computer', input: { action: 'left_click', tabId: tab, ref: 'ref_424242' } },
+        { name: 'computer', input: { action: 'screenshot', tabId: tab } },
+      ] });
+      check('browser_batch stops at the first error', failing.isError && /Stopped: 1 later action/.test(failing.text) && failing.images.length === 0, failing.text);
+      const nested = await mcp.tool('browser_batch', { actions: [{ name: 'browser_batch', input: { actions: [] } }] });
+      check('browser_batch cannot be nested', nested.isError && /cannot be nested/.test(nested.text), nested.text);
+      const wait = await mcp.tool('computer', { action: 'wait', duration: 0.2 });
+      check('wait needs no tab', !wait.isError && /Waited 0\.2 s/.test(wait.text), wait.text);
+
+      const rec = await mcp.tool('gif_creator', { action: 'start_recording', tabId: tab });
+      check('gif_creator: start', !rec.isError && /Recording tab/.test(rec.text), rec.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'email address') });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'recorded@example.com' });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'count clicks') });
+      const stopped = await mcp.tool('gif_creator', { action: 'stop_recording', tabId: tab });
+      check('gif_creator: stop reports the frames', /stopped with 5 frame/.test(stopped.text), stopped.text);
+      const exported = await mcp.tool('gif_creator', { action: 'export', tabId: tab, path: OUT, filename: 'session.gif' });
+      const saved = (/Saved to (.+\.gif)/.exec(exported.text) || [])[1];
+      check('gif_creator: export saves a GIF on the Mac', !exported.isError && saved && fs.existsSync(saved) && fs.readFileSync(saved).subarray(0, 6).toString() === 'GIF89a', exported.text);
+      console.log(`      (${exported.text.replace(/\n/g, ' | ')}; ${exported.ms} ms)`);
+      const chromeNames = new McpClient({ ...env, CIS_CHROME_NAMES: '1' });
+      await chromeNames.init();
+      const names = (await chromeNames.rpc('tools/list', {})).result.tools.map((t) => t.name);
+      const viaAlias = await chromeNames.tool('tabs_context_mcp', {});
+      check('Chrome-style tool names can be switched on', names.includes('tabs_context_mcp') && !names.includes('tabs_context') && !viaAlias.isError, names.join(',') + viaAlias.text);
+      chromeNames.stop();
+
+      const resized = await mcp.tool('resize_window', { tabId: tab, width: 900, height: 700 });
+      check('resize_window', /Resized the window to 900x700\. The page viewport is now 900x/.test(resized.text), resized.text);
+      const shot = await mcp.tool('computer', { action: 'screenshot', tabId: tab });
+      check('screenshots follow the new size', /: 900x\d+ of/.test(shot.text), shot.text);
+
+      second = new McpClient(env);
+      await second.init();
+      const other = await second.tool('tabs_context', {});
+      check('a second Claude session sees none of the first one\'s tabs', /"tabs": \[\]/.test(other.text), other.text);
+      const poke = await second.tool('read_page', { tabId: tab });
+      check('…and cannot act on them', poke.isError && /not one of your tabs/.test(poke.text), poke.text);
+      const own = JSON.parse((await second.tool('tabs_context', { createIfEmpty: true })).text);
+      check('…and gets its own window', own.tabs.length === 1 && own.tabs[0].tabId !== tab, JSON.stringify(own));
+      const rigTabs = await rig.cmd({ cmd: 'tabs' });
+      check('the rig shows a separate window per session', rigTabs.windows >= 3, JSON.stringify(rigTabs));
+    });
+
+    await section('stop button', async () => {
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
+      await sleep(300);
+      // Find the marker's pill by probing along the bottom of the viewport (its shadow root is closed).
+      const probe = await rig.eval('/form.html', `(() => { const y = innerHeight - 30; let a = -1, b = -1; for (let x = 0; x < innerWidth; x += 2) { const e = document.elementFromPoint(x, y); if (e && e.localName === 'claufari-marker') { if (a < 0) a = x; b = x; } } return [a, b, y, innerWidth, innerHeight]; })()`);
+      const [a, b, y] = probe.value || [-1, -1, 0];
+      check('the marker is on the page', a >= 0 && b > a, JSON.stringify(probe));
+      const scripted = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: [b - 24, y] });
+      const still = await mcp.tool('tabs_context', {});
+      const stillWorking = await mcp.tool('find', { tabId: tab, query: 'email' });
+      check('Claude\'s own (synthetic) click cannot press Stop', !stillWorking.isError, scripted.text + '\n' + stillWorking.text + still.text);
+      const rigTab = await rig.tabFor('/form.html');
+      await rig.cmd({ cmd: 'click', tab: rigTab, x: b - 24, y });
+      await sleep(500);
+      const blocked = await mcp.tool('find', { tabId: tab, query: 'email' });
+      check('a real click on Stop pauses everything', blocked.isError && /pressed Stop/.test(blocked.text), blocked.text);
+      const status = await mcp.tool('safari_status');
+      check('safari_status still answers and says it is stopped', /STOPPED/.test(status.text), status.text);
+    });
+  } finally {
+    const failed = results.filter((r) => !r.ok);
+    console.log(`\n${results.length - failed.length}/${results.length} checks passed` + (failed.length ? `; FAILED: ${failed.map((f) => f.name).join(' | ')}` : ''));
+    if (mcp.stderr.trim()) console.log('mcp stderr:', mcp.stderr.slice(0, 2000));
+    const rigErrors = rig.events.filter((e) => ['fatal', 'context-errors', 'did-fail', 'did-fail-provisional'].includes(e.event));
+    if (rigErrors.length) console.log('rig reported:', JSON.stringify(rigErrors).slice(0, 2000));
+    mcp.stop();
+    if (second) second.stop();
+    rig.stop();
+    web.server.close();
+    try { process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM'); } catch (e) { /* hub already gone */ }
+    await sleep(500);
+    if (!process.env.KEEP) fs.rmSync(home, { recursive: true, force: true });
+    process.exit(failed.length ? 1 : 0);
+  }
+})();
