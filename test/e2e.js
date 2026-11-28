@@ -1088,6 +1088,17 @@ class Rig {
       });
       check('claufari doctor names what is missing and how to fix it', doctorRun.code === 1 && /FAIL  The app is not installed/.test(doctorRun.text) && /scripts\/install\.sh/.test(doctorRun.text) && /Start with the first FAIL/.test(doctorRun.text), doctorRun.text);
       check('... and confirms the parts that work', /ok {4}Bridge settings are in place/.test(doctorRun.text) && /ok {4}The bridge reaches the extension/.test(doctorRun.text), doctorRun.text);
+      // setup, in the harness: there is no installed app here, so it must stop at step 1 and
+      // change nothing.
+      const configBefore = fs.readFileSync(path.join(home, 'config.json'), 'utf8');
+      const setupRun = await new Promise((resolve) => {
+        const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: { ...env, CIS_APP: path.join(home, 'Nowhere.app'), CIS_DOCTOR_SKIP_CLAUDE: '1', CIS_SETUP_ANSWERS: '2,y,y' } });
+        let text = '';
+        proc.stdout.on('data', (d) => { text += d; });
+        proc.on('exit', (code) => resolve({ code, text }));
+      });
+      check('claufari setup stops at the first thing that is missing', setupRun.code === 1 && /Claufari is not installed yet/.test(setupRun.text) && !/Real clicks/.test(setupRun.text), setupRun.text);
+      check('... and changes no settings', fs.readFileSync(path.join(home, 'config.json'), 'utf8') === configBefore);
       const wrong = await cli(['no_such_tool']);
       check('an unknown tool fails with a clear message and exit code 1', wrong.code === 1 && /Unknown tool/.test(wrong.out), wrong.out);
       const bad = await cli(['navigate', 'just-a-word']);

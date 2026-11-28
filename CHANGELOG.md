@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`claufari setup`**: first-time setup as a few questions asked once, with the right
+  settings page opened for each. "Allow everything" remains a real click in the toolbar
+  button; setup guides to it and checks it, but cannot flip it.
+
 ## 0.4.0 (28 Nov 2026)
 
 - **Real clicks (optional).** A helper app presses elements through macOS Accessibility, so

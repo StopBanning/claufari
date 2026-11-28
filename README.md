@@ -25,16 +25,18 @@ Tools (`xcode-select --install`), and Claude Code.
 git clone https://github.com/StopBanning/claufari.git
 cd claufari
 scripts/install.sh
-claude mcp add claufari -s user -- node "$HOME/Applications/Claufari.app/Contents/Resources/server/mcp-server.js"
+claufari setup
 ```
 
-Then:
+`claufari setup` asks the few things there are to decide, once, and opens the right settings
+page for each: ticking the extension in Safari, which websites it may touch, whether Claude
+asks you per site or may act everywhere, whether to use real clicks, and registering with
+Claude Code. Then start a new Claude session and ask it to do something in Safari.
 
-1. In Safari, open **Settings > Extensions**, tick **Claufari**, and choose **Always Allow on
-   Every Website** (or only the sites you want).
-2. Run `claufari doctor`. It checks every link of the setup and tells you how to fix the
-   first thing that is wrong.
-3. Start a new Claude session and ask it to do something in Safari.
+If `claufari` is not found, your shell has no `~/.local/bin` on its path; run
+`node ~/Applications/Claufari.app/Contents/Resources/server/cli.js setup` instead. If
+anything misbehaves later, `claufari doctor` checks every link and says how to fix the first
+thing that is wrong.
 
 **About signing.** Safari only loads an extension that is properly signed. `install.sh`
 signs with an "Apple Development" certificate if your keychain has one; a free Apple ID can
