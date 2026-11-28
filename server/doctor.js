@@ -122,6 +122,23 @@ async function diagnose() {
     }
   }
 
+  // Real clicks (optional)
+  if (config) {
+    const helper = require('./lib/axclient.js');
+    const installed = !!helper.helperApp();
+    if (!config.realClicks) {
+      add(true, 'Real clicks are off (clicks are simulated in the page)' + (installed ? '' : '; the helper is not installed'));
+    } else if (!installed && !process.env.CIS_AX_HELPER) {
+      add(false, 'Real clicks are switched on but the helper is not installed', 'Run scripts/install.sh: it builds the helper into the app.');
+    } else {
+      let allowed = null;
+      try { allowed = !!(await helper.askStarting('status')).allowed; } catch (e) { allowed = null; }
+      if (allowed === true) add(true, 'Real clicks are on and the helper is allowed to use Accessibility');
+      else if (allowed === false) add(false, 'Real clicks are switched on but macOS has not allowed the helper', 'System Settings > Privacy & Security > Accessibility: switch on "Claufari Helper". Until then clicks stay simulated.');
+      else add(false, 'Real clicks are switched on but the helper does not answer', 'Run: claufari real-clicks on');
+    }
+  }
+
   // 9. Registration with Claude Code
   if (!process.env.CIS_DOCTOR_SKIP_CLAUDE) {
     const reg = await run('claude', ['mcp', 'get', 'claufari'], 20000);

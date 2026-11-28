@@ -378,7 +378,7 @@
 
   // Settings the bridge sends along (config.json on this Mac): { "keepAlive": false } turns
   // off the layer that keeps background pages running.
-  const settings = { keepAlive: true, keepWindows: false, approvalWaitMs: 30000 };
+  const settings = { keepAlive: true, keepWindows: false, approvalWaitMs: 30000, realClicks: false };
 
   async function injectHook(tabId) {
     const options = { keepAlive: settings.keepAlive };
@@ -655,7 +655,9 @@
       if (!h) return null;
       h.touched = Date.now(); // Claude is working here: keep frames coming briskly
       if (h.settleAnimations) h.settleAnimations();
-      return { entries: h.entries.splice(0), dialogs: h.dialogs.splice(0), popups: h.popups.splice(0) };
+      const pickers = h.pickers || 0;
+      h.pickers = 0;
+      return { entries: h.entries.splice(0), dialogs: h.dialogs.splice(0), popups: h.popups.splice(0), pickers };
     };
     let results = [];
     try {
@@ -663,13 +665,14 @@
     } catch (e) {
       try { results = await withTimeout(B.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: collect }), 5000, 'timeout'); } catch (e2) { results = []; }
     }
-    const found = { dialogs: [], popups: [] };
+    const found = { dialogs: [], popups: [], pickers: 0 };
     for (const item of Array.isArray(results) ? results : []) {
       const got = item && typeof item === 'object' && 'result' in item ? item.result : item;
       if (!got) continue;
       for (const entry of got.entries || []) meta.console.push(entry);
       for (const d of got.dialogs || []) { meta.dialogs.push(d); found.dialogs.push(d); }
       for (const p of got.popups || []) found.popups.push(p);
+      found.pickers += Number(got.pickers) || 0;
     }
     meta.console.sort((a, b) => a.time - b.time);
     if (meta.console.length > 1000) meta.console.splice(0, meta.console.length - 1000);
@@ -691,6 +694,7 @@
       else if (d.answer === 'Cancel') notes.push(`The page asked (${d.type}): ${JSON.stringify(d.message)}. It was answered "Cancel" automatically. If the answer should be OK, call browser_dialogs with action "accept_next" and repeat the action.`);
       else notes.push(`The page asked (${d.type}): ${JSON.stringify(d.message)}. Answered ${d.answer}, as you had set.`);
     }
+    if (found.pickers) notes.push('The page tried to open a file picker, which was stopped: nobody would see it. Attach files with file_upload instead.');
     for (const p of found.popups) notes.push(`The page tried to open a new window (${p.url}), which Safari blocks for scripted clicks. Open it yourself with tabs_create if you need it.`);
     return notes;
   }
@@ -959,10 +963,20 @@
         params.button = action === 'right_click' ? 'right' : 'left';
         params.count = action === 'double_click' ? 2 : action === 'triple_click' ? 3 : 1;
         params.modifiers = args.modifiers || '';
-        const r = await act(tab, 'click', params, undefined, 'pointer');
+        if (settings.realClicks && !client.noRealClicks && action === 'left_click' && !params.modifiers) params.real = true;
+        let r = await act(tab, 'click', params, undefined, 'pointer');
+        let how = '';
+        if (r.pending) {
+          // The element is marked: have it pressed for real, then let the page-side script finish.
+          const frameId = r.frame ? (await entryForKey(tab.id, r.frame)).frameId : 0;
+          const pressed = await axAct(tab, { action: 'press', marker: r.pending.marker, focus: !!r.pending.focus });
+          const finished = await page(tab.id, 'finishClick', { marker: r.pending.marker, ok: !!pressed.ok }, undefined, frameId);
+          r = Object.assign({}, r, finished);
+          how = finished.real ? ' (real click)' : ` (simulated click${axWhy(pressed.reason)})`;
+        }
         const at = fromPage(tab.id, r.x, r.y);
         const verb = { left_click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', triple_click: 'Triple-clicked' }[action];
-        const lines = [`${verb} ${r.target} at (${at[0]}, ${at[1]}).`];
+        const lines = [`${verb} ${r.target} at (${at[0]}, ${at[1]})${how}.`];
         if (r.prevented) lines.push('The page handled the click itself (it cancelled the default action).');
         return afterAction(client, tab, seq, lines.concat(r.notes || []), r.opened, [r.x, r.y]);
       }
@@ -1364,7 +1378,18 @@
       if (!args.ref) throw new ToolError('form_input needs "ref".');
       if (args.value === undefined || args.value === null) throw new ToolError('form_input needs "value".');
       const seq = metaFor(tab.id).nav.seq;
-      const r = await act(tab, 'formInput', { ref: String(args.ref), value: args.value });
+      let r = null;
+      if (settings.realClicks && !client.noRealClicks && (typeof args.value === 'string' || typeof args.value === 'number')) {
+        // A text field can take its value as genuine input, through the helper.
+        const begun = await act(tab, 'beginInput', { ref: String(args.ref) }, undefined, 'pointer');
+        if (begun.pending) {
+          const frameId = begun.frame ? (await entryForKey(tab.id, begun.frame)).frameId : 0;
+          const set = await axAct(tab, { action: 'value', marker: begun.pending.marker, value: String(args.value) });
+          const finished = await page(tab.id, 'finishInput', { marker: begun.pending.marker, ok: !!set.ok, value: String(args.value) }, undefined, frameId);
+          if (finished.real) r = Object.assign({}, finished, { note: 'Entered as real input.' });
+        }
+      }
+      if (!r) r = await act(tab, 'formInput', { ref: String(args.ref), value: args.value });
       const lines = [`Set ${r.target}` + (r.now !== undefined ? ` to ${JSON.stringify(r.now)}.` : '.')];
       if (r.note) lines.push(r.note);
       return afterAction(client, tab, seq, lines);
@@ -1557,6 +1582,45 @@
   }
 
 
+  // ---------------------------------------------------------------- real clicks
+  //
+  // The page-side script has marked an element; this asks the bridge to have the helper act
+  // on it through macOS Accessibility. Any failure simply means "simulate it instead".
+
+  const axWaiting = new Map();
+  let axSeq = 1;
+  let axExplained = '';
+
+  async function axAct(tab, body) {
+    if (!settings.realClicks) return { ok: false, reason: 'switched-off' };
+    if (!bridge.ws || !bridge.authed) return { ok: false, reason: 'no-bridge' };
+    let bounds = null;
+    try { const win = await B.windows.get(tab.windowId); bounds = [win.left, win.top, win.width, win.height].map(Number); } catch (e) { bounds = null; }
+    // Accessibility only sees the tab that is showing in its window.
+    try { await makeActive(tab); } catch (e) { /* carry on: the helper will say if it cannot find the element */ }
+    return new Promise((resolve) => {
+      const id = axSeq++;
+      const timer = setTimeout(() => { axWaiting.delete(id); resolve({ ok: false, reason: 'helper-timeout' }); }, 9000);
+      axWaiting.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+      try { bridge.ws.send(JSON.stringify(Object.assign({ type: 'ax', id, bounds }, body))); } catch (e) { clearTimeout(timer); axWaiting.delete(id); resolve({ ok: false, reason: 'no-bridge' }); }
+    });
+  }
+
+  // Why a click that could have been real was simulated. Said once per reason, not on every click.
+  function axWhy(reason) {
+    if (!reason || reason === 'switched-off' || reason === axExplained) return '';
+    axExplained = reason;
+    const text = {
+      'not-allowed': 'the helper is not allowed to use Accessibility yet (run: claufari doctor)',
+      'helper-not-installed': 'the helper is not installed (run scripts/install.sh)',
+      'helper-unavailable': 'the helper did not start (run: claufari doctor)',
+      'safari-not-running': 'the helper could not find Safari',
+      'element-not-found': 'Safari did not show that element to the helper',
+      'press-refused': 'Safari refused the press',
+    }[reason] || reason;
+    return `: ${text}`;
+  }
+
   // ---------------------------------------------------------------- site permissions
   //
   // Claude may read any site. Acting (click, type, key, drag, form_input, uploads,
@@ -1571,7 +1635,7 @@
 
   const APPROVE_URL = B.runtime.getURL('approve.html');
   const POPUP_URL = B.runtime.getURL('popup.html');
-  const ACT_METHODS = new Set(['click', 'type', 'key', 'drag', 'formInput']);
+  const ACT_METHODS = new Set(['click', 'type', 'key', 'drag', 'formInput', 'beginInput']);
   const NO_TAB_TOOLS = new Set(['tabs_context', 'tabs_create', 'tabs_close', 'safari_status']);
   const approvals = new Map(); // site -> { id, host, windowId, waiters:Set<function> }
   const bounces = new Map(); // tab id -> note for the next tool result
@@ -1585,6 +1649,7 @@
     if (!incoming || typeof incoming !== 'object') return;
     settings.keepAlive = incoming.keepAlive !== false;
     settings.keepWindows = !!incoming.keepWindows;
+    settings.realClicks = incoming.realClicks === true;
     const wait = Number(incoming.approvalWaitMs);
     settings.approvalWaitMs = Number.isFinite(wait) && wait >= 500 && wait <= 120000 ? wait : 30000;
     perms.setFileGrants(incoming.allowedSites);
@@ -1967,8 +2032,9 @@
       }
       if (!bridge.authed) return;
       if (msg.type === 'settings') { applySettings(msg.settings); return; }
+      if (msg.type === 'ax-result') { const waiter = axWaiting.get(msg.id); if (waiter) { axWaiting.delete(msg.id); waiter(msg); } return; }
       if (msg.type === 'request') handleRequest(ws, msg);
-      else if (msg.type === 'client-here') clientFor(String(msg.client), msg.name);
+      else if (msg.type === 'client-here') { const c = clientFor(String(msg.client), msg.name); if ('noRealClicks' in msg) c.noRealClicks = !!msg.noRealClicks; }
       else if (msg.type === 'client-gone') releaseClient(String(msg.client));
     };
     ws.onerror = () => { /* onclose follows */ };

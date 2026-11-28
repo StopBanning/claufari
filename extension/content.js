@@ -1040,22 +1040,73 @@
     } catch (e) { /* ignore */ }
   }
 
-  function click(p) {
-    const target = resolveTarget(p);
-    const mods = parseModifiers(p.modifiers);
-    const button = p.button === 'right' ? 2 : p.button === 'middle' ? 1 : 0;
-    const buttons = button === 2 ? 2 : button === 1 ? 4 : 1;
-    const count = Math.max(1, Math.min(Number(p.count) || 1, 3));
-    let el = target.el;
-    const { x, y } = target;
-    const notes = [];
-    if (target.note) notes.push(target.note);
+  // ---- real clicks
+  //
+  // A click sent from script is not "trusted". When the person has switched real clicks on,
+  // the element is instead pressed from outside the browser, through macOS Accessibility, by
+  // Claufari's helper: the page then receives genuine mousedown, mouseup and click. The click
+  // is done in two steps. click() prepares: it moves the pointer, sends pointerdown and marks
+  // the element with a random class so the helper can find it. finishClick() cleans up, and
+  // if the helper could not press the element it sends the simulated rest instead.
+
+  // Things that are pressed as a whole. Where the exact spot matters (a slider, a canvas), or
+  // a system picker would open, the click stays simulated.
+  const PRESSABLE = 'a[href], button, input, textarea, summary, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"]';
+  const NOT_PRESSED_TYPES = new Set(['file', 'range', 'color', 'date', 'datetime-local', 'month', 'week', 'time', 'image']);
+  const TEXT_TYPES = new Set(['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number']);
+  const pendingPress = new Map(); // marker -> what finishClick needs
+
+  function pressableFor(target, el, byRef) {
+    if (closestComposed(el, 'select, canvas, video, audio, map, area, object, embed')) return null;
+    let hit = closestComposed(el, PRESSABLE);
+    if (!hit && byRef) hit = target.refEl || el; // a reference means "this element as a whole"
+    if (!hit || hit.disabled || hit.getAttribute('aria-disabled') === 'true') return null;
+    const type = hit.localName === 'input' ? (hit.getAttribute('type') || '').toLowerCase() : '';
+    if (hit.localName === 'input' && NOT_PRESSED_TYPES.has(type)) return null;
+    // Links that want a new tab keep their own handling (the extension opens the tab).
+    const anchor = closestComposed(el, 'a[href], area[href]');
+    if (anchor) {
+      const t = (anchor.getAttribute('target') || '').toLowerCase();
+      if (t && !['_self', '_top', '_parent'].includes(t)) return null;
+    }
+    const text = hit.localName === 'textarea' || (hit.localName === 'input' && TEXT_TYPES.has(type));
+    return { el: hit, focus: text };
+  }
+
+  function newMarker() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return 'cfr-' + Array.from(bytes, (x) => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  // For a moment around a real click, a script on the page may not open a file picker: it
+  // would put a system dialog on a window nobody is looking at. page-hook.js enforces this.
+  function guardPickers(ms) {
+    try { document.documentElement.setAttribute('data-cfr-guard', String(Date.now() + ms)); } catch (e) { /* no document element */ }
+  }
+
+  function mark(el) {
+    const marker = newMarker();
+    const hadClass = el.hasAttribute('class');
+    el.classList.add(marker);
+    return { marker, hadClass };
+  }
+
+  function unmark(el, marker, hadClass) {
+    try {
+      el.classList.remove(marker);
+      if (!hadClass && !el.getAttribute('class')) el.removeAttribute('class');
+    } catch (e) { /* the element is gone */ }
+  }
+
+  // The simulated press-and-release, as scripted events.
+  function simulateClicks(st) {
+    const { target, x, y, mods, button, buttons, count } = st;
+    let el = st.el;
     let opened = null;
     let prevented = false;
-
-    hoverTo(el, x, y, mods);
     for (let i = 1; i <= count; i++) {
-      pointerEvent(el, 'pointerdown', x, y, Object.assign({ button, buttons }, mods));
+      if (!(st.skipPointerDown && i === 1)) pointerEvent(el, 'pointerdown', x, y, Object.assign({ button, buttons }, mods));
       const downAllowed = pointerEvent(el, 'mousedown', x, y, Object.assign({ button, buttons, detail: i }, mods));
       if (downAllowed) focusFromPointer(el, x, y);
       if (!el.isConnected) { // the page re-rendered under the pointer between press and release
@@ -1089,16 +1140,85 @@
         if (i === 3) selectBlockAt(el);
       }
     }
+    return { opened, prevented };
+  }
 
+  function controlNotes(target, button, simulated) {
+    const notes = [];
     const control = closestComposed(target.refEl, 'select, input[type="file"]');
     if (control && control.localName === 'select' && button === 0) {
       notes.push('This is a native <select>: its menu cannot be opened by a synthetic click. Set it with form_input (ref, value = option text).');
     } else if (control && button === 0) {
       notes.push('This is a file input: its picker cannot be opened by a synthetic click. Use file_upload with this ref.');
     }
-    if (button === 2) notes.push('Safari\'s own context menu does not open for synthetic clicks; only the page\'s "contextmenu" handlers ran.');
+    if (button === 2 && simulated) notes.push('Safari\'s own context menu does not open for synthetic clicks; only the page\'s "contextmenu" handlers ran.');
+    return notes;
+  }
 
-    return { target: describe(target.refEl), x: Math.round(target.topX), y: Math.round(target.topY), opened, prevented, notes };
+  function click(p) {
+    const target = resolveTarget(p);
+    const mods = parseModifiers(p.modifiers);
+    const button = p.button === 'right' ? 2 : p.button === 'middle' ? 1 : 0;
+    const buttons = button === 2 ? 2 : button === 1 ? 4 : 1;
+    const count = Math.max(1, Math.min(Number(p.count) || 1, 3));
+    const el = target.el;
+    const { x, y } = target;
+    const notes = [];
+    if (target.note) notes.push(target.note);
+    const where = { target: describe(target.refEl), x: Math.round(target.topX), y: Math.round(target.topY) };
+
+    hoverTo(el, x, y, mods);
+    const plain = button === 0 && count === 1 && !mods.ctrlKey && !mods.shiftKey && !mods.altKey && !mods.metaKey;
+    const press = p.real && plain ? pressableFor(target, el, !!p.ref) : null;
+    if (press) {
+      pointerEvent(el, 'pointerdown', x, y, Object.assign({ button, buttons }, mods));
+      const { marker, hadClass } = mark(press.el);
+      guardPickers(2000);
+      pendingPress.set(marker, { target, el, pressEl: press.el, hadClass, x, y, mods, button, buttons, count, notes });
+      return Object.assign({ pending: { marker, focus: press.focus }, notes }, where);
+    }
+    const out = simulateClicks({ target, el, x, y, mods, button, buttons, count });
+    return Object.assign({ opened: out.opened, prevented: out.prevented, notes: notes.concat(controlNotes(target, button, true)) }, where);
+  }
+
+  // Second half of a real click. `ok` says whether the helper pressed the element.
+  function finishClick(q) {
+    const st = pendingPress.get(q.marker);
+    if (!st) return { real: false, opened: null, prevented: false, notes: ['The page changed before the click could be completed.'] };
+    pendingPress.delete(q.marker);
+    unmark(st.pressEl, q.marker, st.hadClass);
+    if (q.ok) {
+      if (st.el.isConnected) pointerEvent(st.el, 'pointerup', st.x, st.y, Object.assign({ button: 0, buttons: 0 }, st.mods));
+      return { real: true, opened: null, prevented: false, notes: st.notes.concat(controlNotes(st.target, 0, false)) };
+    }
+    const out = simulateClicks(Object.assign({}, st, { skipPointerDown: true }));
+    return { real: false, opened: out.opened, prevented: out.prevented, notes: st.notes.concat(controlNotes(st.target, 0, true)) };
+  }
+
+  // Real text entry for form_input: the helper focuses the field and sets its value, which
+  // the page receives as genuine input. beginInput marks the field; finishInput cleans up.
+  function beginInput(p) {
+    const el = elementFor(p.ref);
+    const type = el.localName === 'input' ? (el.getAttribute('type') || '').toLowerCase() : '';
+    const text = el.localName === 'textarea' || (el.localName === 'input' && TEXT_TYPES.has(type));
+    if (!text || el.disabled || el.readOnly) return { pending: null };
+    const { marker, hadClass } = mark(el);
+    pendingPress.set(marker, { pressEl: el, hadClass, input: true });
+    return { pending: { marker } };
+  }
+
+  function finishInput(q) {
+    const st = pendingPress.get(q.marker);
+    if (!st) return { real: false };
+    pendingPress.delete(q.marker);
+    unmark(st.pressEl, q.marker, st.hadClass);
+    const el = st.pressEl;
+    if (q.ok && String(el.value) === String(q.value)) {
+      // "change" belongs to leaving the field; frameworks that listen for it get it here.
+      el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true }));
+      return { real: true, target: describe(el), now: isSensitive(el) ? '[hidden]' : clip(el.value, 120) };
+    }
+    return { real: false };
   }
 
   function hover(p) {
@@ -1909,7 +2029,7 @@
   }
 
   const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor,
-    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText };
+    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput };
 
   globalThis.__cis = {
     version: VERSION,

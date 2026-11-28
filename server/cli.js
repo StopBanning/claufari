@@ -13,6 +13,7 @@
 //   claufari --session NAME <tool> ...    use a separate Safari window (default session: "default")
 //   claufari done                         finished: close this session's Safari window now
 //   claufari doctor                       check the whole setup and say how to fix what is wrong
+//   claufari real-clicks on|off|status    real clicks through the Accessibility helper
 //
 // Each command is a separate process, so the bridge keeps the session's Safari window for ten
 // minutes after the last command. Screenshots are saved to a file and the path is printed.
@@ -37,6 +38,7 @@ function usage() {
     '  claufari --session NAME <tool> ...   a separate Safari window for another task',
     '  claufari done                        finished: close this session\'s Safari window now',
     '  claufari doctor                      check the whole setup and say how to fix what is wrong',
+    '  claufari real-clicks on|off|status   real clicks that sites trust (needs a macOS permission)',
     '',
     'Start with:  claufari tabs_context createIfEmpty=true',
     'Then:        claufari navigate url=...   claufari read_page   claufari find query="search box"',
@@ -153,6 +155,39 @@ async function main(argv) {
   const name = args.shift();
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(usage()); return 0; }
   if (name === 'tools') { console.log(describe(args[0])); return 0; }
+  if (name === 'real-clicks') {
+    const fsx = require('fs');
+    const { paths: where, readConfig: current } = require('./lib/config.js');
+    const helper = require('./lib/axclient.js');
+    const mode = args[0] || 'status';
+    const config = current();
+    if (!config) { console.log('Claufari is not set up yet. Run scripts/install.sh first.'); return 1; }
+    const save = (on) => { config.realClicks = on; fsx.writeFileSync(where().config, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 }); };
+    if (mode === 'off') {
+      save(false);
+      console.log('Real clicks are off. Clicks are simulated inside the page, as before.');
+      return 0;
+    }
+    if (mode !== 'on' && mode !== 'status') { console.log('Usage: claufari real-clicks on|off|status'); return 2; }
+    if (mode === 'on') save(true);
+    let allowed = false;
+    try {
+      // "ask" makes macOS show its own dialog when the permission has not been given yet.
+      allowed = !!(await helper.askStarting(mode === 'on' ? 'ask' : 'status')).allowed;
+    } catch (e) {
+      console.log(`Real clicks are switched ${config.realClicks ? 'on' : 'off'}, but the helper could not be reached (${e.message}).`);
+      console.log(e.message === 'helper-not-installed' ? 'Run scripts/install.sh: it builds the helper into the app.' : 'Run: claufari doctor');
+      return 1;
+    }
+    if (!config.realClicks) { console.log(`Real clicks are off. (The helper ${allowed ? 'is' : 'is not yet'} allowed to use Accessibility.)  Switch on with: claufari real-clicks on`); return 0; }
+    if (allowed) { console.log('Real clicks are on, and the helper is allowed. New clicks on links, buttons and fields are real ones.'); return 0; }
+    console.log('Real clicks are switched on, but macOS has not allowed the helper yet.');
+    console.log('  1. Open System Settings > Privacy & Security > Accessibility.');
+    console.log('  2. Switch on "Claufari Helper". (macOS may have just shown a dialog that leads there.)');
+    console.log('  3. Run: claufari real-clicks status');
+    console.log('Until then clicks stay simulated, exactly as before.');
+    return 0;
+  }
   if (name === 'doctor') {
     const doctor = require('./doctor.js');
     const report = doctor.format(await doctor.diagnose());

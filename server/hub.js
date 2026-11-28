@@ -13,6 +13,9 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
+const os = require('os');
+const path = require('path');
+const { spawn, execFile } = require('child_process');
 const ws = require('./lib/ws.js');
 const { VERSION, paths, ensureHome, readConfig, loadOrCreateConfig, hmac, safeEqual } = require('./lib/config.js');
 
@@ -32,6 +35,8 @@ function currentSettings() {
     keepAlive: fresh.keepAlive !== false,
     keepWindows: !!fresh.keepWindows,
     // Sites Claude may act on without asking, and extra sites it may never open.
+    // Real clicks through the Accessibility helper: off until the person switches them on.
+    realClicks: fresh.realClicks === true,
     allowedSites: list(fresh.allowedSites),
     neverSites: list(fresh.neverSites),
   };
@@ -112,7 +117,7 @@ function onExtensionConnection(conn, req) {
       extension = { conn, origin, since: Date.now(), info: { version: msg.version, userAgent: msg.userAgent, browser: msg.browser } };
       log('extension connected', extension.info);
       for (const w of [...extensionWaiters]) w.resolve();
-      for (const c of clients) sendExtension({ type: 'client-here', client: c.id, name: c.name });
+      for (const c of clients) sendExtension({ type: 'client-here', client: c.id, name: c.name, noRealClicks: !!c.noRealClicks });
       for (const id of lingering.keys()) sendExtension({ type: 'client-here', client: id });
       return;
     }
@@ -123,6 +128,12 @@ function onExtensionConnection(conn, req) {
       clearTimeout(p.timer);
       pending.delete(msg.id);
       sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: !!msg.ok, result: msg.result, error: msg.error });
+    } else if (msg.type === 'ax') {
+      // The extension asks for a real press of the element it has just marked.
+      const answer = (r) => { try { conn.send(JSON.stringify({ type: 'ax-result', id: msg.id, ok: !!(r && r.ok), reason: (r && r.reason) || '', role: (r && r.role) || '' })); } catch (e) { /* gone */ } };
+      if (!(readConfig() || config).realClicks) { answer({ ok: false, reason: 'switched-off' }); return; }
+      axRequest({ op: 'act', action: msg.action, marker: msg.marker, bounds: msg.bounds, focus: !!msg.focus, value: msg.value })
+        .then(answer, (e) => answer({ ok: false, reason: (e && e.message) || 'helper-unavailable' }));
     } else if (msg.type === 'open-record') {
       openRecord = typeof msg.doc === 'string' && msg.doc.length < 200000 ? msg.doc : '';
     } else if (msg.type === 'event') {
@@ -145,6 +156,108 @@ function onExtensionConnection(conn, req) {
 function sendExtension(msg) {
   if (!extensionReady()) return false;
   return extension.conn.send(JSON.stringify(msg));
+}
+
+// ---------------------------------------------------------------- the Accessibility helper
+//
+// Real clicks are made by a separate small app that holds the Accessibility permission. The
+// bridge is its only client: it connects on demand, both sides prove they hold the secret,
+// and requests are passed through for the extension.
+
+const ax = { socket: null, opening: null, pending: new Map(), next: 1, allowed: false };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function axOpen() {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(P.ax);
+    const mine = crypto.randomBytes(16).toString('hex');
+    let buffer = '';
+    let settled = false;
+    const fail = (why) => { if (!settled) { settled = true; clearTimeout(timer); reject(new Error(why)); } socket.destroy(); };
+    const timer = setTimeout(() => fail('helper-timeout'), 3000);
+    socket.setEncoding('utf8');
+    socket.on('error', () => fail('helper-unavailable'));
+    socket.on('close', () => {
+      if (ax.socket === socket) {
+        ax.socket = null;
+        for (const done of ax.pending.values()) done({ ok: false, reason: 'helper-gone' });
+        ax.pending.clear();
+      }
+      fail('helper-unavailable');
+    });
+    socket.on('data', (chunk) => {
+      buffer += chunk;
+      let nl;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        let msg;
+        try { msg = JSON.parse(line); } catch (e) { continue; }
+        if (msg.type === 'challenge') {
+          socket.write(JSON.stringify({ type: 'hello', proof: hmac(config.token, 'axc|' + msg.nonce), nonce: mine }) + '\n');
+        } else if (msg.type === 'welcome') {
+          if (!safeEqual(msg.proof || '', hmac(config.token, 'axh|' + mine))) { fail('helper-failed-its-proof'); return; }
+          settled = true;
+          clearTimeout(timer);
+          ax.socket = socket;
+          ax.allowed = !!msg.allowed;
+          log('helper connected', { allowed: ax.allowed });
+          resolve();
+        } else if (msg.type === 'refused') {
+          fail('helper-refused');
+        } else if (msg.type === 'result') {
+          const done = ax.pending.get(msg.id);
+          if (done) { ax.pending.delete(msg.id); done(msg); }
+        }
+      }
+    });
+  });
+}
+
+// Where the helper app is: inside the app this bridge runs from, else the installed app.
+function helperApp() {
+  const candidates = [
+    path.resolve(__dirname, '..', '..', 'Helpers', 'Claufari Helper.app'),
+    path.join(process.env.CIS_APP || path.join(os.homedir(), 'Applications', 'Claufari.app'), 'Contents', 'Helpers', 'Claufari Helper.app'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || '';
+}
+
+function startHelper() {
+  // Tests start a bare helper binary themselves or name one here.
+  if (process.env.CIS_AX_HELPER) { spawn(process.env.CIS_AX_HELPER, [], { detached: true, stdio: 'ignore', env: process.env }).unref(); return true; }
+  const app = helperApp();
+  if (!app) return false;
+  // Launched through macOS, not as a child of this process, so that the Accessibility
+  // permission belongs to "Claufari Helper" and not to whatever started the bridge.
+  execFile('/usr/bin/open', ['-g', '-j', '-a', app], () => {});
+  return true;
+}
+
+async function axEnsure() {
+  if (ax.socket) return;
+  if (!ax.opening) {
+    ax.opening = (async () => {
+      try { await axOpen(); return; } catch (e) { /* not running yet */ }
+      if (!startHelper()) throw new Error('helper-not-installed');
+      for (let i = 0; i < 25; i++) {
+        await sleep(160);
+        try { await axOpen(); return; } catch (e) { /* still starting */ }
+      }
+      throw new Error('helper-unavailable');
+    })().finally(() => { ax.opening = null; });
+  }
+  await ax.opening;
+}
+
+async function axRequest(body) {
+  await axEnsure();
+  return new Promise((resolve) => {
+    const id = ax.next++;
+    const timer = setTimeout(() => { ax.pending.delete(id); resolve({ ok: false, reason: 'helper-timeout' }); }, 6000);
+    ax.pending.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    ax.socket.write(JSON.stringify(Object.assign({}, body, { id })) + '\n');
+  });
 }
 
 // ---------------------------------------------------------------- MCP client side
@@ -184,10 +297,11 @@ async function onClientMessage(client, msg) {
     client.id = String(msg.clientId || client.id);
     client.name = String(msg.name || 'client');
     client.lingerMs = Math.min(Math.max(Number(msg.lingerMs) || 0, 0), 60 * 60 * 1000);
+    client.noRealClicks = !!msg.noRealClicks;
     if (lingering.has(client.id)) { clearTimeout(lingering.get(client.id)); lingering.delete(client.id); }
     sendClient(client, { type: 'hello-ok', status: statusSnapshot() });
     sendExtension({ type: 'settings', settings: currentSettings() });
-    sendExtension({ type: 'client-here', client: client.id, name: client.name });
+    sendExtension({ type: 'client-here', client: client.id, name: client.name, noRealClicks: client.noRealClicks });
     return;
   }
   if (msg.type === 'status') {

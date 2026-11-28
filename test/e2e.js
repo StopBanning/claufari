@@ -20,6 +20,10 @@ const ROOT = path.join(__dirname, '..');
 const RIG = process.env.RIG || path.join(ROOT, 'build', 'rig'); // scripts/build-rig.sh
 const OUT = process.env.OUT_DIR || path.join(ROOT, 'build', 'e2e');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Real clicks go through the Accessibility helper (build/ax-helper), pointed at the rig. REAL=0
+// runs the whole suite with them switched off, as on a Mac where nobody granted the permission.
+let REAL = process.env.REAL !== '0';
+const HELPER = path.join(ROOT, 'build', 'ax-helper');
 
 const results = [];
 function check(name, ok, detail) {
@@ -138,7 +142,7 @@ class Rig {
   const never = await site.start();
   const hostOf = (origin) => new URL(origin).host;
   const writeConfig = (extra) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(Object.assign({
-    port, token, approvalWaitMs: 3500,
+    port, token, approvalWaitMs: 3500, realClicks: REAL,
     allowedSites: [hostOf(web.origin), hostOf(web.innerOrigin)],
     neverSites: [hostOf(never.origin)],
   }, extra || {})), { mode: 0o600 });
@@ -147,6 +151,37 @@ class Rig {
   const env = { ...process.env, CIS_HOME: home, CIS_NO_LAUNCH: '1', CIS_IDLE_EXIT_MS: '5000' };
 
   const rig = new Rig(extDir);
+  // The helper may only look into the process named when it starts: here, the rig.
+  env.CIS_AX_HELPER = HELPER;
+  env.CIS_AX_TARGET_PID = String(rig.proc.pid);
+  let helper = null;
+  let helperAllowed = false;
+  if (REAL && fs.existsSync(HELPER)) {
+    helper = spawn(HELPER, [], { env, stdio: 'ignore' });
+    helperAllowed = await new Promise((resolve) => {
+      const hm = (m) => crypto.createHmac('sha256', token).update(m).digest('hex');
+      let tries = 0;
+      const attempt = () => {
+        const s = net.connect(path.join(home, 'ax.sock'));
+        let buf = '';
+        s.on('error', () => { if (++tries < 30) setTimeout(attempt, 100); else resolve(false); });
+        s.on('data', (d) => {
+          buf += d;
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const m = JSON.parse(buf.slice(0, i));
+            buf = buf.slice(i + 1);
+            if (m.type === 'challenge') s.write(JSON.stringify({ type: 'hello', proof: hm('axc|' + m.nonce), nonce: 'e2e' }) + '\n');
+            else if (m.type === 'welcome') { s.end(); resolve(!!m.allowed); }
+            else { s.end(); resolve(false); }
+          }
+        });
+      };
+      attempt();
+    });
+  }
+  if (REAL && !helperAllowed) { REAL = false; writeConfig(); console.log('NOTE  real clicks are not tested: the program running these tests may not use Accessibility.'); }
+  console.log(`      (real clicks: ${REAL ? 'on' : 'off'})`);
   const mcp = new McpClient(env);
   let second = null;
   const only = process.env.ONLY ? new RegExp(process.env.ONLY, 'i') : null;
@@ -273,8 +308,9 @@ class Rig {
       const click = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: pt });
       check('click by coordinate hits the button', /Clicked button "Count clicks"/.test(click.text), click.text);
       const out = await outText('/form.html');
-      const m = /counter=1 trusted=false at=(\d+),(\d+)/.exec(out || '');
-      check('the page saw the click at that point', m && Math.abs(Number(m[1]) - pt[0]) <= 2 && Math.abs(Number(m[2]) - pt[1]) <= 2, `${out} vs ${pt}`);
+      const m = /counter=1 trusted=(true|false) at=(\d+),(\d+)/.exec(out || '');
+      check('the page saw the click at that point', m && Math.abs(Number(m[2]) - pt[0]) <= 2 && Math.abs(Number(m[3]) - pt[1]) <= 2, `${out} vs ${pt}`);
+      check(REAL ? 'and it was a real click' : 'and it was a simulated click', m && m[1] === String(REAL), out);
       const dbl = await mcp.tool('computer', { action: 'double_click', tabId: tab, coordinate: pt });
       check('double_click fires two clicks', /counter=3/.test(await outText('/form.html')), dbl.text + ' / ' + await outText('/form.html'));
       const span = await findRef(tab, 'styled span button');
@@ -757,6 +793,80 @@ class Rig {
       check('the extension\'s own status is not labelled as page text, and explains site permissions', !/untrusted-page-content/.test(status.raw) && /Site permissions:/.test(status.raw), status.raw);
     });
 
+    await section('real clicks', async () => {
+      if (!REAL) { console.log('      (skipped: real clicks are off for this run)'); return; }
+      const seen = async () => (await pageValue('/slow.html', 'window.seen.splice(0)')) || [];
+      const out = () => pageValue('/slow.html', "document.getElementById('out').textContent");
+      const front = async () => (await rig.cmd({ cmd: 'front' })).frontmostIsRig;
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+      const frontBefore = await front();
+
+      const plainRef = await findRef(tab, 'Plain button');
+      const byRef = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: plainRef });
+      const first = await seen();
+      check('a click by reference is a real click, and says so', !byRef.isError && /\(real click\)/.test(byRef.text) && (await out()) === 'plain clicked', byRef.text);
+      check('the page received genuine mousedown, mouseup and click', ['plain mousedown real', 'plain mouseup real', 'plain click real'].every((x) => first.includes(x)) && !first.some((x) => /scripted/.test(x)), JSON.stringify(first));
+      check('... exactly once', first.filter((x) => x === 'plain click real').length === 1, JSON.stringify(first));
+
+      const point = pointOf(await mcp.tool('find', { tabId: tab, query: 'Plain button' }));
+      const byPoint = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: point });
+      const second2 = await seen();
+      check('a click by screenshot coordinates on a button is real too', /\(real click\)/.test(byPoint.text) && second2.includes('plain click real'), byPoint.text + JSON.stringify(second2));
+
+      const jump = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Jump link') });
+      check('a real click on a link is followed', /\(real click\)/.test(jump.text) && (await seen()).includes('jump click real') && (await pageValue('/slow.html', 'location.hash')) === '#here', jump.text);
+
+      const tileRef = await findRef(tab, 'Tile without a role');
+      const tile = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: tileRef });
+      check('an element that is only clickable by script is pressed for real when named by reference', /\(real click\)/.test(tile.text) && (await seen()).includes('tile click real') && (await out()) === 'tile clicked', tile.text);
+      const tilePoint = pointOf(await mcp.tool('find', { tabId: tab, query: 'Tile without a role' }));
+      const tileAt = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: tilePoint });
+      const tileSeen = await seen();
+      check('... but by coordinates it stays simulated, since the exact spot may matter', !/real click/.test(tileAt.text) && tileSeen.includes('tile click scripted'), tileAt.text + JSON.stringify(tileSeen));
+
+      const boxRef = await findRef(tab, 'Notes box');
+      const intoBox = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: boxRef });
+      const boxSeen = await seen();
+      check('a real click on a text field gives it real focus', /\(real click\)/.test(intoBox.text) && boxSeen.includes('box focus real') && (await pageValue('/slow.html', 'document.activeElement && document.activeElement.id')) === 'box', intoBox.text + JSON.stringify(boxSeen));
+      const typed = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'hello there' });
+      check('... and typing goes into it', !typed.isError && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'hello there', typed.text);
+      await seen();
+      const filled = await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'set as a whole' });
+      const fillSeen = await seen();
+      check('form_input enters text as genuine input', !filled.isError && /real input/.test(filled.text) && fillSeen.includes('box input real') && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
+
+      const choose = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Choose file button') });
+      check('a page that answers a real click by opening a file picker is stopped and Claude is told', /\(real click\)/.test(choose.text) && /file picker/.test(choose.text) && /file_upload/.test(choose.text) && (await out()) === 'asked for a file', choose.text);
+
+      check('no marker is left on the page', (await pageValue('/slow.html', "document.querySelectorAll('[class*=\"cfr-\"]').length")) === 0);
+      check('the app in front did not change', (await front()) === frontBefore && frontBefore === false);
+
+      // Inside a frame from another site, where Safari refuses focus from script.
+      await mcp.tool('navigate', { tabId: tab, url: U('/outer.html') });
+      const coupon = await findRef(tab, 'Coupon code field');
+      const inFrame = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: coupon });
+      check('a real click reaches a field inside a frame from another site', /\(real click\)/.test(inFrame.text), inFrame.text);
+      const frameTyped = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'SAVE10' });
+      const frameKey = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'End' });
+      check('... and the field there now holds real focus', !frameTyped.isError && /Coupon/.test(frameTyped.text) && /focus: .*Coupon/i.test(frameKey.text), frameTyped.text + '\n' + frameKey.text);
+
+      // A site the person kept read-only gets no click of any kind.
+      await mcp.tool('navigate', { tabId: tab, url: other.innerOrigin + '/inner.html' });
+      const kept = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Apply coupon button') });
+      check('a read-only site gets no click, real or otherwise', kept.isError && /read-only/.test(kept.text), kept.text);
+
+      // Switched off in the settings: clicks are simulated again, without fuss.
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+      writeConfig({ realClicks: false });
+      const offRef = await findRef(tab, 'Plain button');
+      await seen();
+      const off = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: offRef });
+      const offSeen = await seen();
+      check('with real clicks switched off the click is simulated and still works', !off.isError && /\(simulated click\)/.test(off.text) && offSeen.includes('plain click scripted') && !offSeen.some((x) => /real/.test(x)), off.text + JSON.stringify(offSeen));
+      writeConfig({ realClicks: true });
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+    });
+
     await section('waiting and change reports', async () => {
       const out = () => pageValue('/slow.html', "document.getElementById('out').textContent");
       const press = async (label) => {
@@ -1010,6 +1120,8 @@ class Rig {
     if (rigErrors.length) console.log('rig reported:', JSON.stringify(rigErrors).slice(0, 2000));
     mcp.stop();
     if (second) second.stop();
+    if (helper) { try { helper.kill(); } catch (e) { /* gone */ } }
+    try { require('child_process').execFileSync('/usr/bin/pkill', ['-f', HELPER]); } catch (e) { /* none left */ }
     rig.stop();
     for (const s of [web, other, third, never]) { s.server.close(); s.inner.close(); }
     try { process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM'); } catch (e) { /* hub already gone */ }

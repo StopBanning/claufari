@@ -185,6 +185,10 @@ const SLOW = `${head('Slow page')}<body><h1>Slow page</h1>
 <button id="break" type="button">Break things</button>
 <button id="hide" type="button">Hide banner</button>
 <button id="plain" type="button">Plain button</button>
+<a id="jump" href="#here">Jump link</a>
+<div id="tile" tabindex="-1" style="padding:8px;border:1px solid #999;width:200px">Tile without a role</div>
+<label>Notes box <input id="box" type="text"></label>
+<input id="pick" type="file" hidden><button id="choose" type="button">Choose file</button>
 <pre id="out"></pre>
 <script>
 const out = document.getElementById('out');
@@ -194,6 +198,11 @@ document.getElementById('steps').onclick = () => { let n = 0; const t = setInter
 document.getElementById('break').onclick = () => { console.error('widget exploded'); fetch('/api/missing').catch(() => {}); };
 document.getElementById('hide').onclick = () => { setTimeout(() => { document.getElementById('banner').remove(); }, 700); };
 document.getElementById('plain').onclick = () => { out.textContent = 'plain clicked'; };
+document.getElementById('tile').addEventListener('click', () => { out.textContent = 'tile clicked'; });
+document.getElementById('choose').onclick = () => { document.getElementById('pick').click(); out.textContent = 'asked for a file'; };
+// What kind of events arrived, for the tests of real clicks.
+window.seen = [];
+for (const id of ['plain', 'jump', 'tile', 'box', 'choose']) for (const type of ['mousedown', 'mouseup', 'click', 'focus', 'input']) document.getElementById(id).addEventListener(type, (e) => window.seen.push(id + ' ' + type + ' ' + (e.isTrusted ? 'real' : 'scripted')));
 </script></body></html>`;
 
 function start() {

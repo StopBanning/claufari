@@ -71,7 +71,7 @@ class Hub {
       socket.setEncoding('utf8');
       socket.once('error', (e) => { if (!ready) reject(e); });
       socket.on('connect', () => {
-        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid, lingerMs: this.lingerMs }) + '\n');
+        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid, lingerMs: this.lingerMs, noRealClicks: !!process.env.CIS_NO_REAL_CLICKS }) + '\n');
       });
       socket.on('data', (chunk) => {
         buffer += chunk;

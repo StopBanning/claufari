@@ -22,6 +22,7 @@ function paths() {
     home,
     config: path.join(home, 'config.json'),
     socket: path.join(home, 'hub.sock'),
+    ax: path.join(home, 'ax.sock'), // the helper that makes real clicks listens here
     log: path.join(home, 'hub.log'),
     pid: path.join(home, 'hub.pid'),
   };
