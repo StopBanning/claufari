@@ -45,9 +45,20 @@ swiftc -O -target "$TARGET" -sdk "$SDK" -application-extension -parse-as-library
   -Xlinker -e -Xlinker _NSExtensionMain \
   -o "$APPEX/Contents/MacOS/ClaufariExtension"
 
+# The helper that makes real clicks. It is a separate, background-only app inside this one so
+# that macOS shows "Claufari Helper" as the program holding the Accessibility permission. It is
+# not sandboxed: a sandboxed program may not use Accessibility on other apps.
+HELPER="$APP/Contents/Helpers/Claufari Helper.app"
+mkdir -p "$HELPER/Contents/MacOS"
+echo "compiling helper"
+swiftc -swift-version 5 -O -target "$TARGET" -sdk "$SDK" -framework AppKit "$ROOT/app/Helper/main.swift" \
+  -o "$HELPER/Contents/MacOS/ClaufariHelper"
+
 fill() { sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/g" -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" "$1" > "$2"; }
 fill "$ROOT/app/App/Info.plist" "$APP/Contents/Info.plist"
 fill "$ROOT/app/Extension/Info.plist" "$APPEX/Contents/Info.plist"
+fill "$ROOT/app/Helper/Info.plist" "$HELPER/Contents/Info.plist"
+printf 'APPL????' > "$HELPER/Contents/PkgInfo"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # The web extension itself, and the bridge + MCP server that Claude runs.
@@ -78,6 +89,7 @@ if [ -z "$IDENTITY" ]; then
   echo "      Safari will only load it with Developer > Allow unsigned extensions switched on."
 fi
 codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$ROOT/app/Extension/Extension.entitlements" "$APPEX"
+codesign --force --sign "$IDENTITY" --timestamp=none "$HELPER"
 codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$ROOT/app/App/App.entitlements" "$APP"
 codesign --verify --strict --deep "$APP"
 

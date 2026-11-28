@@ -26,9 +26,9 @@ trademark.
     the same idea with different trade-offs.
   - Apple's own `safaridriver --mcp` (Safari 27): a separate automation session without
     your sign-ins.
-- **No real clicks yet.** Pointer and key events are synthesized inside the page
-  (`isTrusted` is false). Sites that insist on a genuine user gesture will not respond.
-  Some of the projects above have a real-click path; this one does not.
+- **Real clicks are optional and new.** Out of the box, pointer and key events are
+  synthesized inside the page (`isTrusted` is false). Real clicks through macOS
+  Accessibility can be switched on (see below); key presses are always simulated.
 
 ## What it does
 
@@ -72,6 +72,45 @@ claufari help                              # the tools and the rules for using t
 Tell the session: "use the `claufari` command; run `claufari help` first". The command keeps
 its Safari window for ten minutes after the last call, and `--session NAME` gives a separate
 window for a separate task. Site permissions apply exactly as they do to the MCP tools.
+
+## Real clicks (optional)
+
+By default Claufari's clicks are made by script inside the page, so the page sees
+`isTrusted: false`. Most sites do not care; some do. With real clicks switched on, a small
+helper presses the element through macOS Accessibility instead, and the page receives genuine
+`mousedown`, `mouseup` and `click`. The pointer does not move and Safari stays where it is.
+
+```
+claufari real-clicks on        # then allow "Claufari Helper" in
+                               # System Settings > Privacy & Security > Accessibility
+claufari real-clicks status
+claufari real-clicks off
+```
+
+- **What becomes real:** a left click on something pressed as a whole (a link, a button, a
+  checkbox or radio, a text field, an element with a button-like role), by reference or by
+  screenshot coordinates. Text fields get real focus, also inside frames from other sites, and
+  `form_input` enters text as genuine input. The tool result says "(real click)" or
+  "(simulated click)".
+- **What stays simulated:** right, double and triple clicks, drags, hover, key presses, and
+  clicks where the exact spot matters (sliders, canvases). Without the permission everything
+  is simulated, exactly as before.
+- **The helper is narrow on purpose.** Accessibility lets a program control the whole Mac, so
+  the helper has three operations (press, focus, set value), acts only on an element the
+  extension itself has just marked with a random class, looks only inside Safari's windows,
+  and takes requests only from the bridge after both have proved they hold the secret. It has
+  no operation that takes screen coordinates, a key, a script or another app. It runs only
+  while a bridge is connected to it.
+- **Consequences of a genuine click.** A page that receives one may do what a user gesture
+  allows: play sound, ask for a permission, a passkey or a payment sheet. Those wait for you
+  as they always do. A file picker opened by script is stopped; use `file_upload`.
+- **Accessibility stays switched on in Safari while the helper runs**, for all of its pages,
+  as it does for anyone using VoiceOver: a little memory and speed. It is switched off again
+  when the helper exits.
+
+Measured in the test harness on macOS 27.2.1 (WebKit, not Safari itself). In Safari it has
+been checked only by running `node test/live.js --real-clicks`; see the pull request that
+added it for what that run showed.
 
 ## Cleaning up after itself
 

@@ -2,6 +2,7 @@
 // Live check against the REAL Safari through the installed bridge and extension.
 //
 //   node test/live.js
+//   node test/live.js --real-clicks     also checks real clicks (after: claufari real-clicks on)
 //
 // It opens its own Safari window (in the background), drives pages from a local test
 // site, and closes its tabs at the end. It never looks at or touches your own tabs.
@@ -30,6 +31,9 @@ const ROOT = path.join(__dirname, '..');
 const SERVER = process.env.MCP_SERVER || path.join(ROOT, 'server', 'mcp-server.js');
 const OUT = process.env.OUT_DIR || path.join(ROOT, 'build', 'live');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Without --real-clicks this session asks for simulated clicks only, whatever the settings
+// say, so that running the suite never sends real clicks into Safari unasked.
+const REAL_CLICKS = process.argv.includes('--real-clicks');
 const results = [];
 function check(name, ok, detail) {
   results.push({ name, ok: !!ok });
@@ -39,7 +43,7 @@ function check(name, ok, detail) {
 
 class Mcp {
   constructor() {
-    this.proc = spawn(process.execPath, [SERVER], { env: { ...process.env, CIS_NO_LAUNCH: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.proc = spawn(process.execPath, [SERVER], { env: Object.assign({}, process.env, { CIS_NO_LAUNCH: '1' }, REAL_CLICKS ? {} : { CIS_NO_REAL_CLICKS: '1' }), stdio: ['pipe', 'pipe', 'pipe'] });
     this.pending = new Map();
     this.nextId = 1;
     let buf = '';
@@ -316,6 +320,50 @@ class Mcp {
       check('timers inside the frame are kept alive too', /inner timer alive/.test(await js(tab, "document.getElementById('out').textContent")), await js(tab, "document.getElementById('out').textContent"));
       const con = await mcp.tool('read_console_messages', { tabId: t, pattern: 'inner frame' });
       check('console output from the frame is captured', /inner frame ready/.test(con.text), con.text);
+    });
+
+    if (REAL_CLICKS) await section('real clicks in your Safari', async () => {
+      const { execFileSync } = require('child_process');
+      const frontApp = () => { try { return execFileSync('/usr/bin/lsappinfo', ['info', '-only', 'name', execFileSync('/usr/bin/lsappinfo', ['front'], { encoding: 'utf8' }).trim()], { encoding: 'utf8' }).trim(); } catch (e) { return 'unknown'; } };
+      const seen = async () => { try { return JSON.parse(await js(tab, 'JSON.stringify(window.seen.splice(0))')); } catch (e) { return []; } };
+      const value = (code) => js(tab, code);
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+      const before = frontApp();
+      console.log(`      (app in front while testing: ${before}. To test with Safari hidden, hide it with Cmd-H and run this again.)`);
+
+      const plain = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Plain button') });
+      const first = await seen();
+      console.log('      ' + plain.text.split('\n')[0]);
+      if (!check('a click on a button is a real click', /\(real click\)/.test(plain.text), plain.text + '\nIf it says "simulated", run: claufari real-clicks status')) return;
+      check('the page received genuine mousedown, mouseup and click, once', ['plain mousedown real', 'plain mouseup real', 'plain click real'].every((x) => first.includes(x)) && first.filter((x) => x === 'plain click real').length === 1 && !first.some((x) => /scripted/.test(x)), JSON.stringify(first));
+
+      const jump = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Jump link') });
+      check('a real click on a link is followed', /\(real click\)/.test(jump.text) && (await seen()).includes('jump click real') && (await value('location.hash')) === '#here', jump.text);
+
+      const boxRef = await findRef(tab, 'Notes box');
+      const box = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: boxRef });
+      const boxSeen = await seen();
+      check('a real click on a text field gives it real focus', /\(real click\)/.test(box.text) && boxSeen.includes('box focus real') && (await value('document.activeElement && document.activeElement.id')) === 'box', box.text + JSON.stringify(boxSeen));
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'hello there' });
+      check('typing goes into the focused field', (await value("document.getElementById('box').value")) === 'hello there');
+      await seen();
+      const filled = await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'set as a whole' });
+      const fillSeen = await seen();
+      check('form_input enters text as genuine input', /real input/.test(filled.text) && fillSeen.includes('box input real') && (await value("document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
+
+      const choose = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Choose file button') });
+      check('a file picker the page tries to open after a real click is stopped (look: no dialog should be open in Safari)', /\(real click\)/.test(choose.text) && /file picker/.test(choose.text), choose.text);
+      check('no marker is left on the page', (await value("String(document.querySelectorAll('[class*=\"cfr-\"]').length)")) === '0');
+
+      await mcp.tool('navigate', { tabId: tab, url: U('/outer.html') });
+      const inFrame = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Coupon code field') });
+      const frameTyped = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'SAVE10' });
+      const frameKey = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'End' });
+      check('a field inside a frame from another site gets a real click and real focus', /\(real click\)/.test(inFrame.text) && /focus: .*Coupon/i.test(frameKey.text), inFrame.text + '\n' + frameTyped.text + '\n' + frameKey.text);
+
+      const after = frontApp();
+      check('the app in front did not change while clicking', before === after, `${before} -> ${after}`);
+      console.log('      (Also worth a look by eye: your pointer did not move, and Safari did not come forward.)');
     });
 
     await section('resize', async () => {

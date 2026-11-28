@@ -88,6 +88,20 @@
 
   function installDialogs() {
     const nativeOpen = window.open;
+    // A real click gives the page a genuine user gesture, and with it the right to open a
+    // file picker from script. That would put a system dialog on a window nobody is looking
+    // at, so for the moment the content script marks around a real click it is refused.
+    const guarded = (input) => {
+      try { return !!input && input.type === 'file' && Number(document.documentElement.getAttribute('data-cfr-guard') || 0) > Date.now(); } catch (e) { return false; }
+    };
+    for (const name of ['click', 'showPicker']) {
+      const native = HTMLInputElement.prototype[name];
+      if (typeof native !== 'function') continue;
+      HTMLInputElement.prototype[name] = function () {
+        if (guarded(this)) { hook.pickers = (hook.pickers || 0) + 1; return undefined; }
+        return native.apply(this, arguments);
+      };
+    }
     const noteDialog = (type, message, answer) => {
       hook.dialogs.push({ type, message: clip(String(message == null ? '' : message), 1000), answer, time: Date.now() });
       if (hook.dialogs.length > 50) hook.dialogs.shift();
