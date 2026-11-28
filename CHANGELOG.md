@@ -7,7 +7,8 @@
   with `claufari real-clicks on`.
 - **The approval question is a floating panel** of the Claufari app, on the display in use
   and above other apps. The Safari window remains as a fallback.
-- **A visible pointer** shows where Claude just clicked or hovered.
+- **A visible pointer** shows where Claude just clicked or hovered, in six styles to pick
+  from in the toolbar button (Orb by default).
 - **Speed.** Actions can name their element in words (`target`), `read_page` can list only
   what is on screen (`scope: "viewport"`), hover and scroll answer faster.
 - **Actions wait for the page** to settle and report console errors and failed requests they

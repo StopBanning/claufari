@@ -1938,12 +1938,16 @@
       .dot { width: 8px; height: 8px; border-radius: 50%; background: #ff8a3d; }
       button { all: unset; cursor: pointer; font: 600 12px/1 -apple-system, BlinkMacSystemFont, sans-serif; color: #1c1e26; background: #ff8a3d; border-radius: 999px; padding: 6px 12px; }
       button:hover { background: #ffa566; }
-      .cursor { position: fixed; left: 0; top: 0; width: 24px; height: 24px; pointer-events: none; opacity: 0; transform: translate(-60px, -60px);
-        transition: transform 0.18s ease-out; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5)); }
+      .cursor { position: fixed; left: 0; top: 0; width: 1px; height: 1px; pointer-events: none; opacity: 0; transform: translate(-80px, -80px);
+        transition: transform 0.18s ease-out; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35)); }
       .cursor.on { opacity: 1; }
-      .ripple { position: fixed; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%; pointer-events: none;
-        border: 2.5px solid rgba(255, 138, 61, 0.95); background: rgba(255, 138, 61, 0.18); animation: cfr-ripple 0.5s ease-out forwards; }
-      @keyframes cfr-ripple { from { transform: scale(0.25); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
+      .cursor svg, .ripple svg { position: absolute; left: 0; top: 0; overflow: visible; }
+      .cursor .breathe { transform-box: fill-box; transform-origin: center; }
+      .cursor.fresh .breathe { animation: cfr-breathe 1.6s ease-in-out 2; }
+      @keyframes cfr-breathe { 0%, 100% { transform: scale(1); opacity: 0.28; } 50% { transform: scale(1.3); opacity: 0.5; } }
+      .ripple { position: fixed; width: 0; height: 0; pointer-events: none; }
+      .ripple svg { transform-origin: 0 0; animation: cfr-ripple 0.55s ease-out forwards; }
+      @keyframes cfr-ripple { from { transform: scale(0.35); opacity: 1; } to { transform: scale(1.45); opacity: 0; } }
       .stopped .cursor, .stopped .ripple { display: none; }
       .stopped .frame { box-shadow: inset 0 0 0 3px rgba(150, 150, 160, 0.9); }
       .stopped .dot { background: #9a9aa6; }
@@ -1969,20 +1973,13 @@
       try { B.runtime.sendMessage({ type: 'cis-stop' }); } catch (e) { /* background unreachable */ }
     });
     pill.append(dot, label, stop);
-    // Claude's pointer: an arrow that moves to where Claude points, with a ring on each click,
+    // Claude's pointer: a mark that moves to where Claude points, with a pulse on each click,
     // so someone watching can follow along. It is drawing only; it never receives events.
-    const SVG = 'http://www.w3.org/2000/svg';
-    const cursor = document.createElementNS(SVG, 'svg');
-    cursor.setAttribute('class', 'cursor');
-    cursor.setAttribute('viewBox', '0 0 24 24');
-    const arrow = document.createElementNS(SVG, 'path');
-    arrow.setAttribute('d', 'M3 2 L3 19 L8 14.5 L11.5 22 L14.5 20.6 L11 13.2 L18 13.2 Z');
-    arrow.setAttribute('fill', '#ff8a3d');
-    arrow.setAttribute('stroke', '#1c1e26');
-    arrow.setAttribute('stroke-width', '1.4');
-    arrow.setAttribute('stroke-linejoin', 'round');
-    cursor.appendChild(arrow);
+    // Its look is one of the styles in pointers.js, chosen by the person.
+    const cursor = document.createElement('div');
+    cursor.className = 'cursor';
     overlay.cursor = cursor;
+    overlay.pointerStyle = '';
     wrap.append(frame, pill, cursor);
     root.append(style, wrap);
     overlay.host = host;
@@ -1996,11 +1993,18 @@
   // click, draws a ring there. Only where the orange outline is showing.
   let pointerIdle = null;
   function pointerShow(p) {
-    if (!overlay.shown || !overlay.cursor || !overlay.host || !overlay.host.isConnected) return { shown: false };
+    const looks = globalThis.CISPointers;
+    if (!looks || !overlay.shown || !overlay.cursor || !overlay.host || !overlay.host.isConnected) return { shown: false };
     const x = Math.round(Number(p.x) || 0);
     const y = Math.round(Number(p.y) || 0);
     const kind = p.kind === 'move' ? 'move' : 'click';
-    const place = `translate(${x - 3}px, ${y - 2}px)`; // the arrow's tip is at 3,2
+    const style = looks.has(p.style) ? p.style : looks.DEFAULT;
+    if (overlay.pointerStyle !== style) {
+      overlay.cursor.textContent = '';
+      overlay.cursor.appendChild(looks.make(document, looks.STYLES[style].body));
+      overlay.pointerStyle = style;
+    }
+    const place = `translate(${x}px, ${y}px)`;
     if (!overlay.cursor.classList.contains('on')) {
       // First appearance: be there at once. Only later moves glide.
       overlay.cursor.style.transition = 'none';
@@ -2012,16 +2016,23 @@
       overlay.cursor.style.transform = place;
     }
     if (kind === 'click') {
-      const ring = document.createElement('div');
-      ring.className = 'ripple';
-      ring.style.left = x + 'px';
-      ring.style.top = y + 'px';
-      overlay.root.appendChild(ring);
-      setTimeout(() => ring.remove(), 700);
+      const pulse = document.createElement('div');
+      pulse.className = 'ripple';
+      pulse.style.left = x + 'px';
+      pulse.style.top = y + 'px';
+      pulse.appendChild(looks.make(document, looks.STYLES[style].pulse));
+      overlay.root.insertBefore(pulse, overlay.cursor);
+      setTimeout(() => pulse.remove(), 800);
     }
+    // The halo breathes twice after each action and then rests: motion means "Claude just did
+    // something here", and a page that is being read is not kept moving.
+    overlay.cursor.classList.remove('fresh');
+    overlay.cursor.getBoundingClientRect();
+    overlay.cursor.classList.add('fresh');
     clearTimeout(pointerIdle);
     pointerIdle = setTimeout(() => { if (overlay.cursor) overlay.cursor.classList.remove('on'); }, 6000);
     overlay.host.setAttribute('data-pointer', `${x},${y},${kind}`);
+    overlay.host.setAttribute('data-pointer-style', style);
     return { shown: true };
   }
 

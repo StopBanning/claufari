@@ -972,6 +972,40 @@ class Rig {
       await sleep(250);
       check('... and follows a hover without a click ring', /,move$/.test(String(await pointerNow())), String(await pointerNow()));
 
+      // The look of the pointer is the person's choice, made in the toolbar popup.
+      const styleNow = () => pageValue('/slow.html', "(document.querySelector('claufari-marker') || { getAttribute() { return null; } }).getAttribute('data-pointer-style')");
+      const picture = async (name) => { const file = path.join(OUT, `pointer-${name}.png`); await rig.cmd({ cmd: 'snapshot', tab: await rig.tabFor('/slow.html'), path: file }); console.log(`      (picture: ${file})`); };
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: spot });
+      await sleep(250);
+      check('the pointer is the Orb unless the person chose another', (await styleNow()) === 'orb', String(await styleNow()));
+      await picture('orb');
+      const baseURL = (rig.events.find((ev) => ev.event === 'extension-loaded') || {}).baseURL || '';
+      await rig.cmd({ cmd: 'open', url: baseURL + 'popup.html' });
+      await sleep(900);
+      const choice = (name) => `[data-pointer-choice="${name}"]`;
+      const centre = async (selector) => (await rig.eval('popup.html', `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`)).value;
+      const press = async (selector) => { const at = await centre(selector); if (!at) return false; await rig.cmd({ cmd: 'click', tab: await rig.tabFor('popup.html'), x: at[0], y: at[1] }); await sleep(500); return true; };
+      check('the popup offers all six pointer styles', (await rig.eval('popup.html', "document.querySelectorAll('[data-pointer-choice]').length")).value === 6 && (await rig.eval('popup.html', "document.querySelector('.chosen').dataset.pointerChoice")).value === 'orb');
+      await rig.eval('popup.html', `document.querySelector(${JSON.stringify(choice('arcade'))}).click(); 1`);
+      await sleep(300);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: spot });
+      await sleep(250);
+      check('a scripted click in the popup does not change the pointer', (await styleNow()) === 'orb', String(await styleNow()));
+      check('a real click reaches a pointer style', await press(choice('classic')));
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: spot });
+      await sleep(250);
+      check('a real click on a style changes the pointer', (await styleNow()) === 'classic' && (await rig.eval('popup.html', "document.querySelector('.chosen').dataset.pointerChoice")).value === 'classic', String(await styleNow()));
+      await picture('classic');
+      for (const name of ['needle', 'tag', 'reticle', 'arcade']) {
+        await press(choice(name));
+        await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: spot });
+        await sleep(250);
+        if ((await styleNow()) === name) await picture(name);
+      }
+      await press(choice('orb'));
+      const popupTab = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs.find((t) => /popup\.html/.test(t.url));
+      if (popupTab) await mcp.tool('tabs_close', { tabId: popupTab.tabId });
+
       // The app's floating panel, with a stand-in program in place of the app: the bridge
       // runs it, and whatever it prints is the person's answer.
       const fresh = await site.start();

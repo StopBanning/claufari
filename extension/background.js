@@ -383,7 +383,9 @@
 
   // Settings the bridge sends along (config.json on this Mac): { "keepAlive": false } turns
   // off the layer that keeps background pages running.
-  const settings = { keepAlive: true, keepWindows: false, approvalWaitMs: 30000, realClicks: false };
+  const settings = { keepAlive: true, keepWindows: false, approvalWaitMs: 30000, realClicks: false, pointer: 'orb' };
+  // The look of Claude's visible pointer is the person's choice, made in the toolbar popup.
+  B.storage.local.get('cisPointer').then((got) => { if (got && typeof got.cisPointer === 'string') settings.pointer = got.cisPointer; }).catch(() => {});
 
   async function injectHook(tabId) {
     const options = { keepAlive: settings.keepAlive };
@@ -431,8 +433,8 @@
 
   async function inject(tabId) {
     // Every frame gets its own copy, so frames from other sites can be read and driven too.
-    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] }); }
-    catch (e) { await B.scripting.executeScript({ target: { tabId }, files: ['content.js'] }); }
+    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['pointers.js', 'content.js'] }); }
+    catch (e) { await B.scripting.executeScript({ target: { tabId }, files: ['pointers.js', 'content.js'] }); }
     try { await injectHook(tabId); } catch (e) { /* the recorder is optional */ }
     const meta = metaFor(tabId);
     meta.prepared = true;
@@ -486,7 +488,7 @@
 
   async function mapFrames(tabId) {
     const registry = framesOf(tabId);
-    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] }); } catch (e) { /* frames that refuse scripts are simply not reachable */ }
+    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['pointers.js', 'content.js'] }); } catch (e) { /* frames that refuse scripts are simply not reachable */ }
     const visit = async (parentFrame, depth) => {
       let listed;
       try { listed = await page(tabId, 'listFrames', {}, 8000, parentFrame); } catch (e) { return; }
@@ -968,7 +970,7 @@
   async function afterAction(client, tab, seqBefore, lines, opened, point, pointerKind) {
     const notes = [];
     // Show the person watching where Claude just pointed. Not waited for.
-    if (point) page(tab.id, 'pointerShow', { x: point[0], y: point[1], kind: pointerKind || 'click' }, 1500, 0).catch(() => {});
+    if (point) page(tab.id, 'pointerShow', { x: point[0], y: point[1], kind: pointerKind || 'click', style: settings.pointer }, 1500, 0).catch(() => {});
     if (opened && perms.isNever(PERM.hostKey(opened))) {
       notes.push(`The link wanted a new tab on ${PERM.hostKey(opened)}, which is on the person's never-list for Claude, so it was not opened.`);
     } else if (opened) {
@@ -1906,12 +1908,13 @@
           else if (msg.op === 'revoke' && host) await perms.revoke(host);
           else if (msg.op === 'allowAll') await perms.setAllowAll(!!msg.on);
           else if (msg.op === 'closeAll') await closeEverything();
+          else if (msg.op === 'pointer' && typeof msg.name === 'string' && /^[a-z]{2,20}$/.test(msg.name)) { settings.pointer = msg.name; await B.storage.local.set({ cisPointer: msg.name }); }
           else if (msg.op === 'addNever' && host) await perms.addNever(host);
           else if (msg.op === 'removeNever' && host) await perms.removeNever(host);
         }
         let openTabs = state.shared.size;
         for (const client of state.clients.values()) openTabs += client.tabs.size;
-        return Object.assign(perms.summary(), { openTabs });
+        return Object.assign(perms.summary(), { openTabs, pointer: settings.pointer });
       })();
     }
     return undefined;
@@ -1958,6 +1961,9 @@
         shape: [win.left, win.top, win.width, win.height],
         urls: tabs.map((t) => t.url || ''),
         ids: tabs.map((t) => t.id),
+        // Earlier ids of the same tabs. Safari replaces a tab's id when it leaves the start page
+        // for a website, and a session may still be using the first id it was given.
+        aliases: tabs.map((t) => Array.from(replacedBy.keys()).filter((old) => currentId(old) === t.id)),
         mine: tabs.map((t, i) => (client.tabs.has(t.id) ? i : -1)).filter((i) => i >= 0),
       });
     }
@@ -2000,8 +2006,8 @@
         for (const i of rec.mine) {
           const tab = tabs[i];
           if (!tab) continue;
-          const old = Array.isArray(rec.ids) ? rec.ids[i] : null;
-          if (Number.isInteger(old) && old !== tab.id) replacedBy.set(old, tab.id);
+          const olds = [Array.isArray(rec.ids) ? rec.ids[i] : null].concat(Array.isArray(rec.aliases) && Array.isArray(rec.aliases[i]) ? rec.aliases[i] : []);
+          for (const old of olds) if (Number.isInteger(old) && old !== tab.id) replacedBy.set(old, tab.id);
           adopt(client, tab.id);
         }
         restored++;
