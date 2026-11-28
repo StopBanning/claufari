@@ -12,6 +12,7 @@
 //   claufari <tool> '<json arguments>'    call a tool with JSON arguments
 //   claufari --session NAME <tool> ...    use a separate Safari window (default session: "default")
 //   claufari done                         finished: close this session's Safari window now
+//   claufari setup                        first-time setup: a few questions, asked once
 //   claufari doctor                       check the whole setup and say how to fix what is wrong
 //   claufari real-clicks on|off|status    real clicks through the Accessibility helper
 //
@@ -37,6 +38,7 @@ function usage() {
     '  claufari tools [name]                list the tools, or show one tool\'s arguments',
     '  claufari --session NAME <tool> ...   a separate Safari window for another task',
     '  claufari done                        finished: close this session\'s Safari window now',
+    '  claufari setup                       first-time setup: a few questions, asked once',
     '  claufari doctor                      check the whole setup and say how to fix what is wrong',
     '  claufari real-clicks on|off|status   real clicks that sites trust (needs a macOS permission)',
     '',
@@ -155,6 +157,7 @@ async function main(argv) {
   const name = args.shift();
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(usage()); return 0; }
   if (name === 'tools') { console.log(describe(args[0])); return 0; }
+  if (name === 'setup') return require('./setup.js').main();
   if (name === 'real-clicks') {
     const fsx = require('fs');
     const { paths: where, readConfig: current } = require('./lib/config.js');

@@ -164,4 +164,4 @@ function format(checks) {
   return { text: lines.join('\n'), failed };
 }
 
-module.exports = { diagnose, format };
+module.exports = { diagnose, format, askStatus, appPath };

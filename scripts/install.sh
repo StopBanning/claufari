@@ -54,3 +54,6 @@ STATE="$("$DEST/$APP_NAME/Contents/MacOS/Claufari" --state 2>/dev/null || echo u
 echo "installed: $DEST/$APP_NAME"
 echo "Safari reports the extension as: $STATE"
 echo "MCP server: node \"$DEST/$APP_NAME/Contents/Resources/server/mcp-server.js\""
+echo
+echo "Next: node \"$DEST/$APP_NAME/Contents/Resources/server/cli.js\" setup"
+if [ -x "$BIN/claufari" ]; then echo "  (or simply: claufari setup)"; fi
