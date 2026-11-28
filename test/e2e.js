@@ -1236,6 +1236,21 @@ class Rig {
       if (ctx[0]) tab = ctx[0].tabId;
     });
 
+    // Not a test: makes the picture at the top of the README. HERO=1 ONLY=picture node test/e2e.js
+    if (process.env.HERO) await section('picture for the README', async () => {
+      await mcp.tool('navigate', { tabId: tab, url: U('/demo.html') });
+      await mcp.tool('form_input', { tabId: tab, target: 'Name field', value: 'Ada Lovelace' });
+      await mcp.tool('form_input', { tabId: tab, target: 'What should we set aside', value: 'Dark seeded rye' });
+      await mcp.tool('form_input', { tabId: tab, target: 'Pickup time field', value: '8:30' });
+      // Beside the button's words, not on top of them.
+      await mcp.tool('computer', { action: 'hover', tabId: tab, coordinate: [1070, 438] });
+      await sleep(500);
+      const file = path.join(OUT, 'hero.png');
+      await rig.cmd({ cmd: 'snapshot', tab: await rig.tabFor('/demo.html'), path: file });
+      console.log(`      (picture: ${file})`);
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+    });
+
     await section('stop button', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
       await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });

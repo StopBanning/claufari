@@ -8,7 +8,10 @@ Safari. Nothing leaves your Mac except what Claude itself reads.
 Unofficial. Not made by, or affiliated with, Anthropic or Apple. "Claude" is Anthropic's
 trademark.
 
-![The six pointer styles Claude can use to show where it is clicking](docs/pointers.png)
+![Claude filling in an order form in Safari: an orange outline around the tab, a pointer on the button it is about to press, and a Stop button](docs/hero.png)
+
+*Claude filling in a form on a demo page. The outline, the pointer and the Stop button are
+Claufari's: you can always see which tab Claude is in, and stop it.*
 
 ## Why
 
@@ -72,6 +75,8 @@ uses Chrome. A few things go further:
   not on screen; a small in-page layer restores them.
 - **Cleans up.** Windows close when their session ends, abandoned ones are found and closed,
   and the toolbar button has "Close everything Claude has open".
+
+![The six pointer styles: Orb, Needle, Name tag, Classic, Reticle and Arcade](docs/pointers.png)
 
 ## You stay in charge
 
