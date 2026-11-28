@@ -212,8 +212,10 @@ class Rig {
         'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'safari_status', 'wait_for'];
       check('tools/list has every tool', expected.every((n) => list.includes(n)), list.join(','));
       // The rig takes from under a second to several to start its extension on a busy Mac
-      // (measured 0.5 to 5.8 s). The chain is what is tested here, so wait for it to start.
-      for (let i = 0; i < 80 && !rig.events.some((e) => e.event === 'background-loaded'); i++) await sleep(250);
+      // (measured 0.5 to 5.8 s), and the extension, having found no bridge yet, retries every
+      // few seconds. The chain is what is tested here, so wait until the bridge has it.
+      const hubLog = () => { try { return fs.readFileSync(path.join(home, 'hub.log'), 'utf8'); } catch (e) { return ''; } };
+      for (let i = 0; i < 120 && !/extension connected/.test(hubLog()); i++) await sleep(250);
       const status = await mcp.tool('safari_status');
       check('safari_status: extension connected through the bridge', !status.isError && /Connected\./.test(status.text), status.text);
       const empty = await mcp.tool('tabs_context', {});
