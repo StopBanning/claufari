@@ -7,6 +7,13 @@ between a web page (or a confused model) and your accounts, and what does not.
 
 - **Other tabs.** A Claude session sees only the tabs in its own window and tabs you
   explicitly shared from the toolbar button. Sessions cannot see each other's tabs.
+- **Safari profiles.** Safari runs a separate copy of the extension in each profile where
+  you turn it on, and each copy sees only its own profile's windows. A Claude session works
+  in one profile for its whole life; if that profile's copy goes away, the session is told so
+  before it continues in another profile, which has other sign-ins. Stop and "Close
+  everything Claude has open" apply to every profile. Sites you allow, "Allow everything" and
+  never-list additions made from the toolbar belong to the profile where you made them; the
+  built-in never-list and the sites in the settings file apply in every profile.
 - **Acting on a site.** Clicking, typing, key presses, dragging, form filling, uploads and
   `javascript_tool` work only on sites you allowed. The question is asked in a panel of the
   Claufari app (or, as a fallback, a window of the extension). Its buttons answer only to a

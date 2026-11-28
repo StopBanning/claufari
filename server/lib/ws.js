@@ -27,6 +27,10 @@ class WSConnection extends EventEmitter {
     this.closeSent = false;
     socket.setNoDelay(true);
     socket.on('data', (d) => this._onData(d));
+    // A peer whose process quits without a closing handshake only half-closes the connection,
+    // and the http server keeps half-closed sockets open, so 'close' would never come: the
+    // bridge kept sending requests to an extension that was long gone. End it from here too.
+    socket.on('end', () => { this._finish(); try { socket.end(); } catch (e) { /* already gone */ } });
     socket.on('close', () => this._finish());
     socket.on('error', (e) => { this.emit('socket-error', e); this._finish(); });
   }

@@ -56,7 +56,9 @@ node test/live.js --real-clicks        # also real clicks (after: claufari real-
 - `test/rig` is a small WebKit host that loads the extension through the same
   `WKWebExtension` layer Safari uses, parked off screen and never activated. It can send
   real clicks to its own pages and reload the extension, which is how the "only a real
-  click counts" and "survives a reload" behaviours are tested.
+  click counts" and "survives a reload" behaviours are tested. Two rigs with different
+  `--persist` storage stand in for two Safari profiles; a rig started again with the same
+  storage is the same profile coming back.
 - `ONLY='part of a section name' node test/e2e.js` runs matching sections.
 - Do not run two harness suites from the same checkout at once: they stop each other's
   helper.
@@ -80,6 +82,9 @@ node test/live.js --real-clicks        # also real clicks (after: claufari real-
   routes each action to the right frame.
 - **Messages from the bridge are handled strictly in order** in the extension. Handling them
   concurrently once lost the first call after a reconnect.
+- **One copy of the extension per Safari profile.** Each copy has its own storage, windows
+  and tab numbers, and connects to the bridge on its own. Never send a request, a tab id or a
+  stored record to a copy other than the one it came from.
 
 ## Style
 

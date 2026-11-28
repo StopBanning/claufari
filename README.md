@@ -208,6 +208,11 @@ almost entirely by Claude under one person's direction), and it has been used on
 - CSS `:hover` does not change for the simulated pointer; mouse-over handlers do run.
 - Console and network logs start when a tab enters Claude's scope.
 - Native pop-ups do not open: use `form_input` for `<select>` and `file_upload` for files.
+- Safari profiles: Claufari can be on in several at once, and each Claude session works in
+  one of them, the one connected longest. There is no way yet to choose which. Stop and "Close
+  everything" apply to every profile; sites you allow from the toolbar stay in the profile
+  where you allowed them. Checked with two copies of the extension in the test rig, not yet
+  with real Safari profiles.
 - Tested on macOS 27.2 with Safari 27.2.
 
 ## More

@@ -633,6 +633,10 @@ func start() async {
     do {
         let ext = try await WKWebExtension(resourceBaseURL: URL(fileURLWithPath: path, isDirectory: true))
         let context = WKWebExtensionContext(for: ext)
+        // WebKit keeps extension storage under the context's identifier, which is new on every
+        // launch unless set. With --persist it is fixed, so a rig started again with the same
+        // storage is the same profile's copy coming back, as when Safari is reopened.
+        if let persistId { context.uniqueIdentifier = persistId.uuidString.lowercased() }
         context.isInspectable = true
         context.hasAccessToPrivateData = true
         rig.context = context
