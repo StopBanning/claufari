@@ -963,6 +963,48 @@ class Rig {
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
     });
 
+    await section('what practice sites tripped on', async () => {
+      const value = (expr) => pageValue('/practice.html', expr);
+      await mcp.tool('navigate', { tabId: tab, url: U('/practice.html') });
+
+      const picked = await mcp.tool('form_input', { tabId: tab, target: 'dropdown list', value: 'Option 2' });
+      check('form_input "dropdown list" fills the dropdown, not the heading with those words', !picked.isError && (await value("document.getElementById('dropdown').value")) === '2', picked.text);
+
+      const ticked = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'first checkbox' });
+      check('"first checkbox" picks the first of several that fit equally', !ticked.isError && (await value("[...document.querySelectorAll('#checkboxes input')].map((x) => x.checked).join()")) === 'true,true', ticked.text);
+      const unticked = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'checkbox 2' });
+      check('a checkbox without a label is known by the words beside it', !unticked.isError && /checkbox "checkbox 2"/.test(unticked.text) && (await value("[...document.querySelectorAll('#checkboxes input')].map((x) => x.checked).join()")) === 'true,false', unticked.text);
+
+      await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'first user avatar image' });
+      const firstSeen = await value("document.getElementById('out').textContent");
+      await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'last user avatar image' });
+      check('"first ... image" and "last ... image" pick among images with one name', firstSeen === 'avatar 1' && (await value("document.getElementById('out').textContent")) === 'avatar 3', firstSeen);
+
+      const surname = await mcp.tool('form_input', { tabId: tab, target: 'last name field', value: 'Lovelace' });
+      check('"last name field" still means the field called Last name', !surname.isError && (await value("document.getElementById('ln').value + '|' + document.getElementById('cn').value")) === 'Lovelace|', surname.text);
+
+      const order = () => value("[...document.querySelectorAll('.column header')].map((h) => h.textContent).join('')");
+      const byWords = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_target: 'banner A', target: 'banner B' });
+      const afterWords = await order();
+      const found = await mcp.tool('find', { tabId: tab, query: 'banner' });
+      const refs = (found.text.match(/ref_\d+/g) || []).slice(0, 2);
+      const byRef = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_ref: refs[0], ref: refs[1] });
+      check('a drag can name both ends in words, or by ref', !byWords.isError && afterWords === 'BA' && !byRef.isError && (await order()) === 'AB', byWords.text + ' / ' + byRef.text);
+      const noEnd = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_ref: refs[0] });
+      check('... and says what is missing when an end is not given', noEnd.isError && /needs where it starts .* and where it ends/.test(noEnd.text), noEnd.text);
+
+      const read = await mcp.tool('get_page_text', { tabId: tab });
+      check('get_page_text includes what a frame from the same site says', /\[frame "Note frame"\]\s+Words inside the frame/.test(read.text), read.text.slice(-400));
+
+      const near = await mcp.tool('find', { tabId: tab, query: 'purple checkbox' });
+      check('find shows the closest things when nothing fits every word', !near.isError && /Nothing on the page matches all of "purple checkbox"\. Closest:/.test(near.text) && /checkbox "checkbox 1"/.test(near.text), near.text);
+      const strict = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'purple checkbox' });
+      check('... but an action never settles for the closest thing', strict.isError && /Nothing on the page matches "purple checkbox"/.test(strict.text) && (await value("[...document.querySelectorAll('#checkboxes input')].map((x) => x.checked).join()")) === 'true,false', strict.text);
+
+      const empty = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('cn').value" });
+      check('a script that returns an empty string says so', !empty.isError && /"" \(an empty string\)/.test(empty.text), empty.text);
+    });
+
     await section('the approval panel and the visible pointer', async () => {
       // The pointer overlay: where Claude clicked or hovered is shown to whoever is watching.
       await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });

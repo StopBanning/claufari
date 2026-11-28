@@ -215,3 +215,18 @@ test('command-line arguments: key=value pairs or one JSON object', () => {
   assert.match(CLI.describe('navigate'), /url \(required\)/);
   assert.match(CLI.describe('nope'), /No tool named/);
 });
+
+test('a cancelled request to another site is not reported as a failure', () => {
+  const host = 'shop.example.com';
+  assert.strictEqual(P.cancelledElsewhere({ url: 'https://log.tracker.net/event?x=1', error: 'net::ERR_ABORTED' }, host), true);
+  assert.strictEqual(P.cancelledElsewhere({ url: 'https://log.tracker.net/event', error: 'cancelled' }, host), true);
+  // The page's own requests, also on another subdomain, are always reported.
+  assert.strictEqual(P.cancelledElsewhere({ url: 'https://shop.example.com/api/cart', error: 'net::ERR_ABORTED' }, host), false);
+  assert.strictEqual(P.cancelledElsewhere({ url: 'https://api.example.com/cart', error: 'net::ERR_ABORTED' }, host), false);
+  // Another site failing for any other reason is still news.
+  assert.strictEqual(P.cancelledElsewhere({ url: 'https://log.tracker.net/event', error: 'net::ERR_CONNECTION_REFUSED' }, host), false);
+  assert.strictEqual(P.cancelledElsewhere({ url: 'https://log.tracker.net/event', error: null, status: 500 }, host), false);
+  // With nothing to compare against, nothing is hidden.
+  assert.strictEqual(P.cancelledElsewhere({ url: 'https://log.tracker.net/event', error: 'net::ERR_ABORTED' }, ''), false);
+  assert.strictEqual(P.cancelledElsewhere({ url: 'not a url', error: 'net::ERR_ABORTED' }, host), false);
+});

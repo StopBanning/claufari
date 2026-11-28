@@ -387,6 +387,24 @@
     return collapse(out);
   }
 
+  // A checkbox or radio button written without a <label>: the words right after it (or,
+  // failing that, right before it) are what a person reads as its name.
+  function besideText(el) {
+    const INLINE = ['span', 'b', 'strong', 'i', 'em', 'small', 'font', 'u'];
+    const read = (step) => {
+      for (let node = el[step]; node; node = node[step]) {
+        if (node.nodeType === 3) { const words = collapse(node.nodeValue); if (words) return words; continue; }
+        if (node.nodeType !== 1) continue;
+        if (!INLINE.includes(node.localName)) return '';
+        const words = collapse(node.textContent);
+        if (words) return words;
+      }
+      return '';
+    };
+    const words = read('nextSibling') || read('previousSibling');
+    return words.length <= 80 ? words : '';
+  }
+
   function controlName(el) {
     const tag = el.localName;
     if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && tag !== 'meter' && tag !== 'progress') return '';
@@ -395,6 +413,10 @@
       if (text) return text;
     }
     if (tag === 'input' && ['button', 'submit', 'reset'].includes(inputType(el))) return collapse(el.value) || inputType(el);
+    if (tag === 'input' && ['checkbox', 'radio'].includes(inputType(el))) {
+      const near = besideText(el);
+      if (near) return near;
+    }
     if (tag === 'input' && inputType(el) === 'image') return collapse(el.alt) || 'image button';
     return collapse(el.getAttribute('placeholder') || el.title || el.getAttribute('name') || '');
   }
@@ -691,12 +713,23 @@
     dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'], menu: ['combobox', 'listbox', 'menu', 'menuitem'], image: ['img'], picture: ['img'], img: ['img'],
     heading: ['heading'], title: ['heading'], tab: ['tab'], slider: ['slider'], form: ['form'], table: ['table'], dialog: ['dialog', 'alertdialog'], modal: ['dialog', 'alertdialog'],
     upload: ['file-input'], file: ['file-input'], video: ['video'], frame: ['iframe'], iframe: ['iframe'],
+    list: ['listbox', 'combobox', 'list'], searchbox: ['searchbox', 'textbox'], editor: ['textbox'], photo: ['img'], avatar: ['img'],
   };
+  // Two-word ways of naming a kind of control, read as the one word above.
+  const ROLE_PHRASES = [
+    [/\b(?:text|input|entry)[ -]?(?:area|field|box)\b/g, 'textbox'], [/\bdrop[ -]down\b/g, 'dropdown'], [/\bcombo[ -]?box\b/g, 'dropdown'],
+    [/\bcheck[ -]box\b/g, 'checkbox'], [/\bradio[ -]button\b/g, 'radio'], [/\bsearch[ -](?:box|field|bar)\b/g, 'searchbox'],
+  ];
+  // Words that say nothing about the element. They may match, but need not.
+  const FILLER = new Set(['the', 'a', 'an', 'of', 'for', 'in', 'on', 'at', 'to', 'with', 'that', 'this', 'labeled', 'labelled', 'called', 'named', 'element']);
+  const ORDINALS = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, last: -1 };
 
   function find(params) {
     const query = collapse((params && params.query) || '').toLowerCase();
     if (!query) throw new Error('find needs a query.');
-    const tokens = query.split(/[^\p{L}\p{N}_@.#/-]+/u).filter(Boolean);
+    let phrased = query;
+    for (const [pattern, word] of ROLE_PHRASES) phrased = phrased.replace(pattern, word);
+    const tokens = phrased.split(/[^\p{L}\p{N}_@.#/-]+/u).filter(Boolean);
     const { items, ctx } = outline({ filter: 'all', wantBoxes: true });
     const flat = [];
     const walk = (list) => {
@@ -706,36 +739,67 @@
       }
     };
     walk(items);
+    flat.forEach((node, i) => { node.order = i; });
 
-    const scored = [];
-    const scoreOf = new Map();
-    for (const node of flat) {
-      const el = node.el;
-      const name = (node.name || '').toLowerCase();
-      const extra = el && el.nodeType === 1 && node.role !== 'text'
-        ? [el.id, el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('aria-description'), el.getAttribute('data-testid'), el.getAttribute('alt')].filter(Boolean).join(' ')
-        : '';
-      const hay = (node.role + ' ' + name + ' ' + (node.attrs || []).join(' ') + ' ' + extra).toLowerCase();
-      let score = 0;
-      let ok = true;
-      for (const tok of tokens) {
-        const roles = ROLE_WORDS[tok];
-        if (roles && roles.includes(node.role)) { score += 2; continue; }
-        if (name.includes(tok)) { score += 3; continue; }
-        if (hay.includes(tok)) { score += 1; continue; }
-        ok = false;
-        break;
+    // Scores every element against a list of words. With `misses` > 0, that many words may
+    // go unmatched (each costs points): used only to show the closest things, never to act.
+    const rank = (words, misses) => {
+      const scored = [];
+      for (const node of flat) {
+        const el = node.el;
+        const name = (node.name || '').toLowerCase();
+        const extra = el && el.nodeType === 1 && node.role !== 'text'
+          ? [el.id, el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('aria-description'), el.getAttribute('data-testid'), el.getAttribute('alt')].filter(Boolean).join(' ')
+          : '';
+        const hay = (node.role + ' ' + name + ' ' + (node.attrs || []).join(' ') + ' ' + extra).toLowerCase();
+        let score = 0;
+        let missed = 0;
+        let hits = 0;
+        for (const tok of words) {
+          const roles = ROLE_WORDS[tok];
+          if (roles && roles.includes(node.role)) { score += 2; hits++; continue; }
+          if (name.includes(tok)) { score += 3; hits++; continue; }
+          if (hay.includes(tok)) { score += 1; hits++; continue; }
+          if (FILLER.has(tok) && words.length > 1) continue;
+          missed++;
+          score -= 3;
+        }
+        if (missed > misses || !hits) continue;
+        if (name === query) score += 10;
+        else if (name.includes(query)) score += 5;
+        if (node.interactive) score += 2;
+        if (node.role === 'text') score -= 1;
+        score -= Math.min(name.length, 400) / 200; // prefer the tightest match
+        scored.push({ node, score });
       }
-      if (!ok) continue;
-      if (name === query) score += 10;
-      else if (name.includes(query)) score += 5;
-      if (node.interactive) score += 2;
-      if (node.role === 'text') score -= 1;
-      score -= Math.min(name.length, 400) / 200; // prefer the tightest match
-      scored.push({ node, score });
-      scoreOf.set(node, score);
+      scored.sort((x, y) => y.score - x.score);
+      return scored;
+    };
+
+    let scored = rank(tokens, 0);
+    // "first checkbox", "last Delete button": when the words taken literally match nothing
+    // ("First name" would), an ordinal picks among the elements that fit the other words
+    // equally well, in page order.
+    let nth = 0;
+    if (!scored.length) {
+      const rest = tokens.filter((tok) => !ORDINALS[tok]);
+      const said = tokens.find((tok) => ORDINALS[tok]);
+      if (said && rest.length) {
+        const without = rank(rest, 0);
+        if (without.length) {
+          const band = without.filter((entry) => entry.score >= without[0].score - 0.25).sort((x, y) => x.node.order - y.node.order);
+          nth = ORDINALS[said];
+          const pick = nth === -1 ? band[band.length - 1] : band[nth - 1];
+          if (pick) { pick.score += 5; scored = without.sort((x, y) => y.score - x.score); } else nth = 0;
+        }
+      }
     }
-    scored.sort((a, b) => b.score - a.score);
+    let closest = false;
+    if (!scored.length && params && params.loose && tokens.length > 1) {
+      scored = rank(tokens, Math.floor(tokens.length / 2));
+      closest = scored.length > 0;
+    }
+    const scoreOf = new Map(scored.map((entry) => [entry.node, entry.score]));
 
     const seen = new Set();
     const named = new Set();
@@ -764,7 +828,7 @@
         visible,
       });
     }
-    return { matches: matches.slice(0, 20), total: matches.length, foreignFrames: Array.from(document.querySelectorAll('iframe, frame')).filter(isForeignFrame).length };
+    return { matches: matches.slice(0, 20), total: matches.length, closest, foreignFrames: Array.from(document.querySelectorAll('iframe, frame')).filter(isForeignFrame).length };
   }
 
   // ------------------------------------------------------------------ page text
@@ -778,6 +842,24 @@
     }
     return out;
   }
+
+  function frameTexts(root, depth) {
+    const out = [];
+    if (!root || depth > 3) return out;
+    for (const frame of Array.from(root.querySelectorAll('iframe, frame')).slice(0, 30)) {
+      let doc = null;
+      try { doc = frame.contentDocument; } catch (e) { doc = null; }
+      if (!doc || !doc.body) continue;
+      const box = frame.getBoundingClientRect();
+      if (box.width < 2 || box.height < 2) continue;
+      const inner = [collapseLines(doc.body.innerText || '')].concat(frameTexts(doc.body, depth + 1)).filter(Boolean).join('\n\n');
+      if (!inner) continue;
+      const label = collapse(frame.getAttribute('title') || frame.getAttribute('name') || frame.id || '');
+      out.push(`[frame${label ? ' ' + JSON.stringify(clip(label, 60)) : ''}]\n${inner}`);
+    }
+    return out;
+  }
+  const collapseLines = (t) => String(t).replace(/[ \t\f\v]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
   function pageText(params) {
     const maxChars = Math.max(500, Math.min(Number(params && params.maxChars) || 50000, 1000000));
@@ -798,6 +880,11 @@
       const deep = composedText(body, []).join('\n');
       if (deep.length > text.trim().length * 1.5) { text = deep; source = 'body (including shadow roots)'; }
     }
+    // innerText stops at a frame's edge. Frames from this same site are read too; frames
+    // from other sites cannot be read from here (read_page lists what is in them).
+    const root = source === 'body' || source.startsWith('body ') ? body : best;
+    const framed = frameTexts(root, 0);
+    if (framed.length) { text = (text.trim() ? text + '\n\n' : '') + framed.join('\n\n'); if (source === 'body') source = 'body (including frames)'; }
     text = text.replace(/[ \t\f\v]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     const truncated = text.length > maxChars;
     if (truncated) text = text.slice(0, maxChars);
@@ -1714,7 +1801,17 @@
   // ------------------------------------------------------------------ drag
 
   function drag(p) {
-    const from = resolveTarget({ point: p.from });
+    // Either end may be given as a ref. The end is found first: finding the start may
+    // scroll, and then the end is measured again where it now is.
+    let endEl = null;
+    if (p.toRef) endEl = resolveTarget({ ref: p.toRef }).el;
+    const from = resolveTarget(p.fromRef ? { ref: p.fromRef } : { point: p.from });
+    p = Object.assign({}, p, { from: [from.x, from.y] });
+    if (endEl) {
+      const seenEnd = clipToVisible(endEl, boxOf(endEl));
+      if (!(seenEnd.w > 0 && seenEnd.h > 0)) throw new Error('The start and the end of the drag are not on screen together. Scroll so that both are visible, or resize the window.');
+      p.to = [Math.round(seenEnd.x + seenEnd.w / 2), Math.round(seenEnd.y + seenEnd.h / 2)];
+    }
     const mods = parseModifiers(p.modifiers);
     const steps = 8;
     const notes = [];

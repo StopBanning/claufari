@@ -338,7 +338,8 @@
     if (errors.length) {
       notes.push(`Console error${errors.length === 1 ? '' : 's'} since this action (${errors.length}): ` + errors.slice(0, 3).map((e) => JSON.stringify(clipTo(String(e.text || ''), 160))).join('; ') + (errors.length > 3 ? '; ...' : ''));
     }
-    const failed = meta.network.filter((e) => e.started >= since - 30 && (e.error || (typeof e.status === 'number' && e.status >= 400)));
+    // A cancelled request to another site (an analytics ping) is not news: see permissions.js.
+    const failed = meta.network.filter((e) => e.started >= since - 30 && (e.error || (typeof e.status === 'number' && e.status >= 400)) && !PERM.cancelledElsewhere(e, meta.host));
     if (failed.length) {
       notes.push(`Request${failed.length === 1 ? '' : 's'} that failed since this action (${failed.length}): ` + failed.slice(0, 3).map((e) => `${e.method} ${clipTo(String(e.url || ''), 120)} (${e.error || e.status})`).join('; ') + (failed.length > 3 ? '; ...' : ''));
     }
@@ -920,8 +921,8 @@
 
   // Search a tab for elements matching a description, in every frame. Used by find and by
   // actions that name their target in words.
-  async function searchPage(tab, query) {
-    const r = await page(tab.id, 'find', { query }, 30000);
+  async function searchPage(tab, query, loose) {
+    let r = await page(tab.id, 'find', { query }, 30000);
     let matches = r.matches.slice();
     let total = r.total;
     if (r.foreignFrames) {
@@ -940,7 +941,12 @@
       matches.sort((x, y) => (y.score || 0) - (x.score || 0));
       matches = matches.slice(0, 20);
     }
-    return { matches, total };
+    // Nothing fits every word: for find (never for an action) show what comes closest.
+    if (!matches.length && loose) {
+      r = await page(tab.id, 'find', { query, loose: true }, 30000);
+      return { matches: r.matches.slice(), total: r.total, closest: !!r.closest };
+    }
+    return { matches, total, closest: false };
   }
 
   const describeMatch = (tab, m) => {
@@ -951,10 +957,16 @@
   // An action may name its element in words ("target") instead of a ref or a coordinate,
   // which saves the separate find call. It is used only when one element clearly fits best;
   // otherwise the candidates are listed and nothing is done.
-  async function resolveNamedTarget(tab, args) {
+  const CONTROL_ROLES = ['textbox', 'searchbox', 'combobox', 'listbox', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'file-input'];
+  const isControl = (m) => CONTROL_ROLES.includes(m.role) || (m.attrs || []).includes('editable');
+
+  async function resolveNamedTarget(tab, args, want) {
     if (args.ref || args.coordinate || typeof args.target !== 'string' || !args.target.trim()) return args;
     const query = args.target.trim();
-    const { matches } = await searchPage(tab, query);
+    let { matches } = await searchPage(tab, query);
+    // Filling in a form means a form control: a heading that happens to carry the same
+    // words ("Dropdown List" above the dropdown) is not what was meant.
+    if (want === 'control' && matches.some(isControl)) matches = matches.filter(isControl);
     if (!matches.length) throw new ToolError(`Nothing on the page matches "${query}", so nothing was done. Try other words, or use find or read_page to see what is there.`);
     const best = matches[0].score || 0;
     let top = matches.filter((m) => (m.score || 0) >= best - 0.25); // names of similar length score within hundredths of each other
@@ -1097,8 +1109,12 @@
       }
 
       case 'left_click_drag': {
-        if (!args.start_coordinate || !args.coordinate) throw new ToolError('left_click_drag needs "start_coordinate" and "coordinate".');
-        const r = await act(tab, 'drag', { from: toPage(tab.id, args.start_coordinate), to: toPage(tab.id, args.coordinate), modifiers: args.modifiers || '' });
+        let startRef = args.start_coordinate ? '' : String(args.start_ref || '');
+        let endRef = args.coordinate ? '' : String(args.ref || '');
+        if (!startRef && !args.start_coordinate && args.start_target) startRef = (await resolveNamedTarget(tab, { target: String(args.start_target) })).ref;
+        if (!endRef && !args.coordinate && args.target) endRef = (await resolveNamedTarget(tab, { target: String(args.target) })).ref;
+        if ((!startRef && !args.start_coordinate) || (!endRef && !args.coordinate)) throw new ToolError('left_click_drag needs where it starts ("start_coordinate", "start_ref" or "start_target") and where it ends ("coordinate", "ref" or "target").');
+        const r = await act(tab, 'drag', { from: startRef ? null : toPage(tab.id, args.start_coordinate), fromRef: startRef, to: endRef ? null : toPage(tab.id, args.coordinate), toRef: endRef, modifiers: args.modifiers || '' });
         const lines = [`Dragged from ${r.from} to ${r.to}` + (r.htmlDragAndDrop ? ' (HTML drag-and-drop).' : ' (mouse events).')];
         return afterAction(client, tab, seq, lines.concat(r.notes || []));
       }
@@ -1225,7 +1241,7 @@
     }
     let out;
     if (value === undefined) out = 'undefined';
-    else if (typeof value === 'string') out = clean(value);
+    else if (typeof value === 'string') out = value === '' ? '"" (an empty string)' : clean(value);
     else {
       try { const p = plain(value, 0); out = typeof p === 'string' ? p : JSON.stringify(p, null, 2); } catch (e) { out = undefined; }
       if (out === undefined) { try { out = String(value); } catch (e) { out = '[unprintable value]'; } }
@@ -1402,7 +1418,7 @@
       const tab = await scopedTab(client, args.tabId);
       const query = String(args.query || '').trim();
       if (!query) throw new ToolError('find needs "query".');
-      const { matches, total } = await searchPage(tab, query);
+      const { matches, total, closest } = await searchPage(tab, query, true);
       if (!matches.length) {
         return done(`Nothing on the page matches "${query}". Try fewer or different words, scroll, or use read_page to see what is there.`);
       }
@@ -1410,13 +1426,14 @@
         const at = fromPage(tab.id, m.x, m.y);
         return `${m.ref}: ${m.role}${m.name ? ' ' + JSON.stringify(m.name) : ''}${m.attrs.length ? ' ' + m.attrs.join(' ') : ''} at (${at[0]}, ${at[1]})${m.visible ? '' : ' offscreen'}${m.inFrame ? ' (in an embedded frame)' : ''}`;
       });
-      const head = total > matches.length ? `${total} matches for "${query}", best ${matches.length}:` : `${matches.length} match(es) for "${query}":`;
+      const head = closest ? `Nothing on the page matches all of "${query}". Closest:`
+        : total > matches.length ? `${total} matches for "${query}", best ${matches.length}:` : `${matches.length} match(es) for "${query}":`;
       return done(head + '\n' + lines.join('\n'));
     },
 
     async form_input(client, args) {
       const tab = await scopedTab(client, args.tabId);
-      args = await resolveNamedTarget(tab, args);
+      args = await resolveNamedTarget(tab, args, 'control');
       if (!args.ref) throw new ToolError('form_input needs "ref" (or "target": the field described in words).');
       if (args.value === undefined || args.value === null) throw new ToolError('form_input needs "value".');
       const seq = metaFor(tab.id).nav.seq;

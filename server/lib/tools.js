@@ -58,7 +58,7 @@ const TOOLS = [
       'screenshot: capture the visible page. zoom: capture a region in more detail.',
       'left_click / right_click / double_click / triple_click / hover: at a coordinate from the latest screenshot, or on an element ref from read_page/find (preferred: refs do not go stale when the layout shifts).',
       'type: insert text into the focused field. key: press keys or chords, space-separated ("Enter", "cmd+a", "shift+Tab").',
-      'scroll: wheel-scroll at a coordinate. scroll_to: bring a ref into view. left_click_drag: press at start_coordinate, release at coordinate. wait: pause up to 10 s.',
+      'scroll: wheel-scroll at a coordinate. scroll_to: bring a ref into view. left_click_drag: press at the start (start_coordinate, start_ref or start_target) and release at the end (coordinate, ref or target). wait: pause up to 10 s.',
       'Safari note: events are synthesized in the page. Native pop-ups (select menus, file pickers, context menus) will not open; use form_input and file_upload for those.',
     ].join(' '),
     inputSchema: {
@@ -77,6 +77,8 @@ const TOOLS = [
         scroll_direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
         scroll_amount: { type: 'number', minimum: 1, maximum: 10, description: 'Wheel ticks (default 3; one tick is about 100 px).' },
         start_coordinate: { ...coordinate, description: 'Where a drag starts.' },
+        start_ref: { type: 'string', description: 'For left_click_drag: the element the drag starts on, as a ref.' },
+        start_target: { type: 'string', description: 'For left_click_drag: the element the drag starts on, described in words.' },
         region: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4, description: 'For zoom: [x0, y0, x1, y1] in screenshot pixels.' },
         duration: { type: 'number', minimum: 0, maximum: 10, description: 'Seconds, for wait.' },
         repeat: { type: 'number', minimum: 1, maximum: 100, description: 'For key: how many times to press.' },

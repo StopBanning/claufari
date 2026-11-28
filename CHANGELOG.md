@@ -16,6 +16,18 @@
   nothing goes through a server outside the Mac.
 - **Other AI tools.** Setup offers to register Claufari with Codex, Gemini CLI, Antigravity
   and Cursor when they are on the Mac, each only after a yes.
+- **Naming things in words works on more pages** (found by trying public practice sites):
+  "first checkbox" and "last Delete button" pick among elements that fit equally; "text
+  area", "drop down" and "check box" are understood; `form_input` prefers a form control
+  over a heading with the same words; a checkbox without a label is known by the words
+  beside it; `find` shows the closest things when nothing fits every word (actions never
+  settle for those).
+- **`left_click_drag` can name its ends** by ref or in words (`start_ref`, `start_target`,
+  `ref`, `target`), not only by coordinates.
+- **`get_page_text` reads frames from the same site**, so pages built from frames no longer
+  come back empty.
+- A cancelled request to another site (an analytics ping) is no longer reported as a failure
+  after every action. An empty string returned by a script is shown as one.
 - Fix: the README and `claufari doctor` named the wrong place for Safari's unsigned switch.
   In Safari 27 it is Settings > Developer.
 
