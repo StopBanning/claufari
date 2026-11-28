@@ -2086,12 +2086,16 @@
       const failed = (why) => {
         if (++bridge.tickFailures >= 3 && bridge.tickKey === key) { bridge.tickKey = ''; note('ticks-off', { why: String(why).slice(0, 80) }); }
       };
-      timer = setTimeout(() => { failed('no answer'); finish(); }, ms + 1000);
+      // An answer that comes after the backstop is a failure too: a bridge that slow would make
+      // every wait a second longer, so its late answers must not reset the count.
+      let late = false;
+      timer = setTimeout(() => { late = true; failed('no answer in time'); finish(); }, ms + 1000);
       fetch(`http://127.0.0.1:${CFG.port}/tick?ms=${Math.round(ms)}&k=${key}`, { cache: 'no-store' }).then((r) => {
         if (r.status !== 204) throw new Error(`status ${r.status}`);
+        if (late) return;
         bridge.tickFailures = 0;
         rest();
-      }).catch((e) => { failed((e && e.message) || e); rest(); });
+      }).catch((e) => { if (!late) { failed((e && e.message) || e); rest(); } });
     });
   }
 
