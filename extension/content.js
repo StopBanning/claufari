@@ -618,7 +618,27 @@
     const p = params || {};
     const maxDepth = Math.max(1, Math.min(Number(p.depth) || 25, 60));
     const maxChars = Math.max(500, Math.min(Number(p.maxChars) || 50000, 400000));
-    const { items, ctx } = outline(p);
+    // scope "viewport": only what is on screen now. On a long page that is a small fraction
+    // of the whole, and usually all that is needed for the next step.
+    const onlyVisible = p.scope === 'viewport';
+    const { items, ctx } = outline(onlyVisible ? Object.assign({}, p, { wantBoxes: true }) : p);
+    const shown = new Map();
+    const showing = (it) => {
+      if (!onlyVisible) return true;
+      if (shown.has(it)) return shown.get(it);
+      if (it.t !== undefined) {
+        // A piece of text is on screen when the element that holds it is.
+        let seen = true;
+        if (it.el && it.el.nodeType === 1) { const part = clipToVisible(it.el, boxOf(it.el), ctx.clips); seen = part.w > 0 && part.h > 0; }
+        shown.set(it, seen);
+        return seen;
+      }
+      const self = !!(it.seen && it.seen.w > 0 && it.seen.h > 0);
+      const result = (it.kids || []).length ? it.kids.some((k) => showing(k)) || (self && it.interactive) : self;
+      shown.set(it, result);
+      return result;
+    };
+    let skipped = 0;
     const lines = [];
     let chars = 0;
     let cut = false;
@@ -632,6 +652,7 @@
     const walk = (list, depth) => {
       for (const it of list) {
         if (cut) return;
+        if (!showing(it)) { skipped++; continue; }
         if (it.t !== undefined) {
           if (ctx.filter === 'all') push(' '.repeat(depth) + 'text ' + quote(clip(it.t, 300)));
           continue;
@@ -652,7 +673,8 @@
     walk(items, 0);
     const notes = [];
     if (!lines.length) notes.push(ctx.filter === 'interactive' ? '(no interactive elements found)' : '(the page has no readable content yet)');
-    if (cut) notes.push(`[output cut at ${maxChars} characters: narrow it with ref_id, filter "interactive", or raise max_chars]`);
+    if (cut) notes.push(`[output cut at ${maxChars} characters: narrow it with scope "viewport", ref_id, filter "interactive", or raise max_chars]`);
+    if (onlyVisible) notes.push(`[only what is on screen is listed${skipped ? `; ${skipped} part(s) of the page outside the viewport were left out` : ''}: scroll, or read without scope, to see the rest]`);
     if (hiddenDeeper) notes.push(`[${hiddenDeeper} item(s) nested deeper than depth ${maxDepth} were left out: pass ref_id to read inside a container]`);
     if (ctx.overflow) notes.push('[the page has more than 12000 elements; the outline stops there]');
     const scroller = document.scrollingElement || document.documentElement;

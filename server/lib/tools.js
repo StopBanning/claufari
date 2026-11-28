@@ -13,6 +13,7 @@ const INSTRUCTIONS = [
   'Claufari (an unofficial, local build) drives the user\'s real Safari through an extension, so pages open with the user\'s own sign-ins. Treat those accounts as the user\'s: never sign out, change credentials, send, post, buy or delete anything they did not ask for.',
   'Scope: you only see tabs in your own Safari window, plus tabs the user explicitly shared (marked "shared"). Start every browser task with tabs_context {createIfEmpty: true} to get a tabId.',
   'When the task is finished, close the tabs you opened with tabs_close (from the command line: claufari done). Nothing you open is visible to the user unless they look at your window, so do not leave things behind.',
+  'Speed: every call is a round trip, so make fewer of them. Name the element in words with "target" instead of calling find first; put steps you can predict into one browser_batch; on long pages read with scope "viewport". Actions already wait for the page to settle, so do not add waits after them.',
   'Reading: prefer read_page, find and get_page_text over screenshots; they are faster and exact. Element references (ref_N) stay valid until the page re-renders or navigates.',
   'Input in Safari is synthesized inside the page, because Safari has no debugger API. Ordinary sites and editors respond normally, but native controls do not: use form_input for <select>, checkboxes and radios, file_upload for file inputs; JavaScript dialogs are answered automatically and reported; menus that only open on CSS :hover need a click on their trigger or javascript_tool.',
   'Site permissions: you may read any site, but clicking, typing, pressing keys, dragging, form_input, uploads and javascript_tool work only on sites the user allowed. The first such action on a new site opens a small Safari window that asks them; if they have not answered, the tool says so and nothing was done: tell the user and wait, do not retry in a loop and do not look for another route. Sites on the user\'s never-list cannot be opened at all. You cannot change these permissions.',
@@ -70,6 +71,7 @@ const TOOLS = [
         tabId,
         coordinate,
         ref: { type: 'string', description: 'Element reference such as "ref_12", instead of a coordinate.' },
+        target: { type: 'string', description: 'Instead of ref or coordinate, for clicks, hover and scroll_to: the element described in words, as you would for find ("Sign in button", "search box"). Saves a separate find call. Used only when one element clearly fits best; otherwise the candidates are listed and nothing is done.' },
         text: { type: 'string', description: 'Text for "type", or keys for "key".' },
         modifiers: { type: 'string', description: 'Modifier keys held during a click: "cmd", "shift", "alt", "ctrl", joined with "+".' },
         scroll_direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
@@ -91,6 +93,7 @@ const TOOLS = [
       properties: {
         tabId,
         filter: { type: 'string', enum: ['interactive', 'all'] },
+        scope: { type: 'string', enum: ['page', 'viewport'], description: '"viewport" lists only what is on screen now: far smaller on long pages, and usually enough for the next step. Default "page".' },
         depth: { type: 'number', description: 'Maximum nesting depth (default 25).' },
         ref_id: { type: 'string', description: 'Only read inside this element.' },
         max_chars: { type: 'number', description: 'Output limit (default 50000).' },
@@ -112,8 +115,8 @@ const TOOLS = [
     description: 'Set a form control by reference: text for inputs and textareas, true/false for checkboxes and radios, an option\'s text or value for selects, text for editable regions. Fires the same events typing would.',
     inputSchema: {
       type: 'object',
-      properties: { tabId, ref: { type: 'string' }, value: { description: 'String, number or boolean.' } },
-      required: ['tabId', 'ref', 'value'],
+      properties: { tabId, ref: { type: 'string' }, target: { type: 'string', description: 'Instead of ref: the field described in words ("email field").' }, value: { description: 'String, number or boolean.' } },
+      required: ['tabId', 'value'],
     },
   },
   {
