@@ -46,6 +46,7 @@ install while a real-Safari test is running.
 ```
 scripts/build-rig.sh                   # once: builds the WebKit harness and the helper
 node --test test/permissions.test.js   # the permission store, the page-text label, argument parsing
+node --test test/clients.test.js       # registering with other AI tools, against stand-ins
 node test/e2e.js                       # the whole chain in the harness; touches nothing in Safari
 REAL=0 node test/e2e.js                # the same with real clicks switched off
 node test/live.js                      # the tools in your real Safari, in a background window

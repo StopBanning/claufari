@@ -43,7 +43,7 @@ claufari setup
 `claufari setup` asks the few things there are to decide, once, and opens the right settings
 page for each: ticking the extension in Safari, which websites it may touch, whether Claude
 asks you per site or may act everywhere, whether to use real clicks, registering with
-Claude Code, and adding it to the Claude desktop app. Then start a new Claude session and ask it to do something in Safari.
+Claude Code and the other AI tools on your Mac, and adding it to the Claude desktop app. Then start a new Claude session and ask it to do something in Safari.
 
 Later, `claufari update` gets the newest version and installs it, and `claufari doctor`
 checks every link and says how to fix the first thing that is wrong. If `claufari` is not
@@ -125,6 +125,23 @@ That file is a small extension for the Claude app. It holds no tools of its own:
 the Claufari already installed on your Mac, so the app, Claude Code and the `claufari`
 command always run the same version, and everything stays local. Without Claufari installed
 it offers a single tool that says how to install it.
+
+## Other AI tools
+
+Claufari is a plain local MCP server, so anything that speaks MCP can use it. `claufari
+setup` offers to register it with the ones it finds on your Mac, each only after a yes:
+
+| Tool | What setup runs for you |
+|---|---|
+| Claude Code | `claude mcp add claufari -s user -- node <server>` |
+| Codex | `codex mcp add claufari -- node <server>` |
+| Gemini CLI | `gemini mcp add -s user claufari node <server>` |
+| Antigravity | `agy mcp add claufari node <server>` |
+| Cursor | adds `claufari` to `~/.cursor/mcp.json`, keeping what is there |
+
+`<server>` is `~/Applications/Claufari.app/Contents/Resources/server/mcp-server.js`. For any
+other tool, point it at `node <server>` over stdio. The site permissions are the same
+whoever is asking: every tool reads freely and acts only where you allowed it.
 
 ## From a session that is already open
 
