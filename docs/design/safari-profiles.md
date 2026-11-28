@@ -43,7 +43,7 @@ in the other.
 - **When a session's copy goes away** the bridge waits for it (a reload takes a few
   seconds), up to 10 seconds when another profile is connected. If it does not come back,
   the session is moved to another profile and the call that noticed says so: another profile
-  means other sign-ins, so it is never done silently.
+  means other sign-ins, so a copy going away never moves a session silently.
 - **Stop and Close everything apply to every profile.** A press in any profile is passed on
   to the others. The newest press wins, so a copy that was away and comes back learns the
   current state instead of overriding it. As a side effect, Stop now survives an extension
@@ -58,6 +58,11 @@ in the other.
   Safari gives an extension only an identifier for its profile (to the native side), never
   the name. Claude in Chrome's `list_connected_browsers` and `select_browser` are the natural
   shape for it.
+- **A bridge restart with two profiles.** The bridge keeps "which session works in which
+  copy" in memory. After a restart it learns it again from each copy's record as the copy
+  reconnects, so a session whose next call arrives before its own copy is back can be placed
+  in the other profile without being told. It belongs with choosing the profile: the bridge
+  would then remember the choice.
 - **Sharing a tab from another profile.** A shared tab is visible to sessions working in the
   profile it was shared from.
 - **Permissions are per profile.** Sites allowed from the toolbar, "Allow everything" and
