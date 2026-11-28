@@ -754,6 +754,22 @@ class Rig {
       check('the extension\'s own status is not labelled as page text, and explains site permissions', !/untrusted-page-content/.test(status.raw) && /Site permissions:/.test(status.raw), status.raw);
     });
 
+    await section('bridge restart', async () => {
+      // The bridge exits when it has been idle and is started again by the next call. That
+      // call is sent the moment the extension reconnects, and must not be lost.
+      let lost = 0;
+      const times = [];
+      for (let round = 0; round < 8; round++) {
+        try { process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM'); } catch (e) { /* already gone */ }
+        await sleep(150 + round * 120);
+        const r = await mcp.tool('tabs_context', {});
+        times.push(r.ms);
+        if (r.isError || r.ms > 20000) lost++;
+      }
+      check('the first call after the bridge restarts is answered, 8 times out of 8', lost === 0, `lost ${lost}; ms: ${times.join(', ')}`);
+      console.log(`      (answer times: ${times.join(', ')} ms)`);
+    });
+
     await section('stop button', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
       await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
