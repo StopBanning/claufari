@@ -965,8 +965,10 @@
 
   // ---------------------------------------------------------------- the computer tool
 
-  async function afterAction(client, tab, seqBefore, lines, opened, point) {
+  async function afterAction(client, tab, seqBefore, lines, opened, point, pointerKind) {
     const notes = [];
+    // Show the person watching where Claude just pointed. Not waited for.
+    if (point) page(tab.id, 'pointerShow', { x: point[0], y: point[1], kind: pointerKind || 'click' }, 1500, 0).catch(() => {});
     if (opened && perms.isNever(PERM.hostKey(opened))) {
       notes.push(`The link wanted a new tab on ${PERM.hostKey(opened)}, which is on the person's never-list for Claude, so it was not opened.`);
     } else if (opened) {
@@ -1039,7 +1041,7 @@
       case 'hover': {
         const r = await act(tab, 'hover', targetParams(tab.id, args));
         const at = fromPage(tab.id, r.x, r.y);
-        return afterAction(client, tab, seq, [`Hovering over ${r.target} at (${at[0]}, ${at[1]}).`].concat(r.notes || []), null, [r.x, r.y]);
+        return afterAction(client, tab, seq, [`Hovering over ${r.target} at (${at[0]}, ${at[1]}).`].concat(r.notes || []), null, [r.x, r.y], 'move');
       }
 
       case 'type': {
@@ -1733,9 +1735,20 @@
   async function openApproval(host) {
     let entry = approvals.get(host);
     if (entry) return entry;
-    entry = { id: hex(crypto.getRandomValues(new Uint8Array(8))), host, windowId: null, waiters: new Set() };
+    entry = { id: hex(crypto.getRandomValues(new Uint8Array(8))), host, windowId: null, native: false, waiters: new Set() };
     approvals.set(host, entry);
+    // First choice: the app's own floating panel, which the person sees on the display they
+    // are using even when another app is in front. The bridge says whether it could show it.
+    if (await askNative(entry)) { entry.native = true; note('approval-opened', { native: true }); return entry; }
     const data = { url: `${APPROVE_URL}?id=${entry.id}`, type: 'popup', width: 460, height: 250, focused: true };
+    // In Safari, put the question over the window the person used last, not next to Claude's.
+    try {
+      const last = await B.windows.getLastFocused();
+      if (last && last.width && !Array.from(state.clients.values()).some((c) => c.windowId === last.id)) {
+        data.left = Math.round(last.left + (last.width - 460) / 2);
+        data.top = Math.round(last.top + 110);
+      }
+    } catch (e) { /* Safari places it */ }
     let win = null;
     try { win = await B.windows.create(data); } catch (e) {
       try { delete data.type; win = await B.windows.create(data); } catch (e2) { win = null; }
@@ -1745,10 +1758,31 @@
     return entry;
   }
 
+  const nativeWaiting = new Map(); // ask id -> resolver for "was the panel shown?"
+
+  function askNative(entry) {
+    if (!bridge.ws || !bridge.authed) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { nativeWaiting.delete(entry.id); resolve(false); }, 1500);
+      nativeWaiting.set(entry.id, (ok) => { clearTimeout(timer); nativeWaiting.delete(entry.id); resolve(!!ok); });
+      try { bridge.ws.send(JSON.stringify({ type: 'approval-ask', id: entry.id, host: entry.host })); } catch (e) { clearTimeout(timer); nativeWaiting.delete(entry.id); resolve(false); }
+    });
+  }
+
+  // The bridge reports what the person chose in the panel (or that it was closed).
+  function nativeAnswer(msg) {
+    const entry = Array.from(approvals.values()).find((e) => e.id === msg.id);
+    if (!entry) return;
+    entry.native = false; // the panel is gone: nothing to cancel
+    if (['once', 'always', 'keep'].includes(msg.choice)) decide(entry.host, msg.choice).catch(() => {});
+    else settleApproval(entry.host, 'none');
+  }
+
   function settleApproval(host, choice) {
     const entry = approvals.get(host);
     if (!entry) return;
     approvals.delete(host);
+    if (entry.native) { try { bridge.ws.send(JSON.stringify({ type: 'approval-cancel', id: entry.id })); } catch (e) { /* the bridge is away */ } }
     for (const waiter of Array.from(entry.waiters)) waiter(choice);
     if (entry.windowId != null) B.windows.remove(entry.windowId).catch(() => {});
   }
@@ -2070,6 +2104,8 @@
       }
       if (!bridge.authed) return;
       if (msg.type === 'settings') { applySettings(msg.settings); return; }
+      if (msg.type === 'approval-shown') { const waiter = nativeWaiting.get(msg.id); if (waiter) waiter(msg.ok); return; }
+      if (msg.type === 'approval-answer') { nativeAnswer(msg); return; }
       if (msg.type === 'ax-result') { const waiter = axWaiting.get(msg.id); if (waiter) { axWaiting.delete(msg.id); waiter(msg); } return; }
       if (msg.type === 'request') handleRequest(ws, msg);
       else if (msg.type === 'client-here') { const c = clientFor(String(msg.client), msg.name); if ('noRealClicks' in msg) c.noRealClicks = !!msg.noRealClicks; }

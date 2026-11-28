@@ -42,7 +42,8 @@ An MCP server with these tools: `navigate`, `computer`, `read_page`, `find`, `fo
 - Claude sees only its own tabs, plus tabs you share from the toolbar button. Each Claude
   session gets its own window, which closes when the session ends.
 - Claude reads any site but acts only where you allowed it (see Site permissions).
-- A tab Claude is using has an orange outline and a Stop button. Stop reacts only to a real
+- A tab Claude is using has an orange outline and a Stop button, and an orange pointer shows
+  where Claude just clicked or hovered, for anyone watching. Stop reacts only to a real
   click and pauses everything until you resume from the toolbar button.
 - `read_page` and `find` reach into shadow DOM and into frames, including frames embedded
   from other sites.
@@ -145,7 +146,10 @@ files, run `javascript_tool`) only on a site you allowed.
 
 ![The window that asks before Claude acts on a new site](docs/approval-window.jpg)
 
-- The first time Claude tries to act on a new site, a small Safari window asks you:
+- The first time Claude tries to act on a new site, you are asked. The question comes as a
+  small floating panel from the Claufari app, on the display your pointer is on and above
+  whatever you are working in, without taking the keyboard from it. If the app cannot show
+  it (or with `"approvalPrompt": "safari"` in `config.json`) it is a small Safari window:
   **Keep read-only**, **Once** (until that Claude session ends) or **Always**. The buttons
   answer only to a real click. A web page cannot press them and neither can Claude, and no MCP
   tool can read or change permissions.
