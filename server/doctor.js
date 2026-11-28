@@ -56,6 +56,22 @@ function askStatus() {
   });
 }
 
+// How the installed app is signed. An ad hoc signature (no Apple certificate) is what Safari
+// calls unsigned: it keeps the extension out of its list until the person allows that.
+async function signature(app) {
+  const verify = await run('/usr/bin/codesign', ['--verify', '--strict', '--deep', app]);
+  const detail = await run('/usr/bin/codesign', ['-dv', app]);
+  return { broken: verify.code !== 0, adhoc: /Signature=adhoc/.test(detail.err + detail.out) };
+}
+
+// Where Safari 27 keeps the switch (measured in 27.2: Settings > Developer, which only shows
+// once "Show features for web developers" is ticked under Advanced).
+const UNSIGNED_STEPS = [
+  'Safari > Settings > Advanced: tick "Show features for web developers".',
+  'Safari > Settings > Developer: tick "Allow unsigned extensions" (Safari asks for your password).',
+  'Safari > Settings > Extensions: tick "Claufari".',
+];
+
 async function diagnose() {
   const checks = [];
   const add = (ok, title, fix) => checks.push({ ok, title, fix: ok === true ? '' : fix || '' });
@@ -72,11 +88,9 @@ async function diagnose() {
     add(false, `The app is not installed (${app.replace(os.homedir(), '~')})`, 'Run scripts/install.sh in the Claufari folder.');
   } else {
     try { appVersion = JSON.parse(fs.readFileSync(path.join(app, 'Contents', 'PlugIns', 'Claufari Extension.appex', 'Contents', 'Resources', 'manifest.json'), 'utf8')).version || ''; } catch (e) { appVersion = ''; }
-    const verify = await run('/usr/bin/codesign', ['--verify', '--strict', '--deep', app]);
-    const detail = await run('/usr/bin/codesign', ['-dv', app]);
-    const adhoc = /Signature=adhoc/.test(detail.err + detail.out);
-    if (verify.code !== 0) add(false, 'The app\'s signature is broken', 'Rebuild and reinstall it: scripts/install.sh.');
-    else if (adhoc) add('warn', 'The app is signed ad hoc, so Safari treats its extension as unsigned', 'Safari needs Develop > "Allow unsigned extensions" switched on after every launch. To avoid that, create an "Apple Development" certificate (Xcode > Settings > Accounts, a free Apple ID is enough) and run scripts/install.sh again.');
+    const { broken, adhoc } = await signature(app);
+    if (broken) add(false, 'The app\'s signature is broken', 'Rebuild and reinstall it: scripts/install.sh.');
+    else if (adhoc) add('warn', 'The app is signed ad hoc, so Safari treats its extension as unsigned', 'After every launch of Safari: Settings > Developer > tick "Allow unsigned extensions", then Settings > Extensions > tick "Claufari" (claufari setup walks through it). To avoid that, create an "Apple Development" certificate (Xcode > Settings > Accounts, a free Apple ID is enough) and run scripts/install.sh again.');
     else add(true, `The app is installed and signed${appVersion ? ' (extension ' + appVersion + ')' : ''}`);
 
     // 3. Safari's own switch
@@ -164,4 +178,4 @@ function format(checks) {
   return { text: lines.join('\n'), failed };
 }
 
-module.exports = { diagnose, format, askStatus, appPath };
+module.exports = { diagnose, format, askStatus, appPath, signature, UNSIGNED_STEPS };

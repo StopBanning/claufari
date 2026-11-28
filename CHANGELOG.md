@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Install in one line.** `curl -fsSL .../scripts/get.sh | bash` checks for Node and Apple's
+  command line tools first, downloads the source, builds, installs and starts setup.
+- **`claufari update`** gets the newest version and installs it. A source folder someone is
+  working in is left alone.
+- **Setup walks through an unsigned build.** Without an Apple certificate Safari hides the
+  extension until unsigned extensions are allowed; setup used to point at a tick box that
+  was not there. It now gives the three steps and says what a restart of Safari needs.
+- The `claufari` command is always installed (it used to be skipped when `~/.local/bin` did
+  not exist), and the installer says how to put it on the path.
+- Fix: the README and `claufari doctor` named the wrong place for Safari's unsigned switch.
+  In Safari 27 it is Settings > Developer.
+
 ## 0.4.1 (28 Nov 2026)
 
 - **`claufari setup`**: first-time setup as a few questions asked once, with the right

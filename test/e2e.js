@@ -1099,6 +1099,80 @@ class Rig {
       });
       check('claufari setup stops at the first thing that is missing', setupRun.code === 1 && /Claufari is not installed yet/.test(setupRun.text) && !/Real clicks/.test(setupRun.text), setupRun.text);
       check('... and changes no settings', fs.readFileSync(path.join(home, 'config.json'), 'utf8') === configBefore);
+
+      // setup on a copy built without an Apple certificate: Safari hides such an extension
+      // until unsigned extensions are allowed, so "tick Claufari" alone would be a dead end.
+      // The stand-in app is really signed ad hoc, and reports "enabled" from the second ask.
+      const run = (cmd, args, opts) => new Promise((resolve) => {
+        const proc = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+        let text = '';
+        proc.stdout.on('data', (d) => { text += d; });
+        proc.stderr.on('data', (d) => { text += d; });
+        proc.on('error', (e) => resolve({ code: 127, text: String(e.message) }));
+        proc.on('exit', (code) => resolve({ code, text }));
+      });
+      const fake = path.join(home, 'Fake', 'Claufari.app');
+      const asked = path.join(home, 'fake-state-asked');
+      fs.mkdirSync(path.join(fake, 'Contents', 'MacOS'), { recursive: true });
+      fs.writeFileSync(path.join(fake, 'Contents', 'Info.plist'), '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Claufari</string><key>CFBundleIdentifier</key><string>test.claufari.fake</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n');
+      fs.writeFileSync(path.join(fake, 'Contents', 'MacOS', 'Claufari'), `#!/bin/sh\nif [ "$1" = "--state" ]; then n=$(cat "${asked}" 2>/dev/null || echo 0); echo $((n+1)) > "${asked}"; if [ "$n" -ge 1 ]; then echo enabled; else echo unknown; fi; fi\n`, { mode: 0o755 });
+      const signed = await run('/usr/bin/codesign', ['--force', '--sign', '-', fake]);
+      const setupEnv = { ...env, CIS_APP: fake, CIS_DOCTOR_SKIP_CLAUDE: '1', CIS_SETUP_ANSWERS: ',,,,,,,' };
+      const unsignedRun = await run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: setupEnv });
+      check('setup explains an unsigned copy instead of pointing at a tick box that is not there', signed.code === 0 && /counts its extension as unsigned/.test(unsignedRun.text)
+        && /a\. Safari > Settings > Advanced: tick "Show features for web developers"/.test(unsignedRun.text)
+        && /b\. Safari > Settings > Developer: tick "Allow unsigned extensions"/.test(unsignedRun.text)
+        && /b and c are needed again after each restart of Safari/.test(unsignedRun.text), signed.text + unsignedRun.text);
+      check('... waits, then sees that the extension came on', unsignedRun.code === 0 && /Press Return here when all three are ticked/.test(unsignedRun.text) && /The extension is switched on\./.test(unsignedRun.text), unsignedRun.text);
+      const againRun = await run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: setupEnv });
+      check('... and once it is on, only reminds what a restart of Safari needs', againRun.code === 0 && /This copy is unsigned/.test(againRun.text) && /Allow unsigned extensions/.test(againRun.text) && !/Three ticks/.test(againRun.text), againRun.text);
+      check('... and changes no settings either', fs.readFileSync(path.join(home, 'config.json'), 'utf8') === configBefore);
+
+      // claufari update and the one-line installer, against a stand-in repository whose
+      // installer only says that it ran.
+      const lab = fs.mkdtempSync('/tmp/cis-get-');
+      const git = (cwd, ...args) => run('git', ['-C', cwd, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args]);
+      const origin = path.join(lab, 'origin.git');
+      const work = path.join(lab, 'work');
+      await run('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+      await run('git', ['init', '-q', '-b', 'main', work]);
+      fs.mkdirSync(path.join(work, 'scripts'));
+      fs.writeFileSync(path.join(work, 'scripts', 'install.sh'), '#!/bin/sh\necho "stand-in install ran"\n', { mode: 0o755 });
+      await git(work, 'add', '-A');
+      await git(work, 'commit', '-q', '-m', 'one');
+      await git(work, 'push', '-q', origin, 'main');
+      const getEnv = { ...process.env, CLAUFARI_REPO: origin, CLAUFARI_SRC: path.join(lab, 'got'), DEST: path.join(lab, 'Applications') };
+      const got1 = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: getEnv });
+      check('the one-line installer downloads the source and runs its installer', got1.code === 0 && /Downloading Claufari/.test(got1.text) && /stand-in install ran/.test(got1.text) && fs.existsSync(path.join(lab, 'got', 'scripts', 'install.sh')), got1.text);
+      fs.writeFileSync(path.join(work, 'note.txt'), 'two\n');
+      await git(work, 'add', '-A');
+      await git(work, 'commit', '-q', '-m', 'two');
+      await git(work, 'push', '-q', origin, 'main');
+      const got2 = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: getEnv });
+      check('... and run again, it updates that copy', got2.code === 0 && /Updating the copy/.test(got2.text) && /stand-in install ran/.test(got2.text) && fs.existsSync(path.join(lab, 'got', 'note.txt')), got2.text);
+      const noNode = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: { ...getEnv, PATH: '/usr/bin:/bin', CLAUFARI_SRC: path.join(lab, 'never') } });
+      check('... and without Node it says what to get and installs nothing', noNode.code === 1 && /missing: Node 18 or newer/.test(noNode.text) && /Nothing was installed/.test(noNode.text) && !fs.existsSync(path.join(lab, 'never')), noNode.text);
+
+      const upHome = path.join(lab, 'home');
+      fs.mkdirSync(upHome);
+      const up = (extra) => run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'update'], { env: { ...process.env, CIS_HOME: upHome, ...extra } });
+      const upLost = await up();
+      check('claufari update says so when it does not know where its source is', upLost.code === 1 && /does not know where its source is/.test(upLost.text), upLost.text);
+      fs.writeFileSync(path.join(upHome, 'source'), path.join(lab, 'got') + '\n');
+      const upSame = await up();
+      check('claufari update with nothing new says so and builds nothing', upSame.code === 0 && /Already the newest version/.test(upSame.text) && !/stand-in install ran/.test(upSame.text), upSame.text);
+      fs.writeFileSync(path.join(work, 'note.txt'), 'three\n');
+      await git(work, 'commit', '-q', '-am', 'three');
+      await git(work, 'push', '-q', origin, 'main');
+      const upNewer = await up();
+      check('claufari update fetches a newer version and runs its installer', upNewer.code === 0 && /stand-in install ran/.test(upNewer.text) && /Updated\./.test(upNewer.text) && fs.readFileSync(path.join(lab, 'got', 'note.txt'), 'utf8') === 'three\n', upNewer.text);
+      fs.writeFileSync(path.join(lab, 'got', 'mine.txt'), 'work in progress\n');
+      fs.writeFileSync(path.join(work, 'note.txt'), 'four\n');
+      await git(work, 'commit', '-q', '-am', 'four');
+      await git(work, 'push', '-q', origin, 'main');
+      const upBusy = await up();
+      check('claufari update leaves a folder with changes of its own alone', upBusy.code === 1 && /left alone/.test(upBusy.text) && !/stand-in install ran/.test(upBusy.text) && fs.readFileSync(path.join(lab, 'got', 'note.txt'), 'utf8') === 'three\n', upBusy.text);
+      fs.rmSync(lab, { recursive: true, force: true });
       const wrong = await cli(['no_such_tool']);
       check('an unknown tool fails with a clear message and exit code 1', wrong.code === 1 && /Unknown tool/.test(wrong.out), wrong.out);
       const bad = await cli(['navigate', 'just-a-word']);
