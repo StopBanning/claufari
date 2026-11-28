@@ -834,7 +834,7 @@ class Rig {
       await seen();
       const filled = await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'set as a whole' });
       const fillSeen = await seen();
-      check('form_input enters text as genuine input', !filled.isError && /real input/.test(filled.text) && fillSeen.includes('box input real') && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
+      check('form_input enters text as genuine input', !filled.isError && fillSeen.includes('box input real') && !fillSeen.some((x) => /input scripted/.test(x)) && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
 
       const choose = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Choose file button') });
       check('a page that answers a real click by opening a file picker is stopped and Claude is told', /\(real click\)/.test(choose.text) && /file picker/.test(choose.text) && /file_upload/.test(choose.text) && (await out()) === 'asked for a file', choose.text);
@@ -850,6 +850,14 @@ class Rig {
       const frameTyped = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'SAVE10' });
       const frameKey = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'End' });
       check('... and the field there now holds real focus', !frameTyped.isError && /Coupon/.test(frameTyped.text) && /focus: .*Coupon/i.test(frameKey.text), frameTyped.text + '\n' + frameKey.text);
+
+      // form_input straight into a frame field that has never been clicked: the helper presses it
+      // first so that script may focus it, and the text goes in.
+      await mcp.tool('navigate', { tabId: tab, url: U('/outer.html') });
+      const fresh = await findRef(tab, 'Coupon code field');
+      const framed = await mcp.tool('form_input', { tabId: tab, ref: fresh, value: 'FRESH20' });
+      const reread = await mcp.tool('find', { tabId: tab, query: 'Coupon code field' });
+      check('form_input reaches a field in a frame from another site that was never clicked', !framed.isError && /FRESH20/.test(framed.text + reread.text), framed.text + '\n' + reread.text);
 
       // A site the person kept read-only gets no click of any kind.
       await mcp.tool('navigate', { tabId: tab, url: other.innerOrigin + '/inner.html' });

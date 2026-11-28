@@ -36,9 +36,10 @@ scripts/install.sh       # builds, signs, installs to ~/Applications, registers 
 claufari doctor          # checks the result
 ```
 
-`build.local` (not committed) can set `BUNDLE_ID` and `SIGN_IDENTITY` for your Mac. After
-changing server code, stop the running bridge so the new one loads:
-`kill "$(cat ~/Library/'Application Support'/Claufari/hub.pid)"`.
+`build.local` (not committed) can set `BUNDLE_ID` and `SIGN_IDENTITY` for your Mac.
+`install.sh` stops a running bridge and helper after the new files are in place, so open
+sessions reconnect to the new version. Installing reloads the extension in Safari: do not
+install while a real-Safari test is running.
 
 ## Tests
 

@@ -42,6 +42,14 @@ if [ -d "$BIN" ]; then
   echo "command:   $BIN/claufari"
 fi
 
+# A bridge or helper that is still running is the previous version. Stop them now that the
+# new files are in place: sessions that are open reconnect by themselves and start the new
+# bridge, and the helper starts again when it is next needed. (Stopping the bridge before
+# copying would let those sessions restart the old one.)
+SETTINGS="${CIS_HOME:-$HOME/Library/Application Support/Claufari}"
+if [ -f "$SETTINGS/hub.pid" ]; then kill "$(cat "$SETTINGS/hub.pid")" 2>/dev/null || true; fi
+pkill -f "Claufari Helper.app/Contents/MacOS/ClaufariHelper" 2>/dev/null || true
+
 STATE="$("$DEST/$APP_NAME/Contents/MacOS/Claufari" --state 2>/dev/null || echo unknown)"
 echo "installed: $DEST/$APP_NAME"
 echo "Safari reports the extension as: $STATE"

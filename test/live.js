@@ -370,7 +370,7 @@ class Mcp {
       const filled = await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'set as a whole' });
       const fillSeen = await seen();
       watchFront('form_input on a text field');
-      check('form_input enters text as genuine input', /real input/.test(filled.text) && fillSeen.includes('box input real') && (await value("document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
+      check('form_input enters text as genuine input', fillSeen.includes('box input real') && !fillSeen.some((x) => /input scripted/.test(x)) && (await value("document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
 
       const choose = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Choose file button') });
       watchFront('click on the Choose file button');
@@ -383,6 +383,9 @@ class Mcp {
       const frameTyped = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'SAVE10' });
       const frameKey = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'End' });
       watchFront('typing inside the frame');
+      const frameFill = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Coupon code field'), value: 'FRESH20' });
+      watchFront('form_input inside the frame');
+      check('form_input inside the frame enters the text', !frameFill.isError && /FRESH20/.test(frameFill.text), frameFill.text);
       check('a field inside a frame from another site gets a real click and real focus', /\(real click\)/.test(inFrame.text) && /focus: .*Coupon/i.test(frameKey.text), inFrame.text + '\n' + frameTyped.text + '\n' + frameKey.text);
 
       check('the app in front did not change while clicking', moved.length === 0, moved.join('; ') || 'no change');

@@ -26,8 +26,8 @@ between a web page (or a confused model) and your accounts, and what does not.
 - **Dialogs.** `confirm()` and `prompt()` are answered Cancel unless Claude explicitly asked
   for OK beforehand, and each is reported.
 - **The real-click helper** (optional). It holds macOS Accessibility, which is a broad
-  permission, so it is deliberately narrow: three operations (press, focus, set value), only
-  on an element the extension has just marked with a random class, only inside Safari's
+  permission, so it is deliberately narrow: one operation (press), only on an element the
+  extension has just marked with a random class, only inside Safari's
   windows, only for the bridge after a mutual proof of the secret. It has no operation that
   takes screen coordinates, a key, a script or another app.
 
