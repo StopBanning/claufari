@@ -79,8 +79,9 @@ Safari is hidden, and whether asking Safari for its accessibility tree has side 
 apps), signed with the same identity as the app, with its own bundle id. The container app
 and the extension stay sandboxed as they are.
 
-**What it can do.** Three operations, all on "the element carrying this marker, in the Safari
-window at this position and of this size": press, focus, set value. It has no operation that
+**What it can do.** One operation, on "the element carrying this marker, in the Safari
+window at this position and of this size": press. (First built with three: press, focus,
+set value. See "What Safari showed".) It has no operation that
 takes screen coordinates, another app, a key, or a script. It only looks inside Safari's
 windows (in tests: a process the test names).
 
@@ -155,6 +156,26 @@ for anyone using VoiceOver. The helper sets this at the first real click and cle
 the bridge shuts down. It never sets `AXEnhancedUserInterface`, which is known to disturb
 window behaviour. Whether the tree is available without the flag, and that the flag is
 cleared afterwards, are two of the things the Safari run reports.
+
+## What Safari showed (28 Nov 2026, the owner's runs)
+
+The helper as first built focused a text field and then pressed it. In Safari 27.2 that made
+Safari come to the front, which the design forbids. A diagnostic tried each way on its own,
+with another app in front before each try:
+
+| Way | Safari stayed in the background | Real focus | Real click |
+|---|---|---|---|
+| press a button | yes | - | yes |
+| press a text field | yes | yes | yes |
+| ask for accessibility focus on a text field | **no** | yes | no |
+| focus, then press | **no** | yes | yes |
+| focus, then set the value | **no** | yes | - |
+| `form_input` by script, no helper | yes | yes | - (input is genuine) |
+
+So the helper now has **one** operation, press. A press on a text field already gives real
+focus. `form_input` enters text by script, which pages receive as genuine input; inside a frame
+from another site, where script may not focus a field that has never been clicked, the field
+is pressed first. The harness could not have shown this: its app can never come to the front.
 
 ## Safety notes
 

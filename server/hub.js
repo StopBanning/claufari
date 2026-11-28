@@ -155,7 +155,7 @@ function onExtensionConnection(conn, req) {
       // The extension asks for a real press of the element it has just marked.
       const answer = (r) => { try { conn.send(JSON.stringify({ type: 'ax-result', id: msg.id, ok: !!(r && r.ok), reason: (r && r.reason) || '', role: (r && r.role) || '' })); } catch (e) { /* gone */ } };
       if (!(readConfig() || config).realClicks) { answer({ ok: false, reason: 'switched-off' }); return; }
-      axRequest({ op: 'act', action: msg.action, marker: msg.marker, bounds: msg.bounds, focus: typeof msg.focus === 'boolean' ? msg.focus : undefined, value: msg.value })
+      axRequest({ op: 'act', action: 'press', marker: msg.marker, bounds: msg.bounds })
         .then(answer, (e) => answer({ ok: false, reason: (e && e.message) || 'helper-unavailable' }));
     } else if (msg.type === 'open-record') {
       openRecord = typeof msg.doc === 'string' && msg.doc.length < 200000 ? msg.doc : '';

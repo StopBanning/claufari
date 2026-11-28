@@ -127,12 +127,12 @@ claufari real-clicks status
 claufari real-clicks off
 ```
 
-- **Real:** a left click on a link, button, checkbox, radio or text field. Text fields get
-  real focus, also inside frames from other sites, and `form_input` enters text as genuine
-  input. The result says "(real click)" or "(simulated click)".
+- **Real:** a left click on a link, button, checkbox, radio or text field. A click on a text
+  field gives it real focus, also inside frames from other sites. The result says "(real
+  click)" or "(simulated click)".
 - **Still simulated:** right, double and triple clicks, drags, hover, key presses, and
   clicks where the exact spot matters (sliders, canvases).
-- **The helper is narrow on purpose.** It can press, focus or fill one element: the one the
+- **The helper is narrow on purpose.** It can do one thing: press one element, the one the
   extension has just marked. It looks only inside Safari, takes requests only from
   Claufari's own bridge, and has no way to click screen coordinates, press keys or touch
   another app. Accessibility stays switched on in Safari while it runs.

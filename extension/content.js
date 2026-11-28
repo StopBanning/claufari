@@ -1091,8 +1091,7 @@
       const t = (anchor.getAttribute('target') || '').toLowerCase();
       if (t && !['_self', '_top', '_parent'].includes(t)) return null;
     }
-    const text = hit.localName === 'textarea' || (hit.localName === 'input' && TEXT_TYPES.has(type));
-    return { el: hit, focus: text };
+    return { el: hit };
   }
 
   function newMarker() {
@@ -1197,7 +1196,7 @@
       const { marker, hadClass } = mark(press.el);
       guardPickers(2000);
       pendingPress.set(marker, { target, el, pressEl: press.el, hadClass, x, y, mods, button, buttons, count, notes });
-      return Object.assign({ pending: { marker, focus: press.focus }, notes }, where);
+      return Object.assign({ pending: { marker }, notes }, where);
     }
     const out = simulateClicks({ target, el, x, y, mods, button, buttons, count });
     return Object.assign({ opened: out.opened, prevented: out.prevented, notes: notes.concat(controlNotes(target, button, true)) }, where);
@@ -1217,8 +1216,10 @@
     return { real: false, opened: out.opened, prevented: out.prevented, notes: st.notes.concat(controlNotes(st.target, 0, true)) };
   }
 
-  // Real text entry for form_input: the helper focuses the field and sets its value, which
-  // the page receives as genuine input. beginInput marks the field; finishInput cleans up.
+  // For form_input on a field inside a frame from another site: Safari refuses focus from
+  // script there until the frame has had a real click. beginInput marks the field so the
+  // helper can press it; finishInput takes the mark off again. The text itself is then
+  // entered the usual way, which the page receives as genuine input.
   function beginInput(p) {
     const el = elementFor(p.ref);
     const type = el.localName === 'input' ? (el.getAttribute('type') || '').toLowerCase() : '';
@@ -1231,16 +1232,10 @@
 
   function finishInput(q) {
     const st = pendingPress.get(q.marker);
-    if (!st) return { real: false };
+    if (!st) return { done: false };
     pendingPress.delete(q.marker);
     unmark(st.pressEl, q.marker, st.hadClass);
-    const el = st.pressEl;
-    if (q.ok && String(el.value) === String(q.value)) {
-      // "change" belongs to leaving the field; frameworks that listen for it get it here.
-      el.dispatchEvent(new (winOf(el).Event)('change', { bubbles: true }));
-      return { real: true, target: describe(el), now: isSensitive(el) ? '[hidden]' : clip(el.value, 120) };
-    }
-    return { real: false };
+    return { done: true };
   }
 
   function hover(p) {

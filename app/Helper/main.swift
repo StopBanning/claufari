@@ -5,8 +5,8 @@
 // click, the pointer does not move and Safari stays where it is.
 //
 // Accessibility is a broad permission, so this program is deliberately narrow:
-//   * it has three operations: press, focus, set value;
-//   * each acts on one element: the one whose class list carries a random marker that
+//   * it has one operation: press;
+//   * it acts on one element: the one whose class list carries a random marker that
 //     Claufari's own extension put there a moment ago;
 //   * it only looks inside Safari's windows (a test may name another process when it starts
 //     the helper, never afterwards);
@@ -140,30 +140,12 @@ func perform(_ request: [String: Any]) -> [String: Any] {
     let found = locate(marker: marker, bounds: bounds)
     guard let element = found.element else { return ["ok": false, "reason": found.why] }
     let role = (attribute(element, kAXRoleAttribute as String) as? String) ?? ""
-    switch request["action"] as? String ?? "" {
-    case "press":
-        if request["focus"] as? Bool == true {
-            AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        }
-        let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
-        return result == .success ? ["ok": true, "role": role] : ["ok": false, "reason": "press-refused", "code": Int(result.rawValue), "role": role]
-    case "focus":
-        let result = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        return result == .success ? ["ok": true, "role": role] : ["ok": false, "reason": "focus-refused", "code": Int(result.rawValue), "role": role]
-    case "value":
-        guard let text = request["value"] as? String else { return ["ok": false, "reason": "no-value"] }
-        var settable: DarwinBoolean = false
-        AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable)
-        guard settable.boolValue else { return ["ok": false, "reason": "value-not-settable", "role": role] }
-        // Focusing first is the default; a caller may ask for the value alone.
-        if request["focus"] as? Bool != false {
-            AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        }
-        let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
-        return result == .success ? ["ok": true, "role": role] : ["ok": false, "reason": "value-refused", "code": Int(result.rawValue), "role": role]
-    default:
-        return ["ok": false, "reason": "unknown-action"]
-    }
+    // One operation only. Asking for accessibility focus, or setting a value (which needs it),
+    // makes Safari come to the front: measured in Safari 27.2. Pressing does not, and a press
+    // on a text field already gives it real focus.
+    guard request["action"] as? String == "press" else { return ["ok": false, "reason": "unknown-action"] }
+    let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+    return result == .success ? ["ok": true, "role": role] : ["ok": false, "reason": "press-refused", "code": Int(result.rawValue), "role": role]
 }
 
 // MARK: the socket

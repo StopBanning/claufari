@@ -3,8 +3,9 @@
 ## 0.4.0 (28 Nov 2026)
 
 - **Real clicks (optional).** A helper app presses elements through macOS Accessibility, so
-  pages receive genuine clicks; text fields get real focus and input. Off until switched on
-  with `claufari real-clicks on`.
+  pages receive genuine clicks and text fields get real focus. Off until switched on with
+  `claufari real-clicks on`. Checked in Safari 27.2: the pointer does not move and Safari
+  stays in the background.
 - **The approval question is a floating panel** of the Claufari app, on the display in use
   and above other apps. The Safari window remains as a fallback.
 - **A visible pointer** shows where Claude just clicked or hovered, in six styles to pick

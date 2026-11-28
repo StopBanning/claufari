@@ -1028,10 +1028,7 @@
         if (r.pending) {
           // The element is marked: have it pressed for real, then let the page-side script finish.
           const frameId = r.frame ? (await entryForKey(tab.id, r.frame)).frameId : 0;
-          // How a text field is taken: press it, focus it, or both. `realMode` lets the tests try
-          // each on its own; see TEXT_FIELD_MODE for what is used otherwise.
-          const mode = ['press', 'focus', 'both'].includes(args.realMode) ? args.realMode : (r.pending.focus ? TEXT_FIELD_MODE : 'press');
-          const pressed = await axAct(tab, mode === 'focus' ? { action: 'focus', marker: r.pending.marker } : { action: 'press', marker: r.pending.marker, focus: mode === 'both' });
+          const pressed = await axAct(tab, { marker: r.pending.marker });
           const finished = await page(tab.id, 'finishClick', { marker: r.pending.marker, ok: !!pressed.ok }, undefined, frameId);
           r = Object.assign({}, r, finished);
           how = finished.real ? ' (real click)' : ` (simulated click${axWhy(pressed.reason)})`;
@@ -1423,18 +1420,18 @@
       if (!args.ref) throw new ToolError('form_input needs "ref" (or "target": the field described in words).');
       if (args.value === undefined || args.value === null) throw new ToolError('form_input needs "value".');
       const seq = metaFor(tab.id).nav.seq;
-      let r = null;
-      if (settings.realClicks && !client.noRealClicks && (typeof args.value === 'string' || typeof args.value === 'number')) {
-        // A text field can take its value as genuine input, through the helper.
+      if (settings.realClicks && !client.noRealClicks && keyOfRef(String(args.ref))) {
+        // A field inside a frame from another site: Safari refuses focus from script there until
+        // the frame has had a real click. Give it one first, so the text then goes in as
+        // genuine input. Elsewhere script can focus the field itself and nothing is pressed.
         const begun = await act(tab, 'beginInput', { ref: String(args.ref) }, undefined, 'pointer');
         if (begun.pending) {
           const frameId = begun.frame ? (await entryForKey(tab.id, begun.frame)).frameId : 0;
-          const set = await axAct(tab, { action: 'value', marker: begun.pending.marker, value: String(args.value), focus: args.realMode ? args.realMode === 'value-focus' : VALUE_WITH_FOCUS });
-          const finished = await page(tab.id, 'finishInput', { marker: begun.pending.marker, ok: !!set.ok, value: String(args.value) }, undefined, frameId);
-          if (finished.real) r = Object.assign({}, finished, { note: 'Entered as real input.' });
+          await axAct(tab, { marker: begun.pending.marker });
+          await page(tab.id, 'finishInput', { marker: begun.pending.marker }, undefined, frameId);
         }
       }
-      if (!r) r = await act(tab, 'formInput', { ref: String(args.ref), value: args.value });
+      const r = await act(tab, 'formInput', { ref: String(args.ref), value: args.value });
       const lines = [`Set ${r.target}` + (r.now !== undefined ? ` to ${JSON.stringify(r.now)}.` : '.')];
       if (r.note) lines.push(r.note);
       return afterAction(client, tab, seq, lines);
@@ -1629,13 +1626,9 @@
 
   // ---------------------------------------------------------------- real clicks
   //
-  // The page-side script has marked an element; this asks the bridge to have the helper act
-  // on it through macOS Accessibility. Any failure simply means "simulate it instead".
-
-  // How the helper takes a text field. Asking for accessibility focus can make Safari come
-  // to the front, so which of these is safe is decided by what was measured in Safari.
-  const TEXT_FIELD_MODE = 'both';
-  const VALUE_WITH_FOCUS = true;
+  // The page-side script has marked an element; this asks the bridge to have the helper
+  // press it through macOS Accessibility. Any failure simply means "simulate it instead".
+  // Pressing is all the helper does: asking it to focus a field made Safari come to the front.
 
   const axWaiting = new Map();
   let axSeq = 1;
@@ -1652,7 +1645,7 @@
       const id = axSeq++;
       const timer = setTimeout(() => { axWaiting.delete(id); resolve({ ok: false, reason: 'helper-timeout' }); }, 9000);
       axWaiting.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
-      try { bridge.ws.send(JSON.stringify(Object.assign({ type: 'ax', id, bounds }, body))); } catch (e) { clearTimeout(timer); axWaiting.delete(id); resolve({ ok: false, reason: 'no-bridge' }); }
+      try { bridge.ws.send(JSON.stringify({ type: 'ax', id, bounds, marker: body.marker })); } catch (e) { clearTimeout(timer); axWaiting.delete(id); resolve({ ok: false, reason: 'no-bridge' }); }
     });
   }
 

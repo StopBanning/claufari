@@ -370,7 +370,7 @@ class Mcp {
       const filled = await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'set as a whole' });
       const fillSeen = await seen();
       watchFront('form_input on a text field');
-      check('form_input enters text as genuine input', /real input/.test(filled.text) && fillSeen.includes('box input real') && (await value("document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
+      check('form_input enters text as genuine input', fillSeen.includes('box input real') && !fillSeen.some((x) => /input scripted/.test(x)) && (await value("document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
 
       const choose = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Choose file button') });
       watchFront('click on the Choose file button');
@@ -383,63 +383,13 @@ class Mcp {
       const frameTyped = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'SAVE10' });
       const frameKey = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'End' });
       watchFront('typing inside the frame');
+      const frameFill = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Coupon code field'), value: 'FRESH20' });
+      watchFront('form_input inside the frame');
+      check('form_input inside the frame enters the text', !frameFill.isError && /FRESH20/.test(frameFill.text), frameFill.text);
       check('a field inside a frame from another site gets a real click and real focus', /\(real click\)/.test(inFrame.text) && /focus: .*Coupon/i.test(frameKey.text), inFrame.text + '\n' + frameTyped.text + '\n' + frameKey.text);
 
       check('the app in front did not change while clicking', moved.length === 0, moved.join('; ') || 'no change');
       console.log('      (Also worth a look by eye: your pointer did not move, and Safari did not come forward.)');
-    });
-
-    if (REAL_CLICKS) await section('which way of taking a text field keeps Safari back', async () => {
-      // The helper can press a text field, focus it, or both, and one of those brings Safari
-      // to the front. Each way is tried on its own, with the app that was in front put back
-      // before each try, and the app in front is read afterwards.
-      const { execFileSync } = require('child_process');
-      const frontApp = () => {
-        try {
-          const asn = execFileSync('/usr/bin/lsappinfo', ['front'], { encoding: 'utf8' }).trim();
-          const info = execFileSync('/usr/bin/lsappinfo', ['info', '-only', 'name', asn], { encoding: 'utf8' });
-          return (/"([^"]+)"/.exec(info) || [null, info.trim().split('\n')[0]])[1];
-        } catch (e) { return 'unknown'; }
-      };
-      const home = frontApp();
-      if (home === 'Safari') { console.log('      Safari is in front, so this cannot be measured. Click on another app (this one, for instance) and run it again.'); check('measured with another app in front', false); return; }
-      const backHome = async () => {
-        if (frontApp() !== home) { try { execFileSync('/usr/bin/open', ['-a', home]); } catch (e) { /* cannot be put back */ } }
-        await sleep(900);
-        return frontApp() === home;
-      };
-      const value = (code) => js(tab, code);
-      console.log(`      (app in front: ${home}. Please keep your hands off the mouse and keyboard for about 20 seconds.)`);
-      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
-      const boxRef = await findRef(tab, 'Notes box');
-      const rows = [];
-      const attempt = async (name, run) => {
-        await value("document.activeElement && document.activeElement.blur(); document.getElementById('box').value = ''; window.seen.splice(0); 'ok'");
-        const ready = await backHome();
-        const said = await run();
-        await sleep(700);
-        const front = frontApp();
-        let seen = [];
-        try { seen = JSON.parse(await value('JSON.stringify(window.seen.splice(0))')); } catch (e) { seen = []; }
-        const row = { way: name, startedWith: ready ? home : frontApp(), frontAfter: front, safariStayedBack: ready && front === home, said,
-          focused: (await value('String(document.activeElement && document.activeElement.id)')) === 'box', realFocus: seen.includes('box focus real'), realClick: seen.includes('box click real'), realInput: seen.includes('box input real') };
-        rows.push(row);
-        console.log('      ' + JSON.stringify(row));
-      };
-      const clickSaid = (r) => (/\((real|simulated) click[^)]*\)/.exec(r.text) || [r.text.split('\n')[0].slice(0, 80)])[0];
-      await attempt('click a button (for comparison)', async () => clickSaid(await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Plain button') })));
-      for (const mode of ['press', 'focus', 'both']) {
-        await attempt(`click a text field: ${mode}`, async () => clickSaid(await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: boxRef, realMode: mode })));
-      }
-      await attempt('form_input: set value after focusing', async () => (/real input/.test((await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'abc', realMode: 'value-focus' })).text) ? 'real input' : 'fallback'));
-      await attempt('form_input: scripted (no helper)', async () => (/real input/.test((await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'abc', realMode: 'value' })).text) ? 'real input' : 'fallback'));
-      await attempt('type into the field (no helper)', async () => { await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: boxRef, realMode: 'press' }); await backHome(); return (await mcp.tool('computer', { action: 'type', tabId: tab, text: 'xyz' })).text.split('\n')[0].slice(0, 60); });
-      await backHome();
-      const safe = rows.filter((r) => r.safariStayedBack).map((r) => r.way);
-      const unsafe = rows.filter((r) => !r.safariStayedBack).map((r) => r.way);
-      console.log(`      Safari stayed in the background for: ${safe.join(' | ') || 'none'}`);
-      console.log(`      Safari came to the front for:       ${unsafe.join(' | ') || 'none'}`);
-      check('every way was measured with another app in front', rows.every((r) => r.startedWith === home), JSON.stringify(rows.map((r) => [r.way, r.startedWith])));
     });
 
     await section('resize', async () => {

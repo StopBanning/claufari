@@ -834,7 +834,7 @@ class Rig {
       await seen();
       const filled = await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'set as a whole' });
       const fillSeen = await seen();
-      check('form_input enters text as genuine input', !filled.isError && /real input/.test(filled.text) && fillSeen.includes('box input real') && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
+      check('form_input enters text as genuine input', !filled.isError && fillSeen.includes('box input real') && !fillSeen.some((x) => /input scripted/.test(x)) && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'set as a whole', filled.text + JSON.stringify(fillSeen));
 
       const choose = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Choose file button') });
       check('a page that answers a real click by opening a file picker is stopped and Claude is told', /\(real click\)/.test(choose.text) && /file picker/.test(choose.text) && /file_upload/.test(choose.text) && (await out()) === 'asked for a file', choose.text);
@@ -851,6 +851,14 @@ class Rig {
       const frameKey = await mcp.tool('computer', { action: 'key', tabId: tab, text: 'End' });
       check('... and the field there now holds real focus', !frameTyped.isError && /Coupon/.test(frameTyped.text) && /focus: .*Coupon/i.test(frameKey.text), frameTyped.text + '\n' + frameKey.text);
 
+      // form_input straight into a frame field that has never been clicked: the helper presses it
+      // first so that script may focus it, and the text goes in.
+      await mcp.tool('navigate', { tabId: tab, url: U('/outer.html') });
+      const fresh = await findRef(tab, 'Coupon code field');
+      const framed = await mcp.tool('form_input', { tabId: tab, ref: fresh, value: 'FRESH20' });
+      const reread = await mcp.tool('find', { tabId: tab, query: 'Coupon code field' });
+      check('form_input reaches a field in a frame from another site that was never clicked', !framed.isError && /FRESH20/.test(framed.text + reread.text), framed.text + '\n' + reread.text);
+
       // A site the person kept read-only gets no click of any kind.
       await mcp.tool('navigate', { tabId: tab, url: other.innerOrigin + '/inner.html' });
       const kept = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Apply coupon button') });
@@ -865,35 +873,6 @@ class Rig {
       const offSeen = await seen();
       check('with real clicks switched off the click is simulated and still works', !off.isError && /\(simulated click\)/.test(off.text) && offSeen.includes('plain click scripted') && !offSeen.some((x) => /real/.test(x)), off.text + JSON.stringify(offSeen));
       writeConfig({ realClicks: true });
-      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
-    });
-
-    await section('ways of taking a text field', async () => {
-      if (!REAL) { console.log('      (skipped: real clicks are off for this run)'); return; }
-      // The helper can press a text field, focus it, or both. This measures what each gives
-      // the page. (Whether a way brings the browser to the front can only be seen in Safari:
-      // test/live.js --real-clicks measures that.)
-      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
-      const boxRef = await findRef(tab, 'Notes box');
-      const reset = () => pageValue('/slow.html', "document.activeElement && document.activeElement.blur(); document.getElementById('box').value = ''; window.seen.splice(0); 1");
-      const facts = async () => {
-        const seen = (await pageValue('/slow.html', 'window.seen.splice(0)')) || [];
-        return { focused: (await pageValue('/slow.html', 'document.activeElement && document.activeElement.id')) === 'box', realFocus: seen.includes('box focus real'), realClick: seen.includes('box click real'), realInput: seen.includes('box input real'), value: await pageValue('/slow.html', "document.getElementById('box').value") };
-      };
-      const table = {};
-      for (const mode of ['press', 'focus', 'both']) {
-        await reset();
-        const r = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: boxRef, realMode: mode });
-        table['click: ' + mode] = Object.assign({ said: (/\((real|simulated) click[^)]*\)/.exec(r.text) || [''])[0] }, await facts());
-      }
-      for (const mode of ['value', 'value-focus']) {
-        await reset();
-        const r = await mcp.tool('form_input', { tabId: tab, ref: boxRef, value: 'typed ' + mode, realMode: mode });
-        table['form_input: ' + mode] = Object.assign({ said: /real input/.test(r.text) ? 'real input' : 'fallback' }, await facts());
-      }
-      for (const [name, row] of Object.entries(table)) console.log(`      ${name.padEnd(26)} ${JSON.stringify(row)}`);
-      check('pressing a text field alone gives it focus', table['click: press'].focused, JSON.stringify(table['click: press']));
-      check('setting a value without focusing first still enters the text', table['form_input: value'].value === 'typed value', JSON.stringify(table['form_input: value']));
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
     });
 
