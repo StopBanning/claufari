@@ -281,6 +281,10 @@ class Mcp {
       let said = '';
       for (let i = 0; i < 25 && !/stopped/.test(said); i++) { await sleep(200); said = String(await js(tab, "document.getElementById('out').textContent")); }
       check('the page stops a reply that never ends at once, with Claufari listening', /slow reply stopped in \d+ ms/.test(said) && Number(said.match(/(\d+) ms/)[1]) < 300, said);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Stop a slow reply late' });
+      said = '';
+      for (let i = 0; i < 25 && !/late reply stopped/.test(said); i++) { await sleep(200); said = String(await js(tab, "document.getElementById('out').textContent")); }
+      check('... and one it began reading late, within the time a copy is read', /late reply stopped in \d+ ms/.test(said) && Number(said.match(/(\d+) ms/)[1]) < 2300, said);
       await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Get declined' });
       await sleep(500);
       const declined = await mcp.tool('read_network_requests', { tabId: tab, bodies: true, urlPattern: '/api/declined' });

@@ -50,6 +50,7 @@ const HIDE = [
   ['header line in a text body', 'Authorization: Bearer 8f2a1c9e4b7d3f6a0c1d\nAccept: */*', ['8f2a1c9e4b7d3f6a0c1d'], ['Accept: */*']],
   ['nested JSON string (escaped quotes)', JSON.stringify({ payload: JSON.stringify({ password: 'hunter2', user: 'ada' }) }), ['hunter2'], ['ada']],
   ['a body cut short in a secret', '{"user":"ada","token":"abc123def456', ['abc123def456'], ['ada']],
+  ['a secret name right after an ordinary one', 'Login: password: hunter2', ['hunter2'], ['Login:']],
 ];
 
 const KEEP = [
@@ -84,6 +85,27 @@ for (const [name, body, kept] of KEEP) {
     for (const k of kept) assert.ok(out.includes(k), `${JSON.stringify(k)} went missing from: ${out}`);
   });
 }
+
+// It runs on the page's main thread for every request, so even the worst inputs must be quick.
+test('no input makes it slow', () => {
+  const worst = [
+    'a='.repeat(4000),
+    'a:'.repeat(4000),
+    '\\"'.repeat(4000),
+    '"'.repeat(8000),
+    Array.from({ length: 2000 }, () => '4242').join(' '),
+    '{"a":'.repeat(1600),
+    '[' .repeat(8000),
+    'x'.repeat(7999) + ':',
+    'password='.repeat(888),
+  ];
+  for (const body of worst) {
+    const began = process.hrtime.bigint();
+    hideSecrets(body);
+    const ms = Number(process.hrtime.bigint() - began) / 1e6;
+    assert.ok(ms < 50, `${ms.toFixed(1)} ms on ${JSON.stringify(body.slice(0, 20))}…`);
+  }
+});
 
 test('URLs are cleaned too', () => {
   assert.strictEqual(scrubText('https://api.example.com/v1/me?access_token=abc123&fields=name'), 'https://api.example.com/v1/me?access_token=[hidden]&fields=name');

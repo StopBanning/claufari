@@ -384,17 +384,28 @@
     return (s.length <= 4096 && /^[A-Za-z0-9+/_=.-]+$/.test(s) && /\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s)) || /^[0-9a-f]+$/i.test(s);
   }
   const keyLooking = (t) => /\d/.test(t) || (/[a-z]/.test(t) && /[A-Z]/.test(t)) || /=$/.test(t) || t.length >= 20;
-  // name=value, name: value, "name": value, 'name': value, and \"name\": \"value\" inside a JSON string.
+  // name=value, name: value, "name": value, 'name': value, and \"name\": \"value\" inside a JSON
+  // string. Only names are matched, and a value is taken only after a secret name, so this is
+  // one pass, and the value of an ordinary name is still searched (next=https://…?token=…).
   const NAME = '[A-Za-z_][\\w.%\\[\\]-]{0,63}';
-  const PAIR = new RegExp('(?:\\\\"(' + NAME + ')\\\\"|"(' + NAME + ')"|\'(' + NAME + ')\'|(' + NAME + '))(\\s*[:=]\\s*)(?!//)' +
-    '(\\\\"(?:[^"\\\\]|\\\\(?!")[\\s\\S])*\\\\"|"(?:[^"\\\\]|\\\\.)*"|\'(?:[^\'\\\\]|\\\\.)*\'|(?:\\[hidden\\]|[^\\s&,;)}\\]"\'<>])+)', 'g');
-
-  // A pair whose name is not secret may still carry one in its value (next=https://…?token=…).
-  const pairs = (text) => text.replace(PAIR, (m, a, b, c, d, gap, value) => {
-    const head = m.slice(0, m.length - value.length);
-    if (!secretName(a || b || c || d)) return head + pairs(value);
-    return /^\\?["']?(true|false|null)\\?["']?$/.test(value) ? m : head + HIDDEN;
-  });
+  const NAMED = new RegExp('(?:\\\\"(' + NAME + ')\\\\"|"(' + NAME + ')"|\'(' + NAME + ')\'|(' + NAME + '))\\s*[:=]\\s*(?!//)', 'g');
+  const VALUE = /\\"(?:[^"\\]|\\(?!")[\s\S])*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:\[hidden\]|[^\s&,;)}\]"'<>])+/y;
+  function pairs(text) {
+    let out = '';
+    let from = 0;
+    NAMED.lastIndex = 0;
+    for (let m = NAMED.exec(text); m; m = NAMED.exec(text)) {
+      if (!secretName(m[1] || m[2] || m[3] || m[4])) continue;
+      const at = m.index + m[0].length;
+      VALUE.lastIndex = at;
+      const value = VALUE.exec(text);
+      if (!value || /^\\?["']?(true|false|null)\\?["']?$/.test(value[0])) continue;
+      out += text.slice(from, at) + HIDDEN;
+      from = at + value[0].length;
+      NAMED.lastIndex = from;
+    }
+    return out + text.slice(from);
+  }
 
   // Values hidden wherever they appear: in plain text, in form bodies, in URLs and inside JSON strings.
   function scrubText(text) {
