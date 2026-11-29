@@ -212,10 +212,11 @@ claufari real-clicks off
   click)" or "(simulated click)".
 - **Still simulated:** right, double and triple clicks, drags, hover, key presses, and
   clicks where the exact spot matters (sliders, canvases).
-- **Typed text is genuine either way.** Text goes in the way a keyboard puts it in: the
-  page gets the `textInput` event a browser sends first (React editors such as Draft.js, X's
-  post box, act on it), then real `beforeinput` and `input` events from Safari's own insertion;
-  only the key presses around them are simulated. Keys arrive one turn of the page apart, as a
+- **Typed text goes in through Safari's own insertion either way.** Text goes in the way a
+  keyboard puts it in: the page first gets the `textInput` event a browser sends (made by
+  script, so it is not trusted; React editors such as Draft.js, X's post box, act on it), then
+  genuine `beforeinput` and `input` events from Safari's own insertion. The key presses around
+  them are simulated too. Keys arrive one turn of the page apart, as a
   person's do, Safari's spelling correction is off on the field while Claude types, and typing
   has been checked in Draft.js, CodeMirror, ProseMirror, TipTap, Quill, Lexical, Slate and
   Monaco.
