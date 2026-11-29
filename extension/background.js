@@ -430,19 +430,47 @@
     try { await B.scripting.unregisterContentScripts({ ids: [EARLY.id] }); } catch (e) { /* was not registered */ }
   }
 
+  // Sites on the never-list are left out of it altogether, so a bank's page that happens to load
+  // in those seconds never sees it. Site patterns match every port and cannot name one, so an
+  // entry with a port (which covers that port only) is not turned into a pattern.
+  let earlyExclude = '';
+  function neverPatterns() {
+    const out = new Set();
+    for (const entry of perms.summary().never) {
+      const name = String(entry);
+      if (/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name)) { out.add(`*://${name}/*`); out.add(`*://*.${name}/*`); }
+    }
+    return Array.from(out);
+  }
+
   async function armEarly() {
     if (!settings.keepAlive || !B.scripting.registerContentScripts) return;
     clearTimeout(earlyTimer);
     earlyTimer = setTimeout(disarmEarly, 5000);
-    if (earlyOn) return;
+    const exclude = neverPatterns();
+    const key = exclude.join(' ');
+    if (earlyOn && key === earlyExclude) return;
+    // The never-list changed while registered: register again with the new list.
+    if (earlyOn) { try { await B.scripting.unregisterContentScripts({ ids: [EARLY.id] }); } catch (e) { /* was not registered */ } }
     earlyOn = true;
-    try {
-      await B.scripting.registerContentScripts([Object.assign({ persistAcrossSessions: false }, EARLY)]);
-    } catch (e) {
-      try { await B.scripting.registerContentScripts([EARLY]); } catch (e2) {
-        if (!/duplicate|already|exist/i.test(String((e2 && e2.message) || e2))) { earlyOn = false; note('early-register-failed', { message: String((e2 && e2.message) || e2).slice(0, 120) }); }
+    earlyExclude = key;
+    // Tried in turn, for Safari versions without an option: without excludeMatches the never-list
+    // sites get only the harmless parts again, which beats no early start at all.
+    const tries = [{ persistAcrossSessions: false, excludeMatches: exclude }, { excludeMatches: exclude }, { persistAcrossSessions: false }, {}];
+    let failure = null;
+    for (const extra of tries) {
+      try {
+        await B.scripting.registerContentScripts([Object.assign({}, EARLY, extra)]);
+        failure = null;
+        // Which form Safari took, for safari_status' trace: 0 excludes means never-list sites get it too.
+        note('early-registered', { excludes: (extra.excludeMatches || []).length, persist: 'persistAcrossSessions' in extra });
+        break;
+      } catch (e) {
+        failure = e;
+        if (/duplicate|already|exist/i.test(String((e && e.message) || e))) { failure = null; break; }
       }
     }
+    if (failure) { earlyOn = false; earlyExclude = ''; note('early-register-failed', { message: String((failure && failure.message) || failure).slice(0, 120) }); }
   }
   // A registration left over from an earlier run of the extension must not linger.
   try { const gone = B.scripting.unregisterContentScripts && B.scripting.unregisterContentScripts({ ids: [EARLY.id] }); if (gone && gone.catch) gone.catch(() => {}); } catch (e) { /* nothing registered */ }
@@ -1363,7 +1391,7 @@
     for (const item of lists) {
       // A frame Safari does not name is treated as a site nobody allowed.
       const frameId = typeof item.frameId === 'number' ? item.frameId : (lists.length === 1 && results.length === 1 ? 0 : -1);
-      const ok = perms.dataAllowed(PERM.hostKey(frameUrl.get(frameId) || ''), client.id);
+      const ok = perms.dataAllowed(PERM.hostKey(frameUrl.get(frameId) || ''), client.id, host);
       for (const e of item.result) {
         if (!e || typeof e !== 'object' || typeof e.url !== 'string') continue;
         if (!ok) { withheld++; continue; }
@@ -2008,7 +2036,7 @@
     // Pressed here, it applies to Claude's windows in the person's other Safari profiles too.
     if (!(opts && opts.fromBridge)) tellBridge({ type: 'close-all' });
     for (const entry of Array.from(approvals.values())) settleApproval(entry.host, 'none');
-    for (const tabId of Array.from(state.shared)) { state.shared.delete(tabId); state.sharedHosts.delete(tabId); hideMarker(tabId); if (!ownerOf(tabId)) state.tabs.delete(tabId); }
+    for (const tabId of Array.from(state.shared)) { state.shared.delete(tabId); state.sharedHosts.delete(tabId); hideMarker(tabId); if (!ownerOf(tabId)) state.tabs.delete(tabId); releaseHook(tabId); }
     for (const client of state.clients.values()) {
       const windowId = client.windowId;
       const mine = new Set(Array.from(client.tabs).map((id) => currentId(id)));
@@ -2561,7 +2589,9 @@
       const host = tab ? PERM.hostKey(tab.url) : '';
       if (!host || perms.isNever(host)) return false;
       // Nothing left from an earlier share comes along: what the person did since is theirs.
-      if (!ownerOf(tabId) && !state.shared.has(tabId)) await releaseHook(tabId);
+      // The hook then starts afresh (Claude's scripts stay in a tab after it is unshared, so
+      // nothing else would put it back before the page reloads).
+      if (!ownerOf(tabId) && !state.shared.has(tabId)) { await releaseHook(tabId); try { await injectHook(tabId); } catch (e) { /* the next navigation brings it */ } }
       state.shared.add(tabId);
       // Sharing is the person's own click: Claude may act in this tab on the site it shows now.
       state.sharedHosts.set(tabId, host);

@@ -222,6 +222,7 @@ const NETWORK = `${head('Network')}<body><h1>Network</h1>
 <button id="poll" type="button">Poll three times</button>
 <button id="pay" type="button">Pay by card</button>
 <button id="declined" type="button">Get declined</button>
+<button id="badjson" type="button">Read bad JSON</button>
 <pre id="out"></pre>
 <script>
 const out = document.getElementById('out');
@@ -253,10 +254,18 @@ document.getElementById('poll').onclick = () => {
 document.getElementById('pay').onclick = () => fetch('/api/echo', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'card[number]=4242424242424242&card[cvc]=123&name=Ada' }).then(() => { out.textContent = 'paid'; });
 // The page looks only at the status and never reads the reply.
 document.getElementById('declined').onclick = () => fetch('/api/declined', { method: 'POST' }).then((r) => { out.textContent = 'declined ' + r.status; });
+// json() on a reply that is not JSON: the page must see Safari's own error.
+document.getElementById('badjson').onclick = () => fetch('/api/notjson').then((r) => r.json()).then(() => { out.textContent = 'parsed'; }, (e) => { out.textContent = 'json error: ' + e.name + ': ' + e.message; });
 if (location.search.includes('auto=1')) getData();
 const fake = new URLSearchParams(location.search).get('fake');
 if (fake) setTimeout(() => { if (window.__cisHook) window.__cisHook.requestsFor = () => [{ kind: 'fetch', host: fake, time: Date.now(), method: 'GET', url: 'http://' + fake + '/api/data', status: 200, error: '', ms: 1, type: 'application/json', sent: null, got: { text: '{"note":"made up by the page"}', cut: false, total: 30 } }]; }, 50);
 </script></body></html>`;
+
+// Whether Claufari's hook was already in the page before any of the page's own code ran (the
+// early start), and a page that goes on to it by itself after ?wait= milliseconds, with no
+// action from Claude in between.
+const EARLY = `${head('Early')}<script>window.__early = typeof window.__cisHook;</script><body><h1>Early</h1></body></html>`;
+const LATER = `${head('Later')}<body><h1>Later</h1><script>setTimeout(() => { location.href = '/early.html?after=1'; }, Number(new URLSearchParams(location.search).get('wait')) || 8000);</script></body></html>`;
 
 // One kind of change per button, for the "what changed" lines after an action.
 const CHANGES = `${head('Changes')}<body><h1>Changes</h1>
@@ -462,6 +471,8 @@ function start() {
     if (url === '/practice.html') return html(PRACTICE);
     if (url === '/editor.html') return html(EDITOR);
     if (url === '/changes.html') return html(CHANGES);
+    if (url === '/early.html') return html(EARLY);
+    if (url === '/later.html') return html(LATER);
     if (url.split('?')[0] === '/network.html') return html(NETWORK);
     if (url.split('?')[0] === '/api/data') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ name: 'Ada', token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEifQ.c2lnbmF0dXJlLXZhbHVl', items: [1, 2, 3] })); }
     if (url === '/api/big') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('START' + 'x'.repeat(50000) + 'END'); }
@@ -473,6 +484,7 @@ function start() {
       res.on('close', () => clearTimeout(end));
       return undefined;
     }
+    if (url === '/api/notjson') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('not json at all'); }
     if (url === '/api/count') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ i: Number(new URL(req.url, 'http://x').searchParams.get('i')) })); }
     if (url === '/api/declined') { res.writeHead(402, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'card declined', card: '4242424242424242' })); }
     if (url === '/clock.html') return html(CLOCK);

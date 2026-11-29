@@ -130,10 +130,14 @@
     }
 
     // What a site's own requests sent and got back may be shown only for a site Claude may act
-    // on, and never for one on the never-list: a payment or sign-in frame inside an allowed page
-    // stays out of it even with "Allow everything" on.
-    function dataAllowed(host, clientId) {
-      return !!host && !isNever(host) && mode(host, clientId) === 'full';
+    // on, and never for one on the never-list. A frame from another site than the page's own (a
+    // hosted card form inside a shop, say) needs that site allowed by name: "Allow everything"
+    // is not enough for it.
+    function dataAllowed(host, clientId, pageHost) {
+      if (!host || isNever(host)) return false;
+      const name = (h) => String(h).replace(/:\d+$/, '');
+      if (!pageHost || host === pageHost || name(host).endsWith('.' + name(pageHost))) return mode(host, clientId) === 'full';
+      return always.has(host) || fileGrants.has(host) || has(once, host, clientId);
     }
 
     async function grant(host, duration, clientIds) {

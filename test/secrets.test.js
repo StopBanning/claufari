@@ -15,6 +15,14 @@ assert.ok(from > 0 && to > from, 'the secrets part of page-hook.js is marked');
 const { hideSecrets, keep, scrubText } = new Function(src.slice(from, to) + '\nreturn { hideSecrets, keep, scrubText };')();
 
 const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+// Fake keys and links in the shapes real ones have, put together here so that no secret scanner
+// mistakes this file for a leak.
+const fake = (...parts) => parts.join('');
+const stripeKey = fake('sk', '_live_', '51Habcdefghijklmnop');
+const githubToken = fake('gh', 'p_', 'abcdefghijklmnopqrstuvwxyz0123');
+const slackToken = fake('xo', 'xb-', '1234567890-abcdefghij');
+const slackHook = fake('https://hooks.', 'slack.com/services/', 'T00000000/B00000000/', 'X'.repeat(24));
+const discordHook = fake('https://discord.com/api/', 'webhooks/', '123456789012345678/', 'abcDEF-ghiJKL_mnoPQR');
 
 // [what it is, the body, what must not be in the result, what must still be there]
 const HIDE = [
@@ -46,11 +54,20 @@ const HIDE = [
   ['XSSI-prefixed JSON', ")]}'\n" + JSON.stringify({ token: 'abc123', Authorization: 'Bearer 8f2a1c9e4b7d3f6a0c1d' }), ['abc123', '8f2a1c9e4b7d3f6a0c1d'], [")]}'"]],
   ['card number in text, in groups', 'Paid with 4242 4242 4242 4242 on Monday', ['4242 4242 4242 4242'], ['Paid with', 'on Monday']],
   ['card number as a JSON number', '{"pan_hint":"x","number":4242424242424242}', ['4242424242424242'], ['pan_hint']],
-  ['well-known key shapes', 'stripe sk_live_51Habcdefghijklmnop github ghp_abcdefghijklmnopqrstuvwxyz0123 slack xoxb-1234567890-abcdefghij', ['sk_live_51H', 'ghp_abcdef', 'xoxb-1234567890'], ['stripe', 'github', 'slack']],
+  ['well-known key shapes', `stripe ${stripeKey} github ${githubToken} slack ${slackToken}`, [stripeKey.slice(0, 11), githubToken.slice(0, 10), slackToken.slice(0, 15)], ['stripe', 'github', 'slack']],
   ['header line in a text body', 'Authorization: Bearer 8f2a1c9e4b7d3f6a0c1d\nAccept: */*', ['8f2a1c9e4b7d3f6a0c1d'], ['Accept: */*']],
   ['nested JSON string (escaped quotes)', JSON.stringify({ payload: JSON.stringify({ password: 'hunter2', user: 'ada' }) }), ['hunter2'], ['ada']],
   ['a body cut short in a secret', '{"user":"ada","token":"abc123def456', ['abc123def456'], ['ada']],
   ['a secret name right after an ordinary one', 'Login: password: hunter2', ['hunter2'], ['Login:']],
+  // Found by the recheck: text that starts with a bracket but is not JSON, and more names.
+  ['a log line in brackets', '[INFO] login user=colin password=hunter2 api_key=abc123', ['hunter2', 'abc123'], ['[INFO] login', 'user=colin']],
+  ['a JavaScript-style object', '{user: "colin", password: "hunter2", card: "4242424242424242"}', ['hunter2', '4242424242424242'], ['colin']],
+  ['single quotes', "{'password': 'hunter2'}", ['hunter2'], []],
+  ['card security codes under other names', 'card[number]=4111111111111111&card[verification_value]=123&cvd=456&card_cid=7890&name=Ada', ['4111111111111111', 'value]=123', 'cvd=456', 'cid=7890'], ['name=Ada']],
+  ['JSON sent URL-encoded in a form value', 'data=%7B%22password%22%3A%22hunter2%22%2C%22user%22%3A%22ada%22%7D&x=1', ['hunter2'], ['ada', 'x=1']],
+  ['JSON two strings deep', JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ password: 'hunter2', user: 'ada' }) }) }), ['hunter2'], ['ada']],
+  ['the value before the name', JSON.stringify([{ value: 'hunter2', name: 'password' }, { value: 'text/html', name: 'Accept' }]), ['hunter2'], ['text/html', 'Accept']],
+  ['webhook links', JSON.stringify({ slack: slackHook, discord: discordHook }), ['X'.repeat(24), 'abcDEF-ghiJKL_mnoPQR', 'B00000000'], ['hooks.slack.com/services/', 'discord.com/api/webhooks/']],
 ];
 
 const KEEP = [

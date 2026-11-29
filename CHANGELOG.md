@@ -4,16 +4,20 @@
 
 - **What the page's requests returned.** `read_network_requests` with `bodies: true` shows what
   the page's own scripts sent and got back (fetch and XMLHttpRequest), up to 4,000 characters
-  each. Passwords, tokens, authorization headers, signed links, card numbers and the like are
-  hidden in the page the moment anything is kept. Only from frames on sites you allowed (never
-  a never-list site's frame, even with "Allow everything" on), and only in Claude's tabs.
-  Useful when Claude helps debug a site. A page Claude opens is recorded from its first
-  request, so the data it loads is there too, and so is a reply the page never read, such as
-  an error it only checked the status of. The page gets exactly what it asked for: bodies are
-  recorded as the page reads them, and a stream is never copied, so stopping one is instant.
-- **Stopping sharing a tab now leaves it as it was.** Before, a tab you had shared kept
-  answering its own `confirm()` dialogs "Cancel", and kept the layer that keeps pages
-  running, until it reloaded.
+  each. Passwords, tokens, authorization headers, card numbers and security codes, signed and
+  webhook links and the like are hidden in the page the moment anything is kept. Only from
+  frames on sites you allowed, and only in Claude's tabs: never a never-list site's frame, and
+  a frame from another site than the page's own (a hosted card form, say) only if you allowed
+  that site by name, even with "Allow everything" on. Useful when Claude helps debug a site.
+  A page Claude opens is recorded from its first request, so the data it loads is there too,
+  and so is a reply the page never read, such as an error it only checked the status of. The
+  page gets exactly what it asked for: bodies are recorded as the page reads them, and a
+  stream is never copied, so a page can stop one at once (a slow reply it starts reading late
+  can take up to a second and a half).
+- **A shared tab is handed back** when you stop sharing it or press "Close everything Claude
+  has open": its dialogs are no longer answered for it, and the request recorder and the layer
+  that keeps pages running leave it. Before, it kept answering its own `confirm()` dialogs
+  "Cancel", and kept that layer, until it reloaded.
 - **Each action says what changed on the page.** After a click, a key press, typing or
   `form_input`, a few lines name what the page did: a dialog that opened (with its controls
   and references Claude can use at once) or closed, what the page announced, where the focus

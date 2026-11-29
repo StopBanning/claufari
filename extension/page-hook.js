@@ -356,13 +356,14 @@
     'credential', 'csrf', 'xsrf', 'jwt', 'bearer', '(api|access|secret|private|signing|encryption|client|master|license)_?key',
     'signature', '(^|_)sig(_|$)', 'assertion', 'code_?verifier', '(^|_)(otp|totp|hotp|mfa|2fa)(_|$)', 'one_?time',
     '(verification|recovery|backup|security)_?code', '(^|_)pin(_?code)?(_|$)', 'cvc', 'cvv', 'cvn', '(^|_)csc(_|$)',
+    '(^|_)cvd(_|$)', '(^|_)cid(_|$)', '(^|_)cv2(_|$)', 'verification_?value', 'card_?(verification|security)',
     'card_?(number|num|no|code)(_|$)', '(^|_)cc_?(num|number)(_|$)', '(^|_)pan(_|$)', '(^|_)ssn(_|$)', 'social_?security', 'iban',
     'routing_?number', 'account_?(number|num|no)(_|$)',
   ].join('|'));
   // These hide a value given straight to them, but not everything inside an object under them.
   const WEAK = /session|(^|_)sid(_|$)|auth(?!or(?!i[sz]))/;
   // Numbers are hidden only under names for numbers people keep secret.
-  const NUMERIC = /pass|(^|_)pwd?(_|$)|(^|_)pin(_|$)|pin_?code|otp|cvc|cvv|cvn|csc|card|(^|_)cc_|(^|_)pan(_|$)|ssn|iban|routing|account|code/;
+  const NUMERIC = /pass|(^|_)pwd?(_|$)|(^|_)pin(_|$)|pin_?code|otp|cvc|cvv|cvn|csc|cvd|(^|_)cid(_|$)|cv2|verification|card|(^|_)cc_|(^|_)pan(_|$)|ssn|iban|routing|account|code/;
   const normal = (name) => String(name).replace(/%5B/gi, '[').replace(/%5D/gi, ']').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[^a-z0-9]+/g, '_');
   const secretName = (name) => { const n = normal(name); return STRONG.test(n) || WEAK.test(n); };
 
@@ -386,10 +387,11 @@
   const keyLooking = (t) => /\d/.test(t) || (/[a-z]/.test(t) && /[A-Z]/.test(t)) || /=$/.test(t) || t.length >= 20;
   // name=value, name: value, "name": value, 'name': value, and \"name\": \"value\" inside a JSON
   // string. Only names are matched, and a value is taken only after a secret name, so this is
-  // one pass, and the value of an ordinary name is still searched (next=https://…?token=…).
+  // one pass, and the value of an ordinary name is still searched (next=https://...?token=...).
   const NAME = '[A-Za-z_][\\w.%\\[\\]-]{0,63}';
-  const NAMED = new RegExp('(?:\\\\"(' + NAME + ')\\\\"|"(' + NAME + ')"|\'(' + NAME + ')\'|(' + NAME + '))\\s*[:=]\\s*(?!//)', 'g');
-  const VALUE = /\\"(?:[^"\\]|\\(?!")[\s\S])*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:\[hidden\]|[^\s&,;)}\]"'<>])+/y;
+  // Quotes escaped once or more (JSON inside a JSON string, at any depth) count as quotes.
+  const NAMED = new RegExp('(?:\\\\+"(' + NAME + ')\\\\+"|"(' + NAME + ')"|\'(' + NAME + ')\'|(' + NAME + '))\\s*[:=]\\s*(?!//)', 'g');
+  const VALUE = /\\+"(?:(?!\\+")[\s\S])*\\+"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:\[hidden\]|[^\s&,;)}\]"'<>])+/y;
   function pairs(text) {
     let out = '';
     let from = 0;
@@ -414,7 +416,17 @@
       .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}/g, HIDDEN)
       .replace(/\b((sk|rk)_(live|test)_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{35}|sk-(ant-)?[\w-]{20,}|glpat-[\w-]{20,}|npm_[A-Za-z0-9]{36})\b/g, HIDDEN)
       .replace(/\b(Bearer|bearer|Basic|Digest|Negotiate)(\s+)([A-Za-z0-9._~+/=-]{6,})/g, (m, scheme, gap, t) => (keyLooking(t) ? scheme + gap + HIDDEN : m))
-      .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^\s/:@"'\\]+):([^\s/@"'\\]+)@/gi, '$1$2:' + HIDDEN + '@');
+      .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^\s/:@"'\\]+):([^\s/@"'\\]+)@/gi, '$1$2:' + HIDDEN + '@')
+      // webhook links carry their secret in the path
+      .replace(/(hooks\.slack\.com\/(?:services|workflows|triggers)\/)[\w/-]+/g, '$1' + HIDDEN)
+      .replace(/(discord(?:app)?\.com\/api\/webhooks\/\d+\/)[\w-]+/g, '$1' + HIDDEN)
+      // JSON sent URL-encoded in a form value: shown decoded, if anything in it had to be hidden
+      .replace(/([=:]\s*)((?:%7B|%5B)[^&\s"']*)/gi, (m, lead, coded) => {
+        let plain;
+        try { plain = decodeURIComponent(coded); } catch (e) { return m; }
+        const clean = hideSecrets(plain);
+        return clean === plain ? m : lead + clean;
+      });
     s = pairs(s);
     return s
       .replace(/[A-Za-z0-9+/_=.-]{40,}/g, (m) => (secretish(m) ? HIDDEN : m))
@@ -423,10 +435,12 @@
 
   // JSON, read leniently so a body cut short works too, and written back as it came: numbers
   // keep every digit. A value under a secret name is hidden; under a strong one, so is
-  // everything inside it. {"name": "Authorization", "value": …} pairs count as well.
+  // everything inside it. {"name": "Authorization", "value": ...} pairs count as well.
+  // Anything that only looks like JSON (a log line in brackets, a JavaScript object) goes to the
+  // plain-text rules instead.
   function scrubJson(text) {
     let out = '';
-    const stack = []; // one per open object or array: { obj, hide, label }
+    const stack = []; // one per open object or array: { obj, hide, label, spot }
     let atName = false; // in an object, where a name comes next
     let name = null; // the name the next value belongs to
     const n = text.length;
@@ -453,15 +467,21 @@
           name = raw;
           atName = false;
         } else {
-          if (t && t.obj && name != null && /^(name|key|field|header|param)$/.test(normal(name)) && secretName(raw)) t.label = true;
+          if (t && t.obj && name != null && /^(name|key|field|header|param)$/.test(normal(name)) && secretName(raw) && !t.label) {
+            t.label = true;
+            // {"value": "...", "name": "password"}: the value came first, so hide it now.
+            if (t.spot) { out = out.slice(0, t.spot[0]) + '"' + HIDDEN + '"' + out.slice(t.spot[1]); t.spot = null; }
+          }
+          const start = out.length;
           out += '"' + (hiddenHere(false) ? HIDDEN : scrubText(raw.replace(/\\\//g, '/'))) + end;
+          if (t && t.obj && !t.label && name != null && /^(value|val|content)$/.test(normal(name))) t.spot = [start, out.length];
         }
         i = j + 1;
         continue;
       }
       if (ch === '{' || ch === '[') {
         const t = top();
-        stack.push({ obj: ch === '{', hide: !!((t && t.hide) || (name != null && STRONG.test(normal(name)))), label: false });
+        stack.push({ obj: ch === '{', hide: !!((t && t.hide) || (name != null && STRONG.test(normal(name)))), label: false, spot: null });
         atName = ch === '{';
         name = null;
         out += ch;
@@ -474,7 +494,9 @@
       while (j < n && !/[\s,:{}[\]"]/.test(text[j])) j++;
       if (j === i) { out += ch; i++; continue; }
       const bare = text.slice(i, j);
-      out += /^-?\d/.test(bare) && (hiddenHere(true) || cardLike(bare.replace(/^-/, ''))) ? '"' + HIDDEN + '"' : bare;
+      if (/^(true|false|null)$/.test(bare)) out += bare;
+      else if (/^-?\d[\d.eE+-]*$/.test(bare)) out += hiddenHere(true) || cardLike(bare.replace(/^-/, '')) ? '"' + HIDDEN + '"' : bare;
+      else return scrubText(text); // not JSON after all
       i = j;
     }
     return out;
@@ -598,7 +620,8 @@
     }
 
     // What the page reads with text() or json() is recorded as it arrives, with no second read.
-    const RP = typeof Response !== 'undefined' ? Response.prototype : null;
+    const NativeResponse = typeof Response !== 'undefined' ? Response : null;
+    const RP = NativeResponse ? NativeResponse.prototype : null;
     const nativeText = RP && RP.text;
     const nativeJson = RP && RP.json;
     let wrappedText = null;
@@ -613,7 +636,8 @@
       wrappedJson = function () {
         const entry = recording ? pages.get(this) : undefined;
         if (!entry) return nativeJson.apply(this, arguments);
-        return nativeText.call(this).then((t) => { settle(entry, t, t.length); return JSON.parse(t); });
+        // Parsed by Safari itself, so the page gets exactly the result, or the error, it would have.
+        return nativeText.call(this).then((t) => { settle(entry, t, t.length); return nativeJson.call(new NativeResponse(t)); });
       };
       RP.text = wrappedText;
       RP.json = wrappedJson;
@@ -716,9 +740,14 @@
 
   // Takes everything back out, as if Claude had never been in the tab, and forgets what was
   // kept. Also used when the person stops sharing a tab; sharing it again starts afresh.
+  // Once only, and only this hook: a newer one may have taken its place by the time a timer
+  // of this one fires.
+  let left = false;
   function leave() {
+    if (left) return;
+    left = true;
     for (const fn of undoDialogs.splice(0).concat(undoKeepAlive.splice(0), undo.splice(0))) { try { fn(); } catch (e) { /* ignore */ } }
-    try { delete window.__cisHook; } catch (e) { /* ignore */ }
+    try { if (window.__cisHook === hook) delete window.__cisHook; } catch (e) { /* ignore */ }
   }
   hook.release = () => { leave(); return true; };
 

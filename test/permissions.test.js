@@ -151,6 +151,12 @@ test('request bodies: only for allowed sites, and never for the never-list, even
   assert.equal(store.dataAllowed('www.paypal.com', 'c1'), false);
   assert.equal(store.dataAllowed('accounts.google.com', 'c1'), false);
   assert.equal(store.dataAllowed('', 'c1'), false);
+  // A frame from another site than the page needs that site allowed by name.
+  assert.equal(store.dataAllowed('shop.test', 'c1', 'shop.test'), true);
+  assert.equal(store.dataAllowed('cdn.shop.test', 'c1', 'shop.test'), true);
+  assert.equal(store.dataAllowed('js.stripe.com', 'c1', 'shop.test'), false);
+  await store.grant('js.stripe.com', 'always', []);
+  assert.equal(store.dataAllowed('js.stripe.com', 'c1', 'shop.test'), true);
 });
 
 test('grants from the settings file are exact hosts and vanish when the list changes', async () => {

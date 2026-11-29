@@ -295,6 +295,23 @@ class Mcp {
       check('a request the page made while it was loading is shown', /got: .*"name":"Ada"/.test(atLoad.text), atLoad.text);
     });
 
+    // Measured more than judged: does the early start end after its few seconds? In the WebKit
+    // test rig a registered script keeps running after it is unregistered (2026-11-28).
+    await section('how long the early start lasts', async () => {
+      await sleep(6000); // let the last action's early start end, so the next one registers afresh
+      await mcp.tool('navigate', { tabId: tab, url: U('/early.html') });
+      const armed = await js(tab, 'String(window.__early)');
+      check('the early start is in a page Claude opens, before the page\'s own scripts', /object/.test(armed), armed);
+      const trace = (await mcp.tool('safari_status', { trace: true })).text;
+      const registered = trace.split('\n').filter((l) => /early-registered/.test(l)).pop() || '';
+      const excludes = Number((registered.match(/"excludes":(\d+)/) || [])[1] || 0);
+      check('Safari takes the early start with the never-list left out', excludes > 0, registered || 'no early-registered event in the trace');
+      await mcp.tool('navigate', { tabId: tab, url: U('/later.html?wait=8000') });
+      await sleep(11000);
+      const after = await js(tab, 'location.pathname + " " + String(window.__early)');
+      console.log(`      a page that loaded 8 s after Claude's last action had the early start: ${/object/.test(after) ? 'yes (it stays registered)' : 'no (it ended as designed)'} [${after}]`);
+    });
+
     await section('stays alive in the background', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/clock.html') });
       await sleep(3000);

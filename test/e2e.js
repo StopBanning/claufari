@@ -148,7 +148,9 @@ class Rig {
     port, token, approvalWaitMs: 3500, realClicks: REAL,
     approvalPrompt: 'safari', // the app's floating panel cannot be clicked by a test; one section tests its plumbing with a stand-in
     allowedSites: [hostOf(web.origin), hostOf(web.innerOrigin)],
-    neverSites: [hostOf(never.origin)],
+    // never.localhost (any port) reaches the main test site under another name, for the check that
+    // a never-listed site gets no early start: WebKit fixes the early registration when first made.
+    neverSites: [hostOf(never.origin), 'never.localhost'],
   }, extra || {})), { mode: 0o600 });
   writeConfig();
   fs.writeFileSync(path.join(extDir, 'config.js'), `globalThis.CIS_CONFIG = ${JSON.stringify({ port, token })};\n`);
@@ -1139,6 +1141,14 @@ class Rig {
       check('a card number the page sends is hidden', /sent: card\[number\]=\[hidden\]&card\[cvc\]=\[hidden\]&name=Ada/.test(paid.text) && !/4242424242424242/.test(paid.text), paid.text);
       check('a reply the page never read is recorded too, with the card number in it hidden', /POST .*\/api\/declined → 402/.test(paid.text) && /got: \{"error":"card declined","card":"\[hidden\]"\}/.test(paid.text), paid.text);
 
+      // json() on a reply that is not JSON: the page sees exactly Safari's own error.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Read bad JSON' });
+      await sleep(400);
+      const pageSaw = await out();
+      const safariSays = (await rig.cmd({ cmd: 'call', tab: await rig.tabFor('/network.html'), js: "return await new Response('not json at all').json().then(() => 'parsed', (e) => 'json error: ' + e.name + ': ' + e.message);" })).value;
+      const badBody = await net({ bodies: true, urlPattern: '/api/notjson' });
+      check('json() on a reply that is not JSON gives the page Safari\'s own error, and the reply is still recorded', /^json error: /.test(pageSaw) && pageSaw === safariSays && /got: not json at all/.test(badBody.text), `${pageSaw} | ${safariSays} | ${badBody.text.slice(0, 200)}`);
+
       await mcp.tool('navigate', { tabId: tab, url: U('/network.html?auto=1') });
       await sleep(300);
       const atLoad = await net({ bodies: true, urlPattern: '/api/data' });
@@ -1167,6 +1177,18 @@ class Rig {
       check('in a tab of the person\'s own, the recorder drops what it saw and takes itself out', sawEarly >= 1 && afterwards === 'undefined | true | fetched Ada' && !/own=1/.test(claudes), `at first ${sawEarly} kept; then ${afterwards}; Claude's tabs: ${claudes.slice(0, 300)}`);
       if (own && own.tab) await rig.cmd({ cmd: 'close', tab: own.tab });
 
+      // A site on the never-list gets no early start at all: never.localhost (the main test site
+      // under another name, never-listed from the start) beside 127.0.0.1, which is not.
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') }); // an action: the early start
+      const barredUrl = U('/network.html?own=5').replace('127.0.0.1', 'never.localhost');
+      const barred = await rig.cmd({ cmd: 'open', window: 'new', url: barredUrl });
+      const beside = await rig.cmd({ cmd: 'open', window: 'new', url: U('/network.html?own=6') });
+      await sleep(700);
+      const inBarred = (await rig.eval('own=5', 'typeof window.__cisHook')).value;
+      const inBeside = (await rig.eval('own=6', 'typeof window.__cisHook')).value;
+      check('a never-listed site gets no early start at all, while a site beside it does', inBarred === 'undefined' && inBeside === 'object', `never-listed: ${inBarred}; beside: ${inBeside}`);
+      for (const t of [barred, beside]) if (t && t.tab) await rig.cmd({ cmd: 'close', tab: t.tab });
+
       // A tab the person shares, then stops sharing, is left as if Claude had never been in it,
       // and sharing it again shows nothing the person did in between.
       const baseURL = (rig.events.find((ev) => ev.event === 'extension-loaded') || {}).baseURL || '';
@@ -1191,6 +1213,10 @@ class Rig {
       const second = await sharedTab();
       const afterwardsShared = second ? await mcp.tool('read_network_requests', { tabId: second.tabId, bodies: true }) : { text: 'the shared tab is not among Claude\'s' };
       check('sharing it again shows nothing the person did in between', !!second && !/api\/echo/.test(afterwardsShared.text), afterwardsShared.text);
+      if (second) await mcp.tool('computer', { action: 'left_click', tabId: second.tabId, target: 'Fetch data' });
+      await sleep(300);
+      const backAgain = second ? await mcp.tool('read_network_requests', { tabId: second.tabId, bodies: true, urlPattern: '/api/data' }) : { text: '' };
+      check('... and the hook is back in it at once: what Claude does there is seen again', /got: .*"name":"Ada"/.test(backAgain.text), backAgain.text);
       await viaPopup('api.unshare(t.id); return true;');
       for (const t of [pop, theirs]) if (t && t.tab) await rig.cmd({ cmd: 'close', tab: t.tab });
     });
@@ -1608,20 +1634,33 @@ class Rig {
       const alive = await mcp.tool('get_page_text', { tabId: tab });
       check('... while the live session keeps its tab', !alive.isError && /Test form/.test(alive.text), alive.text.slice(0, 200));
 
-      // The person's button: close everything Claude has open.
-      await rig.cmd({ cmd: 'open', url: extBase + 'popup.html' });
+      // The person's button: close everything Claude has open. The toolbar page gets a window of
+      // its own: in one of Claude's windows its buttons would rightly do nothing.
+      await rig.cmd({ cmd: 'open', window: 'new', url: extBase + 'popup.html' });
       await sleep(900);
       const point = await centerOf('popup.html', '#closeAll');
       check('the popup offers "Close everything Claude has open"', !!point, JSON.stringify(await rig.eval('popup.html', "document.getElementById('closeAll').hidden")));
       await rig.eval('popup.html', "document.getElementById('closeAll').click(); 1");
       await sleep(500);
       check('a scripted click on it closes nothing', (await countTabs('/form.html')) >= 1);
-      await rig.cmd({ cmd: 'click', tab: await rig.tabFor('popup.html'), x: point[0], y: point[1] });
+      // A tab the person shared is handed back as it was: nothing of Claufari's is left in it.
+      const sharedAway = await rig.cmd({ cmd: 'open', window: 'new', url: U('/network.html?own=3') });
+      await sleep(600);
+      await rig.cmd({ cmd: 'call', tab: await rig.tabFor('popup.html'), js: "const t = (await browser.tabs.query({})).find((x) => (x.url || '').includes('own=3')); return await (await browser.runtime.getBackgroundPage()).cisPopup.share(t.id);" });
+      const sharedRow = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs.find((t) => /own=3/.test(t.url));
+      if (sharedRow) await mcp.tool('computer', { action: 'left_click', tabId: sharedRow.tabId, target: 'Fetch data' });
+      const hookedBefore = (await rig.eval('own=3', 'typeof window.__cisHook')).value;
+      await sleep(1200); // the popup now lists a shared tab, which moves its buttons
+      const closeAt = (await centerOf('popup.html', '#closeAll')) || point;
+      await rig.cmd({ cmd: 'click', tab: await rig.tabFor('popup.html'), x: closeAt[0], y: closeAt[1] });
       await sleep(1200);
       const left = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs;
+      const hookedAfter = (await rig.eval('own=3', "[typeof window.__cisHook, /\\[native code\\]/.test(String(window.confirm))].join(' | ')")).value;
       check('a real click closes Claude\'s windows', left.length === 0 && (await countTabs('/form.html')) === 0, JSON.stringify(left));
       const fresh = JSON.parse((await mcp.tool('tabs_context', { createIfEmpty: true })).text).tabs;
       check('... and the session simply gets a new window when it next needs one', fresh.length === 1, JSON.stringify(fresh));
+      check('a tab the person shared is handed back with nothing of Claufari\'s left in it', hookedBefore === 'object' && hookedAfter === 'undefined | true', `${hookedBefore} -> ${hookedAfter}`);
+      if (sharedAway && sharedAway.tab) await rig.cmd({ cmd: 'close', tab: sharedAway.tab });
       tab = fresh[0].tabId;
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
     });
