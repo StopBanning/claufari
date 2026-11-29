@@ -963,7 +963,7 @@ class Rig {
       const vague = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'More info link' });
       check('words that fit several elements equally do nothing and list the candidates', vague.isError && /2 elements fit "More info link" equally well/.test(vague.text) && (vague.text.match(/ref_\d+/g) || []).length === 2 && (await pageValue('/slow.html', 'location.hash')) === '', vague.text);
       const none = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'purple elephant' });
-      check('words that fit nothing say so', none.isError && /Nothing on the page matches "purple elephant"/.test(none.text), none.text);
+      check('words that fit nothing say so', none.isError && /Nothing on the page matches (all of )?"purple elephant"/.test(none.text), none.text);
       const filled = await mcp.tool('form_input', { tabId: tab, target: 'Notes box', value: 'by name' });
       check('form_input can name its field in words', !filled.isError && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'by name', filled.text);
       const hovered = await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Jump link' });
@@ -1062,7 +1062,7 @@ class Rig {
       const near = await mcp.tool('find', { tabId: tab, query: 'purple checkbox' });
       check('find shows the closest things when nothing fits every word', !near.isError && /Nothing on the page matches all of "purple checkbox"\. Closest:/.test(near.text) && /checkbox "checkbox 1"/.test(near.text), near.text);
       const strict = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'purple checkbox' });
-      check('... but an action never settles for the closest thing', strict.isError && /Nothing on the page matches "purple checkbox"/.test(strict.text) && (await value("[...document.querySelectorAll('#checkboxes input')].map((x) => x.checked).join()")) === 'true,false', strict.text);
+      check('... but an action never settles for the closest thing', strict.isError && /Nothing on the page matches (all of )?"purple checkbox"/.test(strict.text) && (await value("[...document.querySelectorAll('#checkboxes input')].map((x) => x.checked).join()")) === 'true,false', strict.text);
 
       const empty = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('cn').value" });
       check('a script that returns an empty string says so', !empty.isError && /"" \(an empty string\)/.test(empty.text), empty.text);
