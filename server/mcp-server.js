@@ -161,6 +161,7 @@ function toolTimeout(name, args) {
   if (name === 'javascript_tool') return 50000;
   if (name === 'file_upload' || name === 'upload_image') return 90000;
   if (name === 'gif_creator') return 180000;
+  if (name === 'computer' && args && args.action === 'screenshot' && (args.full_page || args.ref || args.target)) return 120000;
   if (name === 'switch_browser') return 130000; // waits up to 2 minutes for the person
   if (name === 'wait_for') return Math.min(Math.max(Number(args && args.timeout) || 10, 0.5), 30) * 1000 + 20000;
   return 60000;
@@ -237,6 +238,14 @@ async function forward(name, args) {
 }
 
 function saveFile(file, folder) {
+  // A picture made for Claude to look at goes to a private temporary folder unless a folder was given.
+  if (file.temp && !(typeof folder === 'string' && folder.trim())) {
+    const dir = path.join(os.tmpdir(), 'claufari');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, path.basename(String(file.name || 'file')));
+    fs.writeFileSync(target, Buffer.from(String(file.data || ''), 'base64'), { mode: 0o600 });
+    return target;
+  }
   let dir = typeof folder === 'string' && folder.trim() ? folder.trim() : path.join(os.homedir(), 'Downloads');
   if (dir.startsWith('~/')) dir = path.join(os.homedir(), dir.slice(2));
   if (!path.isAbsolute(dir)) throw new Error(`"${folder}" is not an absolute folder path.`);

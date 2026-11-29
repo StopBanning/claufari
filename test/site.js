@@ -305,6 +305,13 @@ render();
 // Elements named in words, as found in a benchmark against Claude in Chrome (2026-11-29): a link
 // whose name starts another's, a dropdown named only by its options, a button whose count is
 // joined to its word, and a file input.
+// A tall page for whole-page and element screenshots: eight bands of plain colour, a fixed
+// header that must appear once, a sticky bar that must stay in its place, and a card.
+const TALL = `${head('Tall')}<body style="margin:0">
+<div id="bar" style="position:fixed;top:0;left:0;right:0;height:60px;background:#000;color:#fff;z-index:5">Fixed header</div>
+${['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff', '#ff8000', '#808080'].map((c, i) => `<div class="band" style="height:500px;background:${c}">${i === 4 ? '<div id="sticky" style="position:sticky;top:0;height:40px;background:#fff">Sticky bar</div>' : ''}${i === 4 ? '<div id="card" style="margin:200px 0 0 100px;width:300px;height:150px;background:#8000ff">Card</div>' : ''}</div>`).join('')}
+</body></html>`;
+
 const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <p><a href="#flat" id="flat">Array.prototype.flat()</a> <a href="#flatmap" id="flatmap">Array.prototype.flatMap()</a></p>
 <select class="react-datepicker__month-select"><option>January</option><option>February</option><option>March</option><option>April</option><option>May</option><option>June</option></select>
@@ -552,6 +559,7 @@ function start() {
     if (url === '/changes.html') return html(CHANGES);
     if (url === '/reactish.html') return html(REACTISH);
     if (url === '/targets.html') return html(TARGETS);
+    if (url === '/tall.html') return html(TALL);
     if (url === '/draft.html') return html(DRAFT);
     if (url === '/early.html') return html(EARLY);
     if (url === '/later.html') return html(LATER);
