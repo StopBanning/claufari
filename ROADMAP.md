@@ -4,9 +4,13 @@ What Claufari means to do later, roughly in order. Fixes found by benchmarks and
 
 ## Next
 
-- **Benchmark against other Safari tools.** Two blind rounds against Claude in Chrome are done
-  ([round one](docs/benchmark/results-2026-11-29-blind.md), [round two](docs/benchmark/results-2026-11-29-round2.md)).
-  The other Safari MCP projects come next, on the same tasks.
+- **Hold at the end of a drag.** A game that must see an item held in place (WebGames Block Stack) still needs a
+  page script, because a drag lets go as soon as it arrives. Found by the
+  [Safari tools benchmark](docs/benchmark/results-2026-11-29-safari-tools.md).
+- **Come back after Safari crashes.** In that benchmark the extension reconnected only after Safari was restarted.
+- **More benchmark rounds.** Done so far: two blind rounds against Claude in Chrome
+  ([round one](docs/benchmark/results-2026-11-29-blind.md), [round two](docs/benchmark/results-2026-11-29-round2.md))
+  and one against the other Safari tools ([results](docs/benchmark/results-2026-11-29-safari-tools.md)).
 - **Keep fixing what real use finds.** Every snag from real sessions so far has become a fix and a test.
 
 ## Known limits
