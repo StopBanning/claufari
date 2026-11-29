@@ -96,6 +96,32 @@ uses Chrome. A few things go further:
 
 ![The six pointer styles: Orb, Needle, Name tag, Classic, Reticle and Arcade](docs/pointers.png)
 
+## Why Claude reads pages well with it
+
+Claude sessions using Claufari have remarked that it reads pages well. That was never one
+feature; it comes from these choices, each of which saves the model reading or calls:
+
+- **Text before pictures.** `read_page`, `find` and `get_page_text` answer in text the model
+  reads exactly, and the instructions tell it to prefer them over screenshots. Links carry
+  their address (`href="/wiki/Reykjavik"`), so following one needs no extra look.
+- **Only what matters.** `read_page` with `scope: "viewport"` lists only what is on screen;
+  `filter: "interactive"` lists only controls. `find` returns a handful of matches, marks the
+  ones off screen, and sees plain blocks as well as controls.
+- **The whole page, frames included.** Page text covers every frame, also frames from other
+  sites, each labelled, and open shadow roots.
+- **Short answers to actions.** A scroll answers in one line, not with a screenshot. After a
+  click or key press, a few lines say what changed (a dialog that opened, with references to
+  its controls; what the page announced; new text), so the model seldom reads the page again.
+- **Waiting for the thing itself.** `wait_for` returns the moment the text or element appears,
+  instead of a fixed pause followed by another read.
+- **From the `claufari` command, output is just text.** A session can cut it down with the
+  shell before reading (`claufari get_page_text | head -40`), and a screenshot is saved as a
+  file whose path is printed, so the session looks at the picture only if it needs to.
+
+In a 20-task comparison with Claude in Chrome on public sites (same model, both browsers),
+Claufari took 31 tool calls to Chrome's 50. Chrome went first, so the Claufari run had already
+learned the pages; the numbers are in [docs/benchmark](docs/benchmark/results-2026-11-29.md).
+
 ## You stay in charge
 
 Claude can **read** any site Safari lets the extension touch. It can **act** (click, type,
