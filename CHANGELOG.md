@@ -19,9 +19,10 @@
 - **Choose the Safari profile.** Name each profile and tick "Claude starts here" from its
   toolbar button. Claude gets the tools Claude in Chrome has for picking a browser:
   `list_connected_browsers`, `select_browser`, and `switch_browser`, which asks you to click
-  "Use this profile" in the profile you want. A Claude session's own server remembers its
-  profile, so a bridge restart no longer moves it (the `claufari` command starts a new server
-  for each command, so for it only the bridge remembers).
+  "Use this profile" in the profile you want. Without a tick, new sessions start in "Profile
+  1". A Claude session's own server remembers its profile, so a bridge restart no longer
+  moves it (the `claufari` command starts a new server for each command, so for it only the
+  bridge remembers).
 - **The popup's switches answer only a real click.** In WebKit a script's click on a
   checkbox fires a "change" event marked as trusted (measured), and "Allow everything"
   listened for that. Web pages cannot run script in the popup; Claude could, through the
@@ -31,7 +32,9 @@
   about once a second (13 times in 10 seconds in the test rig), failing actions and sending
   them into the wrong profile. Now each copy keeps its own connection and each Claude session
   stays in one profile; if that profile's copy goes away, the session is told so before it
-  continues in another. Stop and "Close everything Claude has open" apply to every profile.
+  continues in another. A session that was working while you updated from 0.5 follows its
+  profile without being told it moved. Stop and "Close everything Claude has open" apply to
+  every profile.
   See [docs/design/safari-profiles.md](docs/design/safari-profiles.md).
 - **The bridge notices an extension that left without closing the connection** (its
   process quit). It used to keep sending it requests, each waiting 60 seconds.

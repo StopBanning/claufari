@@ -41,7 +41,7 @@
     profiles: 1, // Safari profiles with Claufari connected, as the bridge last said
     // This profile as the bridge knows it: the person's name for it, whether new sessions start
     // here, and sessions asking the person to pick a profile (switch_browser).
-    profileInfo: { count: 1, name: '', label: '', isDefault: false, asks: [] },
+    profileInfo: { count: 1, name: '', isDefault: false, asks: [] },
     lastActivity: 0,
   };
 
@@ -2131,7 +2131,6 @@
     state.profileInfo = {
       count: state.profiles,
       name: text(msg.name, 60),
-      label: text(msg.label, 60),
       isDefault: !!msg.isDefault,
       asks: (Array.isArray(msg.asks) ? msg.asks : []).slice(0, 5).map((a) => ({ id: text(a && a.id, 64), session: text(a && a.session, 60) })),
     };
@@ -2231,7 +2230,6 @@
       if (msg.type === 'settings') { applySettings(msg.settings); return; }
       if (msg.type === 'stop') { applyStop(msg.stop); return; }
       if (msg.type === 'close-all') { closeEverything({ fromBridge: true }).catch(() => {}); return; }
-      if (msg.type === 'profiles') { if (Number.isInteger(msg.count) && msg.count >= 0) state.profiles = Math.max(1, msg.count); return; }
       if (msg.type === 'profile-info') { applyProfileInfo(msg); return; }
       if (msg.type === 'approval-shown') { const waiter = nativeWaiting.get(msg.id); if (waiter) waiter(msg.ok); return; }
       if (msg.type === 'approval-answer') { nativeAnswer(msg); return; }

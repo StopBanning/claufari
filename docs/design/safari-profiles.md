@@ -34,10 +34,11 @@ in the other.
   which Safari keeps per profile. It sends the name when it connects. The bridge keeps one
   connection per name: the same name coming back (a reload) replaces its old connection;
   a different name is another profile and stays beside it. A copy from 0.5 sends no name
-  and is treated as one old-style copy.
+  and is treated as one old-style copy; a session working in it follows the same profile,
+  without a word, once that profile's copy comes back with a name after the update.
 - **A session stays in one copy.** The first time a session needs Safari it is given the
-  copy whose record lists it (a bridge restart under a running session), or else the copy
-  connected longest. Requests, pending answers and records are kept per copy, so a copy that
+  copy whose record lists it (a bridge restart under a running session), or else the start
+  profile below. Requests, pending answers and records are kept per copy, so a copy that
   drops fails only its own requests and gets back only its own record. Tab ids stay plain
   numbers, as in Claude in Chrome; within one copy they cannot clash.
 - **When a session's copy goes away** the bridge waits for it (a reload takes a few
@@ -60,8 +61,11 @@ in the other.
   `profiles.json` in the settings folder, written only by the bridge, so it never races the
   settings file.
 - **"Claude starts here"**, ticked in one profile's toolbar button, is where new sessions
-  start. Without it, the copy connected longest. A fixed choice rather than "the profile the
-  person used last": it is predictable, and another profile is another set of accounts.
+  start. Without it, the lowest-numbered profile ("Profile 1"), by the numbers kept in
+  `profiles.json`. (It used to be the copy connected longest, which changed with the order
+  the copies reconnected after each bridge restart.) A fixed choice rather than "the profile
+  the person used last": it is predictable, and another profile is another set of accounts.
+  A session whose profile goes away moves by the same rule.
 - **Claude's tools follow Claude in Chrome's:** `list_connected_browsers` (deviceId, the
   person's name, `inUse`, `claudeStartsHere`), `select_browser` (by deviceId or name), and
   `switch_browser`, which shows "Use this profile" in every profile's toolbar button (the
