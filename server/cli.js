@@ -17,7 +17,7 @@
 //   claufari update                       get the newest version, build it and install it
 //   claufari real-clicks on|off|status    real clicks through the Accessibility helper
 //
-// Each command is a separate process, so the bridge keeps the session's Safari window for ten
+// Each command is a separate process, so the bridge keeps the session's Safari window for 30
 // minutes after the last command. Screenshots are saved to a file and the path is printed.
 
 const { spawn } = require('child_process');
@@ -26,7 +26,7 @@ const os = require('os');
 const path = require('path');
 const { TOOLS, INSTRUCTIONS } = require('./lib/tools.js');
 
-const LINGER_MS = 10 * 60 * 1000;
+const LINGER_MS = 30 * 60 * 1000;
 const SERVER = path.join(__dirname, 'mcp-server.js');
 
 function usage() {
