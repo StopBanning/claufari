@@ -319,6 +319,19 @@ document.getElementById('bg').onclick = () => { out.textContent = 'clicked backg
 document.getElementById('file').onchange = (e) => { out.textContent = 'file ' + e.target.files[0].name; };
 </script></body></html>`;
 
+// What shows only under CSS :hover: a caption, and a menu whose rule sits in a media query.
+const HOVER = `${head('Hover', `<style>
+.figure .caption { display: none; }
+.figure:hover .caption { display: block; }
+.menu .sub { visibility: hidden; }
+@media (min-width: 1px) { .menu:hover > .sub { visibility: visible; } }
+</style>`)}<body><h1>Hover</h1>
+<div class="figure"><img alt="First avatar" src="/pixel.png" width="40" height="40"><div class="caption">name: one</div></div>
+<div class="figure"><img alt="Second avatar" src="/pixel.png" width="40" height="40"><div class="caption">name: two</div></div>
+<nav class="menu"><button type="button">Products menu</button><div class="sub"><a href="#a">Apples</a></div></nav>
+<p>Plain text to rest the pointer on.</p>
+</body></html>`;
+
 // The real Draft.js (X's post box), from the web: for the real-Safari check only, as the harness
 // runs offline.
 const DRAFT = `${head('Draft.js')}
@@ -552,6 +565,7 @@ function start() {
     if (url === '/changes.html') return html(CHANGES);
     if (url === '/reactish.html') return html(REACTISH);
     if (url === '/targets.html') return html(TARGETS);
+    if (url === '/hover.html') return html(HOVER);
     if (url === '/draft.html') return html(DRAFT);
     if (url === '/early.html') return html(EARLY);
     if (url === '/later.html') return html(LATER);

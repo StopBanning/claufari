@@ -1026,6 +1026,18 @@ class Rig {
       check('an option a tool does not have is reported, not silently ignored', !odd.isError && /Not understood and ignored: "fullPage"/.test(odd.text), odd.text.slice(-200));
     });
 
+    await section('hover shows what CSS :hover shows', async () => {
+      // Claufari's one miss in the benchmark against Claude in Chrome (2026-11-29).
+      const shown = () => pageValue('/hover.html', "JSON.stringify([...document.querySelectorAll('.caption')].map((c) => getComputedStyle(c).display).concat(getComputedStyle(document.querySelector('.sub')).visibility))");
+      await mcp.tool('navigate', { tabId: tab, url: U('/hover.html') });
+      const over = await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Second avatar' });
+      check('hovering an element applies the page\'s :hover styles to it (the second caption shows, the first does not)', !over.isError && (await shown()) === JSON.stringify(['none', 'block', 'hidden']) && /:hover styles now apply/.test(over.text), `${over.text} | ${await shown()}`);
+      await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Products menu' });
+      check('... also for a rule inside a media query, and the last hover\'s styles go away', (await shown()) === JSON.stringify(['none', 'none', 'visible']), await shown());
+      await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Plain text to rest the pointer on' });
+      check('... and moving away hides it again', (await shown()) === JSON.stringify(['none', 'none', 'hidden']), await shown());
+    });
+
     await section('what practice sites tripped on', async () => {
       const value = (expr) => pageValue('/practice.html', expr);
       await mcp.tool('navigate', { tabId: tab, url: U('/practice.html') });
