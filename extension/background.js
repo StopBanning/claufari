@@ -414,6 +414,9 @@
     try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: leave }); } catch (e) {
       try { await B.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: leave }); } catch (e2) { /* a page Safari will not let us into has no hook either */ }
     }
+    // And the look Claude's last hover gave the page.
+    const unhover = () => (globalThis.__cis ? globalThis.__cis.call('hoverClear', {}) : null);
+    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, func: unhover }); } catch (e) { /* no reader there, so no hover look either */ }
   }
 
   // While Claude is in the middle of something that may load a new page, the hook is also
@@ -862,7 +865,13 @@
         // where the last one ended.
         const fits = element && covered === 0 && region.height <= plan.viewH;
         const y = Math.max(0, Math.round(fits ? want - (plan.viewH - region.height) / 2 : want));
-        const at = await page(tab.id, 'shotScroll', { x, y, hideFixed: element || slices.length > 0 }, 5000);
+        let at = await page(tab.id, 'shotScroll', { x, y, hideFixed: element || slices.length > 0 }, 5000);
+        // Pictures that load as they scroll into view get up to 1.5 s; a lazy loader first needs a
+        // moment to put them in.
+        const until = Date.now() + 1500;
+        await sleep(120);
+        at = await page(tab.id, 'shotState', {}, 5000);
+        while (at.loading && Date.now() < until) { await sleep(50); at = await page(tab.id, 'shotState', {}, 5000); }
         if (!element && at.pageH > region.height && region.height < STITCH_MAX_HEIGHT) {
           // The page grew as it scrolled (pictures and posts that load on the way down).
           region = Object.assign({}, region, { height: at.pageH });
