@@ -296,6 +296,7 @@ const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h
 <div id="draftish" contenteditable="true" spellcheck="true" aria-label="Post text" style="border:1px solid #999;padding:6px;min-height:2em"></div>
 <div id="rich" contenteditable="true" aria-label="Rich text" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"><p><br></p></div>
 <div id="late" contenteditable="true" aria-label="Late editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"></div>
+<div id="edited" contenteditable="true" aria-label="Edit post editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px">Old words here</div>
 <pre id="out"></pre>
 <script>
 // Like Lexical (Threads' post box): takes each edit itself and draws it a moment later.
@@ -307,6 +308,18 @@ const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h
     if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') text += e.data || '';
     else if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteByCut' || e.inputType === 'deleteContent') text = '';
     queueMicrotask(() => { late.textContent = text; });
+  });
+})();
+// Threads' "Edit post" box: already holds the post, and draws an edit a little later still.
+(() => {
+  const ed = document.getElementById('edited');
+  let text = ed.textContent;
+  ed.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    const all = String(getSelection()).length > 0; // typing over the selected post replaces it
+    if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') text = (all ? '' : text) + (e.data || '');
+    else if (e.inputType.startsWith('delete')) text = '';
+    setTimeout(() => { ed.textContent = text; }, 120);
   });
 })();
 </script>

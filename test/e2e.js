@@ -1229,6 +1229,12 @@ class Rig {
       const lateFill = await mcp.tool('form_input', { tabId: tab, ref: late, value: 'Hello Threads' });
       const lateShown = await draftish("document.getElementById('late').textContent");
       check('form_input into an editor that draws later reports what it shows, never an empty field', !lateFill.isError && lateShown === 'Hello Threads' && /to "Hello Threads"/.test(lateFill.text), `${lateFill.text} | ${lateShown}`);
+      // Threads' Edit post box (29 Nov): the read-back echoed the old text, drawn over a moment later.
+      const edited = await findRef(tab, 'Edit post editor');
+      const editFill = await mcp.tool('form_input', { tabId: tab, ref: edited, value: 'New words now' });
+      await sleep(300);
+      const editShown = await draftish("document.getElementById('edited').textContent");
+      check('form_input over existing text reports the new text, not the old', !editFill.isError && editShown === 'New words now' && /to "New words now"/.test(editFill.text) && !/Old words/.test(editFill.text), `${editFill.text} | ${editShown}`);
     });
 
     await section('what the page\'s requests returned', async () => {
