@@ -1140,6 +1140,7 @@
     }
     const best = matches[0].score || 0;
     let top = matches.filter((m) => (m.score || 0) >= best - 0.25); // names of similar length score within hundredths of each other
+    if (top.length > 1 && top.some((m) => m.inDialog) && top.some((m) => !m.inDialog)) top = top.filter((m) => m.inDialog); // an open dialog is in front of the rest
     if (top.length > 1 && top.some((m) => m.visible)) top = top.filter((m) => m.visible); // what is on screen wins a tie
     if (top.length > 1) {
       throw new ToolError(`${top.length} elements fit "${query}" equally well, so nothing was done. Name one by ref:\n` + top.slice(0, 6).map((m) => describeMatch(tab, m)).join('\n'));
