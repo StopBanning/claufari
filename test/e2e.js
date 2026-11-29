@@ -1165,6 +1165,7 @@ class Rig {
       const missed = await mcp.tool('wait_for', { tabId: tab, text: 'Something else entirely', timeout: 1 });
       check('... and on a timeout says what the page announced meanwhile', missed.isError && /The page announced meanwhile: "Your post was sent\."/.test(missed.text), missed.text);
       const routed = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Go home' });
+      check('a click that moves a single-page app to a new address says so', !routed.isError && /(address changed|page navigated) to \S*practice\.html\?home=1/.test(routed.text), routed.text);
     });
 
     await section('what real editors tripped on', async () => {
