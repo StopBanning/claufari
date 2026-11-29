@@ -453,6 +453,12 @@
   }
 
   async function page(tabId, method, params, timeoutMs, frameId) {
+    // Claude's scripts run only in websites. Its start page and the toolbar popup are pages of
+    // the extension itself: from the start page a script could load the popup's page into the
+    // same tab and change what only the person may change, such as "Allow everything" (it
+    // could, before 0.6.0). Websites cannot open the extension's pages, so this holds.
+    const now = await tabOrNull(tabId);
+    if (now && !/^https?:/i.test(now.url || '')) throw await accessProblem(tabId, null);
     const args = [method, JSON.parse(JSON.stringify(params || {}))];
     const run = () => B.scripting.executeScript({
       target: frameId ? { tabId, frameIds: [frameId] } : { tabId },
@@ -1915,11 +1921,15 @@
   B.runtime.onMessage.addListener((msg, sender) => {
     if (!msg || typeof msg.type !== 'string') return undefined;
     const from = String((sender && sender.url) || '');
-    if (msg.type === 'cis-approval-info' && from.startsWith(APPROVE_URL)) {
+    // A tab Claude can act in never speaks for the person, whatever page of ours it shows.
+    // Claude's tools cannot reach the extension's pages (see page()); this holds even if a
+    // later change opened a way.
+    const claudeTab = !!(sender && sender.tab && inScope(sender.tab.id) && String(sender.tab.url || from).startsWith(B.runtime.getURL('')));
+    if (msg.type === 'cis-approval-info' && from.startsWith(APPROVE_URL) && !claudeTab) {
       const entry = Array.from(approvals.values()).find((e) => e.id === msg.id);
       return Promise.resolve(entry ? { host: entry.host } : { host: '' });
     }
-    if (msg.type === 'cis-approval-answer' && from.startsWith(APPROVE_URL)) {
+    if (msg.type === 'cis-approval-answer' && from.startsWith(APPROVE_URL) && !claudeTab) {
       const entry = Array.from(approvals.values()).find((e) => e.id === msg.id);
       if (!entry || !['once', 'always', 'keep'].includes(msg.choice)) return Promise.resolve({ ok: false });
       return decide(entry.host, msg.choice).then(() => ({ ok: true }));
@@ -1928,7 +1938,7 @@
       return (async () => {
         await permsReady;
         const host = PERM.hostKey('https://' + String(msg.host || '').replace(/^[a-z]+:\/\//i, ''));
-        if (from.startsWith(POPUP_URL)) {
+        if (from.startsWith(POPUP_URL) && !claudeTab) {
           if (msg.op === 'decide') await decide(host, msg.choice);
           else if (msg.op === 'revoke' && host) await perms.revoke(host);
           else if (msg.op === 'allowAll') await perms.setAllowAll(!!msg.on);

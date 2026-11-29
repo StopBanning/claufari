@@ -2,21 +2,30 @@
 
 ## Unreleased
 
+- **Security: Claude's tools work only in websites.** Claude's own start page is a page of
+  the extension. A script Claude ran there could load the toolbar button's page into the
+  same tab and, from there, switch on "Allow everything" without you (shown in the test rig;
+  the first step also in real Safari). Anything that could steer Claude, such as text on a
+  page it read, could have used this to get past your per-site permission clicks. Now
+  Claude's tools refuse every tab that is not on a website, and the extension ignores
+  settings messages from a tab Claude can act in. Releases 0.4.0, 0.4.1 and 0.5.0 have this
+  hole.
 - **Actions answer sooner when Safari holds the extension back.** Safari can hold back the
   timers of the extension's background page: a 25 ms wait was measured taking 125 to 225 ms,
   and in real Safari two hovers took 231 and 283 ms where the others took about 85. Every
   action waits a little to see whether the page reacts, in short steps, and each step
   stretched. Those steps now end on an answer from the local bridge, which keeps time. In the
-  test rig scroll and hover went from about 128 ms to about 65 to 90 ms.
+  test rig scroll and hover went from 127 to 135 ms to 64 to 91 ms.
 - **Choose the Safari profile.** Name each profile and tick "Claude starts here" from its
   toolbar button. Claude gets the tools Claude in Chrome has for picking a browser:
   `list_connected_browsers`, `select_browser`, and `switch_browser`, which asks you to click
-  "Use this profile" in the profile you want. A session's own server remembers its profile,
-  so a bridge restart no longer moves it.
+  "Use this profile" in the profile you want. A Claude session's own server remembers its
+  profile, so a bridge restart no longer moves it (the `claufari` command starts a new server
+  for each command, so for it only the bridge remembers).
 - **The popup's switches answer only a real click.** In WebKit a script's click on a
   checkbox fires a "change" event marked as trusted (measured), and "Allow everything"
-  listened for that. Web pages and Claude cannot run script in the popup, so they could not
-  use it, but the switch now answers the click itself.
+  listened for that. Web pages cannot run script in the popup; Claude could, through the
+  hole above, until this release. The switch now answers the click itself.
 - **Two Safari profiles no longer fight.** Safari runs a separate copy of the extension in
   each profile where it is turned on. Two copies used to push each other off the bridge
   about once a second (13 times in 10 seconds in the test rig), failing actions and sending
@@ -26,7 +35,8 @@
   See [docs/design/safari-profiles.md](docs/design/safari-profiles.md).
 - **The bridge notices an extension that left without closing the connection** (its
   process quit). It used to keep sending it requests, each waiting 60 seconds.
-- Stop now survives an extension reload: a copy that reconnects learns it was stopped.
+- Stop now survives an extension reload: a copy that reconnects learns it was stopped, as
+  long as the bridge kept running.
 
 ## 0.5.0 (28 Nov 2026)
 

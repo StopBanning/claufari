@@ -9,8 +9,8 @@ between a web page (or a confused model) and your accounts, and what does not.
   explicitly shared from the toolbar button. Sessions cannot see each other's tabs.
 - **Safari profiles.** Safari runs a separate copy of the extension in each profile where
   you turn it on, and each copy sees only its own profile's windows. A Claude session works
-  in one profile for its whole life; if that profile's copy goes away, the session is told so
-  before it continues in another profile, which has other sign-ins. Stop and "Close
+  in one profile until Claude moves it or that profile's copy goes away; then the session is
+  told so before it continues in another profile, which has other sign-ins. Stop and "Close
   everything Claude has open" apply to every profile. Claude can move a session to another
   profile where Claufari is on, or ask you to pick one; it cannot name profiles or choose
   where new sessions start, which only a real click in the toolbar button does. Sites you
@@ -21,6 +21,11 @@ between a web page (or a confused model) and your accounts, and what does not.
   `javascript_tool` work only on sites you allowed. The question is asked in a panel of the
   Claufari app (or, as a fallback, a window of the extension). Its buttons answer only to a
   real click. No MCP tool can read, add or remove a permission.
+- **Only websites.** Claude's tools read, click and run scripts only in websites. Its own
+  start page and every other page of the extension refuse them, and a tab Claude can act in
+  is never taken for the toolbar button or the approval window, whatever it shows. In 0.4.0
+  to 0.5.0 a script Claude ran on its start page could load the toolbar button's page into
+  that tab and switch on "Allow everything" without you; update if you run one of those.
 - **Sites that should never be opened.** A never-list (banks, payment providers, password
   managers, Apple, Google and Microsoft account pages) is enforced when navigating, when
   opening tabs, and when a page redirects. Nothing overrides it but removing the entry.
