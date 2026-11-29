@@ -2568,6 +2568,7 @@
 
   function watchChanges() {
     stopWatching();
+    listenForAnnouncements();
     const doc = document;
     const w = {
       popups: new Set(Array.from(doc.querySelectorAll(POPUP_SELECTOR)).filter(isShown)),
@@ -2735,16 +2736,55 @@
   }
 
   function hasText(params) {
-    const want = collapse(params && params.text).toLowerCase();
+    const want = foldQuotes(collapse(params && params.text).toLowerCase());
     const body = document.body;
+    listenForAnnouncements();
     if (!want || !body) return { found: false };
-    if (collapse(body.innerText).toLowerCase().includes(want)) return { found: true };
+    if (foldQuotes(collapse(body.innerText).toLowerCase()).includes(want)) return { found: true };
     // Text inside shadow roots is not part of innerText.
-    return { found: composedText(body, []).join(' ').toLowerCase().includes(want) };
+    if (foldQuotes(composedText(body, []).join(' ').toLowerCase()).includes(want)) return { found: true };
+    // A toast that came and went ("Your post was sent") counts when it was announced since then.
+    const since = Number(params.since) || 0;
+    const said = since ? heard.find((a) => a.at >= since && foldQuotes(a.text.toLowerCase()).includes(want)) : null;
+    return said ? { found: false, announced: said.text, at: said.at } : { found: false };
+  }
+
+  // Announcements (alerts, status lines, aria-live regions) heard since the first action or
+  // wait in this page. Kept so that a toast gone in two seconds is not missed between calls.
+  const heard = [];
+  let announcementEar = null;
+  function listenForAnnouncements() {
+    if (announcementEar || !document.documentElement) return;
+    const note = (el) => {
+      const text = clip(collapse(el.textContent || ''), 200);
+      if (!text || ownNode(el)) return;
+      const last = heard[heard.length - 1];
+      if (last && last.text === text && Date.now() - last.at < 1000) return;
+      heard.push({ at: Date.now(), text });
+      if (heard.length > 30) heard.shift();
+    };
+    announcementEar = new MutationObserver((list) => {
+      for (const m of list) {
+        const at = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+        const region = at && at.closest ? at.closest(LIVE_SELECTOR) : null;
+        if (region) { note(region); continue; }
+        for (const n of m.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          const inner = n.matches(LIVE_SELECTOR) ? n : n.querySelector(LIVE_SELECTOR);
+          if (inner) note(inner);
+        }
+      }
+    });
+    announcementEar.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+  }
+
+  function announcements(params) {
+    const since = Number(params && params.since) || 0;
+    return { heard: heard.filter((a) => a.at >= since) };
   }
 
   const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, hoverClear, shotBegin, shotScroll, shotState, shotEnd,
-    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
+    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, announcements, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
 
   globalThis.__cis = {
     version: VERSION,

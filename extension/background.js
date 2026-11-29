@@ -1158,6 +1158,7 @@
   async function watchFor(tab, kind) {
     const meta = metaFor(tab.id);
     meta.watching = null;
+    meta.lastActed = Date.now(); // wait_for counts announcements from here
     try { await page(tab.id, 'watchChanges', {}, 1500, 0); meta.watching = kind; } catch (e) { /* no note this time */ }
   }
 
@@ -1832,19 +1833,32 @@
       if (!text && !gone) throw new ToolError('wait_for needs "text" (wait until it is on the page) or "textGone" (wait until it has left the page).');
       const seconds = Math.min(Math.max(Number(args.timeout) || 10, 0.5), 30);
       const began = Date.now();
-      const present = async (tabId, needle) => {
+      // A toast can come and go between the action and this call: what the page announced since
+      // the last action counts too (at most a minute back).
+      const lastAction = metaFor(tab.id).lastActed || 0;
+      const since = Math.max(lastAction && began - lastAction < 60000 ? lastAction : began, began - 60000);
+      let announced = null;
+      const present = async (tabId, needle, ask) => {
         let frames = [{ frameId: 0 }];
         try { const all = await B.webNavigation.getAllFrames({ tabId }); if (Array.isArray(all) && all.length) frames = all; } catch (e) { /* top frame only */ }
         for (const frame of frames) {
-          try { if ((await page(tabId, 'hasText', { text: needle }, 3000, frame.frameId)).found) return true; } catch (e) { /* a frame that cannot be asked has no text for us */ }
+          try {
+            const r = await page(tabId, 'hasText', { text: needle, since: ask ? since : 0 }, 3000, frame.frameId);
+            if (r.found) return true;
+            if (ask && r.announced && !announced) announced = r;
+          } catch (e) { /* a frame that cannot be asked has no text for us */ }
         }
         return false;
       };
       for (;;) {
         const current = (await followTab(tab.id, tab.windowId)) || tab;
-        const here = !text || await present(current.id, text);
-        const left = !gone || !(await present(current.id, gone));
+        const here = !text || await present(current.id, text, true);
+        const left = !gone || !(await present(current.id, gone, false));
         const took = ((Date.now() - began) / 1000).toFixed(1);
+        if (!here && announced && left) {
+          const ago = ((Date.now() - announced.at) / 1000).toFixed(1);
+          return done(`${JSON.stringify(text)} was announced by the page ${ago} s ago ("${announced.announced}") and is no longer showing.\nNow at ${current.url}`);
+        }
         if (here && left) {
           const parts = [];
           if (text) parts.push(`${JSON.stringify(text)} appeared`);
@@ -1855,7 +1869,12 @@
           const parts = [];
           if (!here) parts.push(`${JSON.stringify(text)} did not appear within ${seconds} s`);
           if (!left) parts.push(`${JSON.stringify(gone)} was still there after ${seconds} s`);
-          throw new ToolError(`${parts.join(', and ')}. The page is at ${current.url}. Read it to see what it shows instead.`);
+          let heardLines = '';
+          try {
+            const h = (await page(current.id, 'announcements', { since }, 3000, 0)).heard || [];
+            if (h.length) heardLines = '\nThe page announced meanwhile: ' + h.slice(-5).map((a) => JSON.stringify(a.text)).join(', ') + '.';
+          } catch (e) { /* nothing to add */ }
+          throw new ToolError(`${parts.join(', and ')}. The page is at ${current.url}. Read it to see what it shows instead.${heardLines}`);
         }
         await shortWait(200);
       }
