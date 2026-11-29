@@ -302,6 +302,23 @@ box.addEventListener('input', () => { if (!model.crashed && leaf) { model.text =
 render();
 </script></body></html>`;
 
+// Elements named in words, as found in a benchmark against Claude in Chrome (2026-11-29): a link
+// whose name starts another's, a dropdown named only by its options, a button whose count is
+// joined to its word, and a file input.
+const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
+<p><a href="#flat" id="flat">Array.prototype.flat()</a> <a href="#flatmap" id="flatmap">Array.prototype.flatMap()</a></p>
+<select class="react-datepicker__month-select"><option>January</option><option>February</option><option>March</option><option>April</option><option>May</option><option>June</option></select>
+<select class="react-datepicker__year-select"><option>2025</option><option>2026</option></select>
+<button type="button" id="bg">Backgrounds<span>43</span></button>
+<input type="file" id="file">
+<pre id="out"></pre>
+<script>
+const out = document.getElementById('out');
+for (const id of ['flat', 'flatmap']) document.getElementById(id).onclick = (e) => { e.preventDefault(); out.textContent = 'clicked ' + id; };
+document.getElementById('bg').onclick = () => { out.textContent = 'clicked backgrounds'; };
+document.getElementById('file').onchange = (e) => { out.textContent = 'file ' + e.target.files[0].name; };
+</script></body></html>`;
+
 // The real Draft.js (X's post box), from the web: for the real-Safari check only, as the harness
 // runs offline.
 const DRAFT = `${head('Draft.js')}
@@ -534,6 +551,7 @@ function start() {
     if (url === '/editor.html') return html(EDITOR);
     if (url === '/changes.html') return html(CHANGES);
     if (url === '/reactish.html') return html(REACTISH);
+    if (url === '/targets.html') return html(TARGETS);
     if (url === '/draft.html') return html(DRAFT);
     if (url === '/early.html') return html(EARLY);
     if (url === '/later.html') return html(LATER);

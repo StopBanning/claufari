@@ -963,7 +963,7 @@ class Rig {
       const vague = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'More info link' });
       check('words that fit several elements equally do nothing and list the candidates', vague.isError && /2 elements fit "More info link" equally well/.test(vague.text) && (vague.text.match(/ref_\d+/g) || []).length === 2 && (await pageValue('/slow.html', 'location.hash')) === '', vague.text);
       const none = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'purple elephant' });
-      check('words that fit nothing say so', none.isError && /Nothing on the page matches "purple elephant"/.test(none.text), none.text);
+      check('words that fit nothing say so', none.isError && /Nothing on the page matches (all of )?"purple elephant"/.test(none.text), none.text);
       const filled = await mcp.tool('form_input', { tabId: tab, target: 'Notes box', value: 'by name' });
       check('form_input can name its field in words', !filled.isError && (await pageValue('/slow.html', "document.getElementById('box').value")) === 'by name', filled.text);
       const hovered = await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Jump link' });
@@ -1007,6 +1007,25 @@ class Rig {
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
     });
 
+    await section('naming elements in words', async () => {
+      // Misses from a benchmark against Claude in Chrome (2026-11-29), and from real use.
+      const said = () => pageValue('/targets.html', "document.getElementById('out').textContent");
+      await mcp.tool('navigate', { tabId: tab, url: U('/targets.html') });
+      const flat = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Array.prototype.flat() link' });
+      check('a name that only starts another\'s does not tie with it: "flat()" is clicked, not "flatMap()"', !flat.isError && (await said()) === 'clicked flat', flat.text);
+      const month = await mcp.tool('form_input', { tabId: tab, target: 'month select', value: 'June' });
+      const chosen = await pageValue('/targets.html', "document.querySelector('.react-datepicker__month-select').value");
+      check('a dropdown named only by its options is found by its class ("month select")', !month.isError && chosen === 'June', `${month.text} | ${chosen}`);
+      const chip = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Backgrounds 43 filter chip' });
+      check('words for how a control looks ("filter chip") need not match, and a count joined to its word still does', !chip.isError && (await said()) === 'clicked backgrounds', chip.text);
+      const none = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Backgrounds sidebar' });
+      check('when nothing fits every word, nothing is clicked and the closest are listed by ref', none.isError && /Closest, by ref:\n.*ref_\d+: button "Backgrounds43"/.test(none.text), none.text);
+      const up = await mcp.tool('file_upload', { tabId: tab, target: 'file input', files: [{ name: 'hello.txt', data: Buffer.from('hi').toString('base64') }] });
+      check('file_upload takes the file input named in words', !up.isError && (await said()) === 'file hello.txt', up.text);
+      const odd = await mcp.tool('computer', { action: 'screenshot', tabId: tab, fullPage: true });
+      check('an option a tool does not have is reported, not silently ignored', !odd.isError && /Not understood and ignored: "fullPage"/.test(odd.text), odd.text.slice(-200));
+    });
+
     await section('what practice sites tripped on', async () => {
       const value = (expr) => pageValue('/practice.html', expr);
       await mcp.tool('navigate', { tabId: tab, url: U('/practice.html') });
@@ -1043,7 +1062,7 @@ class Rig {
       const near = await mcp.tool('find', { tabId: tab, query: 'purple checkbox' });
       check('find shows the closest things when nothing fits every word', !near.isError && /Nothing on the page matches all of "purple checkbox"\. Closest:/.test(near.text) && /checkbox "checkbox 1"/.test(near.text), near.text);
       const strict = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'purple checkbox' });
-      check('... but an action never settles for the closest thing', strict.isError && /Nothing on the page matches "purple checkbox"/.test(strict.text) && (await value("[...document.querySelectorAll('#checkboxes input')].map((x) => x.checked).join()")) === 'true,false', strict.text);
+      check('... but an action never settles for the closest thing', strict.isError && /Nothing on the page matches (all of )?"purple checkbox"/.test(strict.text) && (await value("[...document.querySelectorAll('#checkboxes input')].map((x) => x.checked).join()")) === 'true,false', strict.text);
 
       const empty = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('cn').value" });
       check('a script that returns an empty string says so', !empty.isError && /"" \(an empty string\)/.test(empty.text), empty.text);

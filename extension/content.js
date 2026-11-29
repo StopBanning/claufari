@@ -720,8 +720,20 @@
     [/\b(?:text|input|entry)[ -]?(?:area|field|box)\b/g, 'textbox'], [/\bdrop[ -]down\b/g, 'dropdown'], [/\bcombo[ -]?box\b/g, 'dropdown'],
     [/\bcheck[ -]box\b/g, 'checkbox'], [/\bradio[ -]button\b/g, 'radio'], [/\bsearch[ -](?:box|field|bar)\b/g, 'searchbox'],
   ];
-  // Words that say nothing about the element. They may match, but need not.
-  const FILLER = new Set(['the', 'a', 'an', 'of', 'for', 'in', 'on', 'at', 'to', 'with', 'that', 'this', 'labeled', 'labelled', 'called', 'named', 'element']);
+  // Words that say nothing about the element, or only how it looks ("the Backgrounds filter chip"
+  // for a button named "Backgrounds43"). They may match, but need not.
+  const FILLER = new Set(['the', 'a', 'an', 'of', 'for', 'in', 'on', 'at', 'to', 'with', 'that', 'this', 'labeled', 'labelled', 'called', 'named', 'element',
+    'chip', 'chips', 'pill', 'pills', 'badge', 'tag', 'tile', 'icon', 'item', 'option', 'filter', 'control', 'widget']);
+  // A word standing whole in a name, not only the start of a longer one ("flat" in "flat()", not
+  // in "flatMap()"): such a hit counts a little more, so the exact one wins.
+  const wholeIn = (name, tok) => {
+    for (let at = name.indexOf(tok); at >= 0; at = name.indexOf(tok, at + 1)) {
+      const before = name[at - 1] || ' ';
+      const after = name[at + tok.length] || ' ';
+      if (!/[\p{L}\p{N}_]/u.test(before) && !/[\p{L}\p{N}_]/u.test(after)) return true;
+    }
+    return false;
+  };
   const ORDINALS = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, last: -1 };
 
   function find(params) {
@@ -749,7 +761,9 @@
         const el = node.el;
         const name = (node.name || '').toLowerCase();
         const extra = el && el.nodeType === 1 && node.role !== 'text'
-          ? [el.id, el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('aria-description'), el.getAttribute('data-testid'), el.getAttribute('alt')].filter(Boolean).join(' ')
+          ? [el.id, el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('aria-description'), el.getAttribute('data-testid'), el.getAttribute('alt'),
+            // class names count too, a little: a date picker's month dropdown is named only by its months
+            typeof el.className === 'string' ? el.className.replace(/[_-]+/g, ' ') : ''].filter(Boolean).join(' ')
           : '';
         const hay = (node.role + ' ' + name + ' ' + (node.attrs || []).join(' ') + ' ' + extra).toLowerCase();
         let score = 0;
@@ -758,7 +772,7 @@
         for (const tok of words) {
           const roles = ROLE_WORDS[tok];
           if (roles && roles.includes(node.role)) { score += 2; hits++; continue; }
-          if (name.includes(tok)) { score += 3; hits++; continue; }
+          if (name.includes(tok)) { score += wholeIn(name, tok) ? 3.5 : 3; hits++; continue; }
           if (hay.includes(tok)) { score += 1; hits++; continue; }
           if (FILLER.has(tok) && words.length > 1) continue;
           missed++;
