@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (29 Nov 2026)
 
 - **Whole-page and element screenshots.** `computer` with `action: "screenshot"` and
   `full_page: true` scrolls through the page a screen at a time and stitches one picture, up to
