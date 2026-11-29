@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Typing into editors like X's and Threads' post boxes.** Text came out twice there, and Safari
+  changed "iphone" to "iPhone": Claufari did not send the `textInput` event a browser sends
+  before typed text, and Draft.js (X's post box) broke on the browser's own insertion. Claufari
+  now types the way a keyboard does, with spelling correction off on the field while it types.
+  `form_input` into a rich editor keeps paragraphs and line breaks (Reddit's editor got a whole
+  post as one paragraph).
 - **What the page's requests returned.** `read_network_requests` with `bodies: true` shows what
   the page's own scripts sent and got back (fetch and XMLHttpRequest), up to 4,000 characters
   each. Passwords, tokens, authorization headers, card numbers and security codes, signed and

@@ -1085,6 +1085,26 @@ class Rig {
       await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Hidden editor input') });
       const hidden = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'code' });
       check('a click on a text box under the page\'s own drawing gives it the focus, so typing reaches it', !hidden.isError && (await value("document.getElementById('monta').value")) === 'code', `${hidden.text} | box holds ${JSON.stringify(await value("document.getElementById('monta').value"))}`);
+
+      // X's post box (Draft.js) takes a first letter itself on textInput, which a browser sends
+      // before typed text; Claufari sent none, the browser's own insertion broke the page, and the
+      // text came out twice. The stand-in throws just as React did.
+      const draftish = (expr) => pageValue('/reactish.html', expr);
+      await mcp.tool('navigate', { tabId: tab, url: U('/reactish.html') });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Post text' });
+      const line = 'someone ported my app to iphone and i found out';
+      const posted = await mcp.tool('computer', { action: 'type', tabId: tab, text: line });
+      await sleep(200);
+      const draftState = JSON.parse(await draftish("JSON.stringify({ text: window.__draftish.text, crashed: window.__draftish.crashed, shown: document.getElementById('draftish').textContent })"));
+      check('an editor like X\'s gets its first letter on textInput and every letter once (no crash, no second copy)', !posted.isError && draftState.text === line && draftState.shown === line && !draftState.crashed, `${posted.text} | ${JSON.stringify(draftState)}`);
+      const spell = JSON.parse(await draftish("JSON.stringify({ during: window.__draftish.spell.slice(0, 3), after: document.getElementById('draftish').getAttribute('spellcheck'), autocorrect: document.getElementById('draftish').getAttribute('autocorrect') })"));
+      check('spelling correction is off on the field while Claude types, and put back afterwards', spell.during.length > 0 && spell.during.every((v) => v === 'false') && spell.after === 'true' && spell.autocorrect === null, JSON.stringify(spell));
+
+      // Reddit's rich editor got a whole post from form_input as one paragraph.
+      const rich = await findRef(tab, 'Rich text');
+      const filled = await mcp.tool('form_input', { tabId: tab, ref: rich, value: 'First paragraph.\n\nSecond paragraph,\nits second line.' });
+      const paras = JSON.parse(await draftish("JSON.stringify(Array.from(document.querySelectorAll('#rich p'), (p) => p.innerText))"));
+      check('form_input into a rich editor makes a paragraph of each, and a new line of a single line break', !filled.isError && JSON.stringify(paras) === JSON.stringify(['First paragraph.', 'Second paragraph,\nits second line.']), `${filled.text} | ${JSON.stringify(paras)}`);
     });
 
     await section('what the page\'s requests returned', async () => {
