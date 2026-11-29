@@ -245,7 +245,8 @@ almost entirely by Claude under one person's direction), and it has been used on
 - Key presses, drags, hover and some clicks are simulated (see Real clicks).
 - On sites with a strict content security policy, `javascript_tool` runs in the extension's
   isolated world: same DOM, no page variables.
-- CSS `:hover` does not change for the simulated pointer; mouse-over handlers do run.
+- Hover copies the page's CSS `:hover` rules onto the element, except rules in stylesheets
+  served from another site; mouse-over handlers run as well.
 - Console and network logs start when a tab enters Claude's scope.
 - Native pop-ups do not open: use `form_input` for `<select>` and `file_upload` for files.
 - Safari profiles are tested with two copies of the extension in the test rig, not yet with
