@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (28 Nov 2026)
 
 - **Security: Claude's tools work only in websites.** Claude's own start page is a page of
   the extension. A script Claude ran there could load the toolbar button's page into the
