@@ -990,6 +990,28 @@
 
   // ---------------------------------------------------------------- the computer tool
 
+  // What changed after an action (docs/design/change-notes.md): the top frame watches from right
+  // before the action until the page has settled, then names what changed in a few lines.
+  async function watchFor(tab, kind) {
+    const meta = metaFor(tab.id);
+    meta.watching = null;
+    try { await page(tab.id, 'watchChanges', {}, 1500, 0); meta.watching = kind; } catch (e) { /* no note this time */ }
+  }
+
+  async function changeLines(tab) {
+    const meta = metaFor(tab.id);
+    const kind = meta.watching;
+    meta.watching = null;
+    if (!kind) return [];
+    let lines = [];
+    try {
+      const out = await page(tab.id, 'changes', { kind, typing: kind === 'type' }, 1500, 0);
+      lines = out && Array.isArray(out.lines) ? out.lines.filter((l) => typeof l === 'string' && l) : [];
+    } catch (e) { return []; }
+    if (lines.length === 1 && lines[0] === 'Nothing on the page changed.') return lines;
+    return lines.length ? ['What changed on the page:'].concat(lines.map((l) => '- ' + l)) : [];
+  }
+
   async function afterAction(client, tab, seqBefore, lines, opened, point, pointerKind) {
     const notes = [];
     // Show the person watching where Claude just pointed. Not waited for.
@@ -1009,7 +1031,7 @@
       }
     }
     const moved = await settle(tab.id, seqBefore, tab.url, tab.windowId);
-    if (moved) notes.push(moved);
+    if (moved) { notes.push(moved); metaFor(tab.id).watching = null; } else for (const line of await changeLines(tab)) notes.push(line);
     const bounced = takeBounce(tab.id);
     if (bounced) notes.push(bounced);
     const found = await drain(tab.id);
@@ -1035,6 +1057,8 @@
     if (['left_click', 'right_click', 'double_click', 'triple_click', 'hover', 'scroll_to'].includes(action)) args = await resolveNamedTarget(tab, args);
     // Moving the pointer or the page does not navigate: no need to wait and watch for it.
     if (action === 'hover' || action === 'scroll' || action === 'scroll_to') meta.noNavigation = true;
+    const watched = { left_click: 'click', right_click: 'click', double_click: 'click', triple_click: 'click', left_click_drag: 'click', hover: 'hover', type: 'type', key: 'type' }[action];
+    if (watched) await watchFor(tab, watched);
 
     switch (action) {
       case 'screenshot': return screenshot(tab, args);
@@ -1448,6 +1472,7 @@
       if (!args.ref) throw new ToolError('form_input needs "ref" (or "target": the field described in words).');
       if (args.value === undefined || args.value === null) throw new ToolError('form_input needs "value".');
       const seq = metaFor(tab.id).nav.seq;
+      await watchFor(tab, 'type');
       if (settings.realClicks && !client.noRealClicks && keyOfRef(String(args.ref))) {
         // A field inside a frame from another site: Safari refuses focus from script there until
         // the frame has had a real click. Give it one first, so the text then goes in as

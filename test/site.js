@@ -208,6 +208,36 @@ const outerPage = (innerOrigin) => `${head('Outer page')}<body><h1>Outer page</h
   document.getElementById('outerButton').addEventListener('click', function () { document.getElementById('out').textContent += 'outer clicked\\n'; });
 </script></body></html>`;
 
+// One kind of change per button, for the "what changed" lines after an action.
+const CHANGES = `${head('Changes')}<body><h1>Changes</h1>
+<button id="open" type="button">Open dialog</button>
+<button id="save" type="button">Save</button>
+<button id="menu" type="button" aria-expanded="false" aria-controls="menulist">Menu</button>
+<button id="gone" type="button">Remove me</button>
+<button id="tofield" type="button">Focus email</button>
+<button id="add" type="button">Add items</button>
+<button id="addbtn" type="button">Add a button</button>
+<button id="nothing" type="button">Do nothing</button>
+<button id="redraw" type="button">Refresh list</button>
+<label>Notes <input id="notes" type="text"></label>
+<label>Email address <input id="email" type="email"></label>
+<p role="status" id="status"></p>
+<ul id="menulist" role="menu" hidden><li role="menuitem">Profile</li><li role="menuitem">Settings</li><li role="menuitem">Sign out</li></ul>
+<ul id="items"><li>Apple</li><li>Pear</li></ul>
+<div id="dialog" role="dialog" aria-label="Sign in" hidden><label>Email <input id="dlgEmail" type="email"></label> <button id="continue" type="button">Continue</button></div>
+<script>
+const $ = (id) => document.getElementById(id);
+$('open').onclick = () => { $('dialog').hidden = false; };
+$('continue').onclick = () => { $('dialog').hidden = true; };
+$('save').onclick = () => { setTimeout(() => { $('status').textContent = 'Saved'; }, 50); };
+$('menu').onclick = () => { const open = $('menu').getAttribute('aria-expanded') !== 'true'; $('menu').setAttribute('aria-expanded', String(open)); $('menulist').hidden = !open; };
+$('gone').onclick = () => { $('gone').remove(); };
+$('tofield').onclick = () => { $('email').focus(); };
+$('add').onclick = () => { for (const n of [1, 2, 3]) { const li = document.createElement('li'); li.textContent = 'Item ' + n; $('items').appendChild(li); } };
+$('addbtn').onclick = () => { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Delete'; b.onclick = () => b.remove(); $('items').after(b); };
+$('redraw').onclick = () => { $('items').innerHTML = Array.from($('items').children, (li) => '<li>' + li.textContent + '</li>').join(''); };
+</script></body></html>`;
+
 // Editors that type for themselves, as found in a typing pass over real editors. ProseMirror
 // (and TipTap, built on it) replaces a selection with the typed character in its own keypress
 // handler and cancels the event; a browser then inserts nothing more.
@@ -365,6 +395,7 @@ function start() {
     if (url === '/outer.html') return html(outerPage(innerOrigin));
     if (url === '/practice.html') return html(PRACTICE);
     if (url === '/editor.html') return html(EDITOR);
+    if (url === '/changes.html') return html(CHANGES);
     if (url === '/clock.html') return html(CLOCK);
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });
