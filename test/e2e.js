@@ -1616,6 +1616,28 @@ class Rig {
       console.log(`      (answer times: ${times.join(', ')} ms)`);
     });
 
+    await section('a stalled connection heals itself', async () => {
+      // On 2026-11-28 a connection to Safari stalled yet looked open for four hours. The
+      // extension now pings the bridge and connects afresh when nothing comes back for three
+      // rounds. A bridge frozen for a few seconds stands in for a stalled connection.
+      const pushSettings = async () => { const c = new McpClient(env); await c.init(); await c.tool('safari_status'); c.stop(); await sleep(300); };
+      writeConfig({ heartbeatMs: 500 });
+      await pushSettings();
+      await mcp.tool('safari_status');
+      const pid = Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8'));
+      process.kill(pid, 'SIGSTOP');
+      await sleep(2600); // more than three rounds of silence
+      process.kill(pid, 'SIGCONT');
+      await sleep(1200);
+      const status = await mcp.tool('safari_status');
+      const trace = (await mcp.tool('safari_status', { trace: true })).text;
+      check('after a stall the extension notices the silence and connects afresh by itself, and Claude carries on', !status.isError && /Connected\./.test(status.text) && /bridge-silent/.test(trace), status.text.slice(0, 160) + ' | ' + trace.split('\n').filter((l) => /bridge-silent/.test(l)).slice(-1).join(''));
+      const after = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      check('... and the next action works', !after.isError && /Title: Test form/.test(after.text), after.text.slice(0, 160));
+      writeConfig();
+      await pushSettings();
+    });
+
     await section('nothing is left behind', async () => {
       const centerOf = async (urlPart, selector) => (await rig.eval(urlPart, `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`)).value;
       const countTabs = async (part) => (await rig.cmd({ cmd: 'tabs' })).tabs.filter((t) => t.url.includes(part)).length;

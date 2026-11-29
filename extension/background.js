@@ -389,7 +389,7 @@
 
   // Settings the bridge sends along (config.json on this Mac): { "keepAlive": false } turns
   // off the layer that keeps background pages running.
-  const settings = { keepAlive: true, keepWindows: false, approvalWaitMs: 30000, realClicks: false, pointer: 'orb' };
+  const settings = { keepAlive: true, keepWindows: false, approvalWaitMs: 30000, realClicks: false, pointer: 'orb', heartbeatMs: 20000 };
   // The look of Claude's visible pointer is the person's choice, made in the toolbar popup.
   B.storage.local.get('cisPointer').then((got) => { if (got && typeof got.cisPointer === 'string') settings.pointer = got.cisPointer; }).catch(() => {});
 
@@ -1862,6 +1862,10 @@
     settings.realClicks = incoming.realClicks === true;
     const wait = Number(incoming.approvalWaitMs);
     settings.approvalWaitMs = Number.isFinite(wait) && wait >= 500 && wait <= 120000 ? wait : 30000;
+    const beat = Number(incoming.heartbeatMs);
+    settings.heartbeatMs = Number.isFinite(beat) && beat >= 100 && beat <= 120000 ? beat : 20000;
+    // A new heartbeat applies at once on a live connection (the welcome starts the first one).
+    if (bridge.pinger && bridge.ws && bridge.every !== settings.heartbeatMs) startPinger(bridge.ws);
     perms.setFileGrants(incoming.allowedSites);
     perms.setFileNever(incoming.neverSites);
   }
@@ -2211,7 +2215,8 @@
 
   // ---------------------------------------------------------------- bridge connection
 
-  const bridge = { ws: null, authed: false, attempt: 0, since: 0, tickKey: '', tickFailures: 0 };
+  // heard: when the bridge last sent anything; pinger: the heartbeat (see startPinger).
+  const bridge = { ws: null, authed: false, attempt: 0, since: 0, tickKey: '', tickFailures: 0, heard: 0, pinger: null, every: 0 };
 
   // A wait between two looks at something: has the page gone quiet, has the tab finished
   // loading, is the text there yet. Safari can hold this page back (measured 2026-11-28): a
@@ -2324,6 +2329,37 @@
     setTimeout(connect, delay);
   }
 
+  // The connection is gone: closed by either side, or given up on after it went silent.
+  function dropped(ws) {
+    if (bridge.ws !== ws) return;
+    clearInterval(bridge.pinger);
+    bridge.pinger = null;
+    bridge.ws = null;
+    bridge.authed = false;
+    bridge.tickKey = '';
+    for (const client of state.clients.values()) detach(client);
+    scheduleReconnect();
+  }
+
+  // A connection can stall and still look open: on 2026-11-28 nothing got through for four
+  // hours. Ping the bridge every heartbeat; when nothing at all has come back for three, give
+  // the connection up without waiting for a close that may never come, and connect afresh.
+  function startPinger(ws) {
+    clearInterval(bridge.pinger);
+    const every = Number(settings.heartbeatMs) >= 100 ? Number(settings.heartbeatMs) : 20000;
+    bridge.every = every;
+    bridge.pinger = setInterval(() => {
+      if (bridge.ws !== ws) { clearInterval(bridge.pinger); return; }
+      if (Date.now() - bridge.heard > 3 * every) {
+        note('bridge-silent', { ms: Date.now() - bridge.heard });
+        try { ws.close(4000, 'no answer'); } catch (e) { /* already closing */ }
+        dropped(ws);
+        return;
+      }
+      try { ws.send(JSON.stringify({ type: 'ping', t: Date.now() })); } catch (e) { /* closing */ }
+    }, every);
+  }
+
   function connect() {
     if (bridge.ws || !CFG.port || !CFG.token) return;
     let ws;
@@ -2340,10 +2376,11 @@
     const onMessage = async (event) => {
       let msg;
       try { msg = JSON.parse(event.data); } catch (e) { return; }
+      bridge.heard = Date.now();
       if (msg.type === 'challenge') {
         ws.send(JSON.stringify({
           type: 'hello', proof: await hmac(CFG.token, 'ext|' + msg.nonce), nonce, version: MANIFEST.version, userAgent: navigator.userAgent, browser: 'Safari',
-          profile: await profileName, stopped: state.paused, stoppedAt: state.pausedAt,
+          profile: await profileName, stopped: state.paused, stoppedAt: state.pausedAt, heartbeat: true,
         }));
         return;
       }
@@ -2356,6 +2393,7 @@
         bridge.tickKey = msg.ticks === true ? await hmac(CFG.token, 'tick') : ''; // an older bridge does not answer ticks
         bridge.tickFailures = 0;
         applySettings(msg.settings);
+        startPinger(ws);
         applyStop(msg.stop);
         if (Number.isInteger(msg.profiles) && msg.profiles > 0) state.profiles = msg.profiles;
         // The bridge hands back the record this copy last sent it (see saveOpen), and gets the
@@ -2378,14 +2416,7 @@
       else if (msg.type === 'client-gone') releaseClient(String(msg.client));
     };
     ws.onerror = () => { /* onclose follows */ };
-    ws.onclose = () => {
-      if (bridge.ws !== ws) return;
-      bridge.ws = null;
-      bridge.authed = false;
-      bridge.tickKey = '';
-      for (const client of state.clients.values()) detach(client);
-      scheduleReconnect();
-    };
+    ws.onclose = () => dropped(ws);
   }
 
   // After the bridge comes back it announces every session that is still alive. A session

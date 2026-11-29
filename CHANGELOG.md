@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A stalled connection heals itself.** On 2026-11-28 the connection between Safari and the
+  bridge stalled yet looked open for four hours, and every call timed out until the bridge
+  happened to restart. The extension now pings the bridge every 20 seconds and connects afresh
+  when nothing comes back for a minute; the bridge drops a copy that has gone silent, and a call
+  that finds one silent waits a few seconds for it to come back instead of a minute, then says
+  plainly what is wrong.
 - **Typing into editors like X's and Threads' post boxes.** Text came out twice there, and Safari
   changed "iphone" to "iPhone": Claufari did not send the `textInput` event a browser sends
   before typed text, and Draft.js (X's post box) broke on the browser's own insertion. Claufari

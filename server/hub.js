@@ -41,7 +41,16 @@ function currentSettings() {
     neverSites: list(fresh.neverSites),
   };
   if (Number.isFinite(fresh.approvalWaitMs)) settings.approvalWaitMs = fresh.approvalWaitMs;
+  settings.heartbeatMs = heartbeatOf(fresh);
   return settings;
+}
+
+// How often an extension that pings does so (settable for tests). One silent for three rounds
+// is closed, so it connects afresh: on 2026-11-28 a connection that had stalled looked open for
+// four hours, and every call to Safari timed out until the bridge happened to restart.
+function heartbeatOf(cfg) {
+  const v = Number(cfg && cfg.heartbeatMs);
+  return Number.isFinite(v) && v >= 100 && v <= 120000 ? v : 20000;
 }
 
 let logStream = null;
@@ -315,7 +324,8 @@ function onExtensionConnection(conn, req) {
         old.conn.close(4000, 'replaced');
       }
       const info = { version: msg.version, userAgent: msg.userAgent, browser: msg.browser };
-      copies.set(key, { key, conn, origin, since: Date.now(), info });
+      // heard: when this copy last sent anything. pings: it says it pings, so silence means trouble.
+      copies.set(key, { key, conn, origin, since: Date.now(), info, heard: Date.now(), pings: msg.heartbeat === true });
       log('extension connected', Object.assign({ profile: key.slice(0, 6), profiles: liveCopies().length }, info));
       if (newerStop) sendAll({ type: 'stop', stop }, conn);
       // Every copy hears about every session, so each can tidy up when one ends.
@@ -324,6 +334,9 @@ function onExtensionConnection(conn, req) {
       copiesChanged();
       return;
     }
+
+    const self = copies.get(key);
+    if (self && self.conn === conn) self.heard = Date.now();
 
     if (msg.type === 'response') {
       const p = pending.get(msg.id);
@@ -409,6 +422,26 @@ function onExtensionConnection(conn, req) {
     }
   });
 }
+
+// The heartbeat as the settings file has it now, looked up at most every two seconds.
+let heartbeatSeen = { at: 0, ms: 20000 };
+function heartbeatNow() {
+  if (Date.now() - heartbeatSeen.at > 2000) heartbeatSeen = { at: Date.now(), ms: heartbeatOf(readConfig() || config) };
+  return heartbeatSeen.ms;
+}
+
+// A copy that pings but has been silent for three rounds is dropped, so it connects afresh.
+const silenceCheck = setInterval(() => {
+  const limit = 3 * heartbeatNow();
+  for (const copy of Array.from(copies.values())) {
+    if (!copy.pings || Date.now() - copy.heard <= limit) continue;
+    log('this profile\'s extension stopped answering; closing the connection so it connects afresh', { profile: copy.key.slice(0, 6), silentMs: Date.now() - copy.heard });
+    copy.conn.terminate();
+  }
+}, 250);
+if (silenceCheck.unref) silenceCheck.unref();
+
+const STALLED = 'Safari\'s Claufari extension stopped answering the bridge. The connection was closed so the extension can connect again, but it has not come back yet. Try once more in a few seconds; if it is still so, tell the person: quitting and reopening Safari brings the extension back.';
 
 function sendTo(copy, msg) {
   if (!copy || !copy.conn.open) return false;
@@ -636,6 +669,15 @@ async function onClientMessage(client, msg) {
       // marked "Claude starts here", otherwise in the lowest-numbered one ("Profile 1").
       key = startingCopy(client.id).key;
       setHome(client.id, key);
+    }
+    // A copy that has gone quiet (a stalled connection) would leave this call waiting for
+    // nothing: drop it now, and give the extension a moment to connect afresh.
+    const quiet = copies.get(key);
+    if (quiet && quiet.pings && Date.now() - quiet.heard > 2 * heartbeatNow()) {
+      log('a call found this profile\'s extension silent; closing the connection so it connects afresh', { profile: key.slice(0, 6) });
+      quiet.conn.terminate();
+      const fresh = () => { const c = copies.get(key); return !!(c && c.conn !== quiet.conn && c.conn.open); };
+      if (!(await waitUntil(fresh, Math.min(8000, Math.max(1500, 2 * heartbeatNow()))))) { answer({ code: 'stalled', message: STALLED }); return; }
     }
     const id = nextRequest++;
     const timeoutMs = Math.min(Math.max(Number(msg.timeoutMs) || 60000, 1000), 10 * 60 * 1000);
