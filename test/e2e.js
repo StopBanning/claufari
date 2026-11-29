@@ -1091,6 +1091,18 @@ class Rig {
       check('... also for a rule inside a media query, and the last hover\'s styles go away', (await shown()) === JSON.stringify(['none', 'none', 'visible']), await shown());
       await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Plain text to rest the pointer on' });
       check('... and moving away hides it again', (await shown()) === JSON.stringify(['none', 'none', 'hidden']), await shown());
+      // Rules written nested (`.nested { &:hover {...} }`) and inside @container.
+      const look = () => pageValue('/hover.html', "JSON.stringify([getComputedStyle(document.documentElement).color, getComputedStyle(document.querySelector('.nested')).color, getComputedStyle(document.querySelector('.tip')).display, getComputedStyle(document.querySelector('.inbox')).display])");
+      const before = await look();
+      await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Nested button' });
+      const nested = JSON.parse(await look());
+      check('a nested :hover rule styles the hovered button, not the whole page', nested[1] === 'rgb(255, 0, 0)' && nested[0] === JSON.parse(before)[0] && nested[2] === 'none', `${before} -> ${JSON.stringify(nested)}`);
+      await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Tip button' });
+      const tip = JSON.parse(await look());
+      check('... "&:hover .tip" shows only the tip of the hovered element', tip[2] === 'inline' && tip[1] === 'rgb(0, 0, 0)', JSON.stringify(tip));
+      await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Boxed button' });
+      const boxed = JSON.parse(await look());
+      check('... and a rule inside @container stays a container rule and works', boxed[3] === 'inline' && boxed[2] === 'none', JSON.stringify(boxed) + ' ' + await pageValue('/hover.html', "(document.getElementById('claufari-hover-styles') || {}).textContent"));
     });
 
     await section('what practice sites tripped on', async () => {
@@ -1309,10 +1321,13 @@ class Rig {
       if (first) await mcp.tool('computer', { action: 'left_click', tabId: first.tabId, target: 'Fetch data' });
       await sleep(300);
       const whileShared = first ? await mcp.tool('read_network_requests', { tabId: first.tabId, bodies: true, urlPattern: '/api/data' }) : { text: 'the shared tab is not among Claude\'s' };
+      const marksWhile = (await rig.eval('own=2', "document.querySelectorAll('[data-claufari-hover]').length")).value;
       await viaPopup('api.unshare(t.id); return true;');
       await sleep(700);
       const left = (await rig.eval('own=2', "[typeof window.__cisHook, /\\[native code\\]/.test(String(window.fetch)), /\\[native code\\]/.test(String(window.confirm))].join(' | ')")).value;
       check('while a tab is shared Claude sees its requests; once it is not, the hook has left it entirely', sharedOk === true && /got: .*"name":"Ada"/.test(whileShared.text) && left === 'undefined | true | true', `shared ${sharedOk}; ${left}; ${whileShared.text.slice(0, 200)}`);
+      const marks = (await rig.eval('own=2', "document.querySelectorAll('[data-claufari-hover]').length + ' ' + !!document.getElementById('claufari-hover-styles')")).value;
+      check('... and the look Claude\'s click gave it (the page\'s :hover styles) is gone too', marksWhile > 0 && marks === '0 false', `${marksWhile} while shared; ${marks} after`);
       await rig.eval('own=2', "document.getElementById('login').click(); 1"); // the person, on their own
       await sleep(400);
       await viaPopup('return await api.share(t.id);');
