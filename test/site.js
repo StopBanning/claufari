@@ -208,6 +208,68 @@ const outerPage = (innerOrigin) => `${head('Outer page')}<body><h1>Outer page</h
   document.getElementById('outerButton').addEventListener('click', function () { document.getElementById('out').textContent += 'outer clicked\\n'; });
 </script></body></html>`;
 
+// Editors that type for themselves, as found in a typing pass over real editors. ProseMirror
+// (and TipTap, built on it) replaces a selection with the typed character in its own keypress
+// handler and cancels the event; a browser then inserts nothing more.
+const EDITOR = `${head('Editors')}<body><h1>Editors</h1>
+<div id="pm" contenteditable="true" aria-label="Keypress editor" style="border:1px solid #999;padding:6px;min-height:2em">Some text to replace</div>
+<script>
+document.getElementById('pm').addEventListener('keypress', (e) => {
+  const sel = getSelection();
+  if (!sel.rangeCount || sel.isCollapsed || e.key.length !== 1) return;
+  const range = sel.getRangeAt(0);
+  range.deleteContents();
+  const typed = document.createTextNode(e.key);
+  range.insertNode(typed);
+  range.setStartAfter(typed);
+  range.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  e.preventDefault();
+});
+</script>
+<div id="model" contenteditable="true" aria-label="Model editor" style="border:1px solid #999;padding:6px;min-height:2em">Start</div>
+<div id="catchup" contenteditable="true" aria-label="Catch-up editor" style="border:1px solid #999;padding:6px;min-height:2em">Start</div>
+<script>
+// Like Slate: the editor takes each edit itself, keeps its own model and redraws a moment later
+// (React schedules its rendering with a message). Text changed behind its back crashes it.
+const model = document.getElementById('model');
+window.modelText = 'Start';
+window.modelCrashed = false;
+let drawn = 'Start';
+let drawSoon = null;
+model.addEventListener('beforeinput', (e) => {
+  if (e.inputType !== 'insertText') return;
+  e.preventDefault();
+  window.modelText += e.data;
+  if (drawSoon) return;
+  drawSoon = new MessageChannel();
+  drawSoon.port1.onmessage = () => {
+    drawSoon = null;
+    if (model.textContent !== drawn) { window.modelCrashed = true; model.textContent = 'Editor crashed: its text was changed behind its back'; return; }
+    model.textContent = drawn = window.modelText;
+  };
+  drawSoon.port2.postMessage(0);
+});
+// Like Monaco: the text box that takes the keys sits under the code the page draws, and the
+// editor cancels mousedown (it focuses the box itself when a person clicks the drawing).
+const coverBox = document.createElement('div');
+coverBox.innerHTML = '<div id="mon" style="position:relative;width:320px;height:3em;border:1px solid #999"><textarea id="monta" aria-label="Hidden editor input" style="position:absolute;inset:0;width:100%;height:100%;opacity:0"></textarea><div style="position:absolute;inset:0">code the page draws</div></div>';
+document.body.appendChild(coverBox);
+document.getElementById('mon').addEventListener('mousedown', (e) => e.preventDefault());
+// Like Lexical: the browser inserts, and the editor catches up a moment later. A second letter
+// that arrives before it has caught up is lost.
+const catchup = document.getElementById('catchup');
+let known = 'Start';
+let catching = false;
+catchup.addEventListener('input', () => {
+  if (catching) return;
+  catching = true;
+  known = catchup.textContent;
+  queueMicrotask(() => { catching = false; if (catchup.textContent !== known) catchup.textContent = known; });
+});
+</script></body></html>`;
+
 // Things that finish after the click that started them: a timer, a slow request, a render in
 // steps, a failure. Used to test waiting and the "what changed" report.
 const SLOW = `${head('Slow page')}<body><h1>Slow page</h1>
@@ -302,6 +364,7 @@ function start() {
     if (url === '/alive.html') return html(ALIVE);
     if (url === '/outer.html') return html(outerPage(innerOrigin));
     if (url === '/practice.html') return html(PRACTICE);
+    if (url === '/editor.html') return html(EDITOR);
     if (url === '/clock.html') return html(CLOCK);
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });

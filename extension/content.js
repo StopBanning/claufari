@@ -1275,6 +1275,7 @@
     if (target.note) notes.push(target.note);
     const where = { target: describe(target.refEl), x: Math.round(target.topX), y: Math.round(target.topY) };
 
+    const focusBefore = deepActive(el.ownerDocument);
     hoverTo(el, x, y, mods);
     const plain = button === 0 && count === 1 && !mods.ctrlKey && !mods.shiftKey && !mods.altKey && !mods.metaKey;
     const press = p.real && plain ? pressableFor(target, el, !!p.ref) : null;
@@ -1282,11 +1283,25 @@
       pointerEvent(el, 'pointerdown', x, y, Object.assign({ button, buttons }, mods));
       const { marker, hadClass } = mark(press.el);
       guardPickers(2000);
-      pendingPress.set(marker, { target, el, pressEl: press.el, hadClass, x, y, mods, button, buttons, count, notes });
+      pendingPress.set(marker, { target, el, pressEl: press.el, hadClass, x, y, mods, button, buttons, count, notes, focusBefore, byRef: !!p.ref });
       return Object.assign({ pending: { marker }, notes }, where);
     }
     const out = simulateClicks({ target, el, x, y, mods, button, buttons, count });
+    if (p.ref) focusIfMissed(target.refEl, focusBefore);
     return Object.assign({ opened: out.opened, prevented: out.prevented, notes: notes.concat(controlNotes(target, button, true)) }, where);
+  }
+
+  // A click on a text field that left the focus where it was, or nowhere, gives the field the
+  // focus, as clicking it would. Monaco cancels mousedown over its hidden text box (it focuses
+  // the box itself when a person clicks the code it draws), and Claude's next keys went to the
+  // field before, or nowhere. A page that moved the focus somewhere else on purpose keeps it.
+  function focusIfMissed(field, focusBefore) {
+    if (!field || !isTextControl(field) || field.disabled || !field.isConnected) return;
+    const doc = field.ownerDocument;
+    const now = deepActive(doc);
+    if (now === field) return;
+    if (now && now !== focusBefore && now !== doc.body && now !== doc.documentElement) return;
+    try { field.focus({ preventScroll: true }); } catch (e) { /* not focusable after all */ }
   }
 
   // Second half of a real click. `ok` says whether the helper pressed the element.
@@ -1306,6 +1321,7 @@
       return { real: true, opened: null, prevented: false, notes: st.notes.concat(controlNotes(st.target, 0, false)) };
     }
     const out = simulateClicks(Object.assign({}, st, { skipPointerDown: true }));
+    if (st.byRef) focusIfMissed(st.target.refEl, st.focusBefore);
     return { real: false, opened: out.opened, prevented: out.prevented, notes: st.notes.concat(controlNotes(st.target, 0, true)) };
   }
 
@@ -1480,21 +1496,53 @@
     el.dispatchEvent(new win.Event('change', { bubbles: true }));
   }
 
-  // Insert text where the caret is. Returns how it went in, or '' when nothing accepts text.
+  // What a field holds, to tell whether a key the page took for itself changed anything.
+  function contentOf(el) {
+    if (!el) return '';
+    if (isTextControl(el)) return el.value;
+    if (isEditable(el)) return editableRoot(el).textContent;
+    return '';
+  }
+
+  // One turn of the page's event loop. A person's keys arrive in tasks of their own, and editors
+  // that update after each key (Lexical, Slate) lost letters, or crashed, when they came in one
+  // burst. A message on a channel is not throttled in a hidden window, unlike a timer.
+  function nextTask() {
+    return new Promise((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => resolve();
+      channel.port2.postMessage(0);
+    });
+  }
+
+  // Runs fn and says whether the browser offered the page an edit (a beforeinput event) meanwhile.
+  function offeredEdit(doc, fn) {
+    const win = doc.defaultView;
+    let offered = false;
+    const note = (e) => { if (e.isTrusted) offered = true; };
+    win.addEventListener('beforeinput', note, true);
+    try { fn(); } finally { win.removeEventListener('beforeinput', note, true); }
+    return offered;
+  }
+
+  // Insert text where the caret is, the way the browser's own typing does. 'typed': the browser
+  // offered the page the edit, and whatever the page did with it stands (an editor may cancel it
+  // and make the change itself, now or a moment later, as Slate and Lexical do; a field may
+  // refuse a letter). 'set': the browser could not insert here (no real focus, as in a frame from
+  // another site), so the text went in directly. '': nothing here accepts text.
   function insertText(el, text) {
     if (!el) return '';
     const doc = el.ownerDocument;
     if (isTextControl(el)) {
       if (el.readOnly || el.disabled) return '';
+      if (offeredEdit(doc, () => execCommand(doc, 'insertText', text))) return 'typed';
       const before = el.value;
-      if (execCommand(doc, 'insertText', text) && el.value !== before) return 'typed';
       spliceControl(el, text);
       return el.value !== before ? 'set' : '';
     }
     if (isEditable(el)) {
       const root = editableRoot(el);
-      const before = root.textContent;
-      if (execCommand(doc, 'insertText', text) && root.textContent !== before) return 'typed';
+      if (offeredEdit(doc, () => execCommand(doc, 'insertText', text))) return 'typed';
       // No real focus here (a frame from another site): insert at the caret directly.
       try {
         const sel = winOf(el).getSelection();
@@ -1734,8 +1782,9 @@
     let note = '';
     const allowed = keyEvent(el, 'keydown', info, mods);
     if (allowed) {
-      if ((info.printable || key === 'Enter') && !mods.metaKey && !mods.ctrlKey) keyEvent(el, 'keypress', info, mods);
-      note = defaultKeyAction(el, info, mods) || '';
+      // A cancelled keypress, too, means the page handled the key itself.
+      const pressed = (info.printable || key === 'Enter') && !mods.metaKey && !mods.ctrlKey ? keyEvent(el, 'keypress', info, mods) : true;
+      if (pressed) note = defaultKeyAction(el, info, mods) || '';
     }
     keyEvent(el.isConnected ? el : focusedTarget(), 'keyup', info, mods);
     return note;
@@ -1746,14 +1795,17 @@
     if (isForeignFrame(active)) throw new Elsewhere(tokenFor(active));
   }
 
-  function key(p) {
+  async function key(p) {
     focusElsewhere();
     const sequence = collapse(p.keys || '').split(' ').filter(Boolean);
     if (!sequence.length) throw new Error('The key action needs "text": a key or chord such as "Enter" or "cmd+a".');
     const repeat = Math.max(1, Math.min(Number(p.repeat) || 1, 100));
     const notes = new Set();
+    let first = true;
     for (let r = 0; r < repeat; r++) {
       for (const chord of sequence) {
+        if (!first) await nextTask();
+        first = false;
         const note = pressOne(chord);
         if (note) notes.add(note);
       }
@@ -1761,7 +1813,7 @@
     return { pressed: sequence.join(' ') + (repeat > 1 ? ` x${repeat}` : ''), focus: describe(focusedTarget()), notes: Array.from(notes) };
   }
 
-  function type(p) {
+  async function type(p) {
     const text = String(p.text == null ? '' : p.text);
     if (!text) throw new Error('The type action needs non-empty "text".');
     focusElsewhere();
@@ -1775,19 +1827,22 @@
     }
 
     let inserted = 0;
-    let method = '';
+    let first = true;
     for (const ch of Array.from(text.replace(/\r\n?/g, '\n'))) {
+      if (!first) await nextTask();
+      first = false;
       if (ch === '\n') { pressOne('Enter'); inserted++; continue; }
       if (ch === '\t') { pressOne('Tab'); inserted++; continue; }
       const el = focusedTarget();
       const info = keyInfo(ch);
-      const allowed = keyEvent(el, 'keydown', info, noMods);
-      if (allowed) {
-        keyEvent(el, 'keypress', info, noMods);
-        const how = insertText(focusedTarget(), ch);
-        if (how) { inserted++; method = method || how; }
-      }
+      const before = contentOf(el);
+      // As in a browser: a page that cancels the key press has handled it, and nothing more is
+      // inserted. ProseMirror and TipTap type over a selection themselves this way.
+      if (keyEvent(el, 'keydown', info, noMods) && keyEvent(el, 'keypress', info, noMods)) insertText(focusedTarget(), ch);
       keyEvent(el.isConnected ? el : focusedTarget(), 'keyup', info, noMods);
+      // A letter counts once the field holds something new; an editor may take a moment to show it.
+      if (contentOf(el) === before) await nextTask();
+      if (contentOf(el) !== before) inserted++;
     }
     const target = focusedTarget();
     const accepts = isTextControl(start) || isEditable(start);
@@ -2220,17 +2275,26 @@
   globalThis.__cis = {
     version: VERSION,
     call(method, params) {
+      const done = (value) => {
+        const out = { ok: value === undefined ? null : value };
+        if (takeNavigationHint()) out.navigating = true;
+        return out;
+      };
+      const failed = (e) => {
+        if (e instanceof Elsewhere) return { cross: { token: e.token, x: e.x, y: e.y } };
+        return { __cisError: (e && e.message) || String(e) };
+      };
       try {
         const fn = methods[method];
         if (!fn) return { __cisError: `Unknown page method "${method}".` };
         navigationExpected = false;
         const value = fn(params || {});
-        const out = { ok: value === undefined ? null : value };
-        if (takeNavigationHint()) out.navigating = true;
-        return out;
+        // Typing gives the page a turn between keys, so those methods answer with a promise;
+        // Safari's executeScript waits for it.
+        if (value && typeof value.then === 'function') return value.then(done, failed);
+        return done(value);
       } catch (e) {
-        if (e instanceof Elsewhere) return { cross: { token: e.token, x: e.x, y: e.y } };
-        return { __cisError: (e && e.message) || String(e) };
+        return failed(e);
       }
     },
   };
