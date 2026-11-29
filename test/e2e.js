@@ -1150,6 +1150,13 @@ class Rig {
 
       const empty = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('cn').value" });
       check('a script that returns an empty string says so', !empty.isError && /"" \(an empty string\)/.test(empty.text), empty.text);
+      // Field notes, 29 Nov: long descriptions found nothing, a curly quote missed, a toast was gone before wait_for looked.
+      const wordy = await mcp.tool('find', { tabId: tab, query: 'davida404 comment and its replies, Reply button' });
+      check('a long description still lists the best partial match first', !wordy.isError && /(Closest|match)[^\n]*:\nref_\d+: button "Reply"/.test(wordy.text), wordy.text);
+      const stamp = await mcp.tool('find', { tabId: tab, query: 'post time link' });
+      check('a link that shows a time stamp is found as a "time link"', !stamp.isError && /:\nref_\d+: link "5h"/.test(stamp.text), stamp.text);
+      const curly = await mcp.tool('find', { tabId: tab, query: "What's new" });
+      check('a straight quote finds a curly one', !curly.isError && !/matches all of/.test(curly.text) && /What\u2019s new\?/.test(curly.text), curly.text);
     });
 
     await section('what real editors tripped on', async () => {
