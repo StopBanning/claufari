@@ -159,7 +159,10 @@
 
   async function availableText(client) {
     const tabs = await listTabs(client);
-    if (!tabs.length) return 'You have no tabs yet: call tabs_context with createIfEmpty, or tabs_create.';
+    if (!tabs.length) {
+      const cli = /^cli-/.test(String(client && client.id || ''));
+      return 'You have no tabs yet: call tabs_context with createIfEmpty, or tabs_create.' + (cli ? ' (A `claufari` command session\'s window closes 30 minutes after its last command; open a new one and navigate again.)' : '');
+    }
     return 'Your tabs: ' + tabs.map((t) => `${t.tabId} (${t.title || t.url || 'blank'})`).join(', ') + '.';
   }
 
