@@ -129,6 +129,13 @@
       return 'read';
     }
 
+    // What a site's own requests sent and got back may be shown only for a site Claude may act
+    // on, and never for one on the never-list: a payment or sign-in frame inside an allowed page
+    // stays out of it even with "Allow everything" on.
+    function dataAllowed(host, clientId) {
+      return !!host && !isNever(host) && mode(host, clientId) === 'full';
+    }
+
     async function grant(host, duration, clientIds) {
       if (!host) return;
       if (duration === 'always') {
@@ -202,7 +209,7 @@
       };
     }
 
-    return { load, mode, grant, keep, revoke, dropClient, isNever, addNever, removeNever, setFileGrants, setFileNever, setAllowAll, noteAsked, askers, summary };
+    return { load, mode, dataAllowed, grant, keep, revoke, dropClient, isNever, addNever, removeNever, setFileGrants, setFileNever, setAllowAll, noteAsked, askers, summary };
   }
 
   // A request to another site that was cancelled is nearly always an analytics ping cut short

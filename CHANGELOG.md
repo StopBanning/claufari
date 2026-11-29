@@ -4,9 +4,16 @@
 
 - **What the page's requests returned.** `read_network_requests` with `bodies: true` shows what
   the page's own scripts sent and got back (fetch and XMLHttpRequest), up to 4,000 characters
-  each, with credential-like values hidden in the page before anything reaches Claude. Only
-  on sites you allowed, and only in Claude's tabs. Useful when Claude helps debug a site.
-  Reads no more of a response than it shows, and the page gets exactly what it asked for.
+  each. Passwords, tokens, authorization headers, signed links, card numbers and the like are
+  hidden in the page the moment anything is kept. Only from frames on sites you allowed (never
+  a never-list site's frame, even with "Allow everything" on), and only in Claude's tabs.
+  Useful when Claude helps debug a site. A page Claude opens is recorded from its first
+  request, so the data it loads is there too, and so is a reply the page never read, such as
+  an error it only checked the status of. The page gets exactly what it asked for: bodies are
+  recorded as the page reads them, and a stream is never copied, so stopping one is instant.
+- **Stopping sharing a tab now leaves it as it was.** Before, a tab you had shared kept
+  answering its own `confirm()` dialogs "Cancel", and kept the layer that keeps pages
+  running, until it reloaded.
 - **Each action says what changed on the page.** After a click, a key press, typing or
   `form_input`, a few lines name what the page did: a dialog that opened (with its controls
   and references Claude can use at once) or closed, what the page announced, where the focus

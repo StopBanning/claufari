@@ -406,6 +406,16 @@
     }
   }
 
+  // When a tab stops being Claude's (the person stops sharing it), or starts being Claude's
+  // after it was the person's, the hook takes everything back out of every frame: dialog
+  // answers, the request recorder, staying alive. What it kept is forgotten.
+  async function releaseHook(tabId) {
+    const leave = () => { const h = window.__cisHook; if (h && typeof h.release === 'function') h.release(); return true; };
+    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: leave }); } catch (e) {
+      try { await B.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: leave }); } catch (e2) { /* a page Safari will not let us into has no hook either */ }
+    }
+  }
+
   // While Claude is in the middle of something that may load a new page, the hook is also
   // registered to run at the very start of new documents, ahead of the page's own scripts,
   // so timers a page starts immediately are kept alive too. It is registered only for those
@@ -1344,18 +1354,31 @@
     try { results = await B.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, world: 'MAIN', args: [needle, limit], func: ask }); } catch (e) {
       try { results = await B.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', args: [needle, limit], func: ask }); } catch (e2) { results = []; }
     }
+    // Which site each frame is on comes from Safari, never from the page.
+    const frameUrl = new Map([[0, tab.url]]);
+    try { for (const f of (await B.webNavigation.getAllFrames({ tabId: tab.id })) || []) if (f && typeof f.frameId === 'number') frameUrl.set(f.frameId, f.url); } catch (e) { /* the top frame only */ }
+    const lists = (Array.isArray(results) ? results : []).filter((item) => item && typeof item === 'object' && Array.isArray(item.result) && item.result.length);
     const entries = [];
-    for (const item of Array.isArray(results) ? results : []) {
-      const got = item && typeof item === 'object' && 'result' in item ? item.result : item;
-      if (Array.isArray(got)) entries.push(...got);
+    let withheld = 0;
+    for (const item of lists) {
+      // A frame Safari does not name is treated as a site nobody allowed.
+      const frameId = typeof item.frameId === 'number' ? item.frameId : (lists.length === 1 && results.length === 1 ? 0 : -1);
+      const ok = perms.dataAllowed(PERM.hostKey(frameUrl.get(frameId) || ''), client.id);
+      for (const e of item.result) {
+        if (!e || typeof e !== 'object' || typeof e.url !== 'string') continue;
+        if (!ok) { withheld++; continue; }
+        // A request the page made to a never-listed site is listed without what it carried.
+        const to = PERM.hostKey(e.url);
+        entries.push(to && perms.isNever(to) ? Object.assign({}, e, { sent: null, got: null, never: true }) : e);
+      }
     }
-    const allowed = (frameHost) => perms.mode(PERM.hostKey('http://' + frameHost), client.id) === 'full';
-    const shown = entries.filter((e) => e && allowed(e.host)).slice(-limit);
-    const withheld = entries.length - shown.length;
-    const head = 'What the page\'s own scripts sent and got back (fetch and XMLHttpRequest made since Claude started using the tab; credential-like values hidden):';
+    entries.sort((a, b) => (Number(a.time) || 0) - (Number(b.time) || 0));
+    const shown = entries.slice(-limit);
+    const head = 'What the page\'s own scripts sent and got back (fetch and XMLHttpRequest made since Claude started using the tab; credential-like values and card numbers hidden):';
+    const others = withheld ? `${withheld} from frames of sites the person has not allowed ${withheld === 1 ? 'is' : 'are'} not shown.` : '';
     if (!shown.length) {
-      if (withheld || perms.mode(host, client.id) !== 'full') return done(`Bodies are shown only on sites the person allowed for Claude, and ${host} is not one of them. Read the request list without bodies, or ask the person to allow the site.`);
-      return done(`${head}\n(none${needle ? ' matching' : ''} yet)`);
+      if (!perms.dataAllowed(host, client.id)) return done(`Bodies are shown only on sites the person allowed for Claude, and ${host} is not one of them. Read the request list without bodies, or ask the person to allow the site.`);
+      return done(`${head}\n(none${needle ? ' matching' : ''} recorded yet.${others ? ' ' + others : ''} Not seen: requests from workers or sendBeacon, and any made before Claude's recorder started on this page.)`);
     }
     const body = (label, b) => {
       if (!b) return null;
@@ -1363,11 +1386,13 @@
       return `  ${label}: ${b.text}${more}`;
     };
     const lines = [head];
+    if (entries.length > shown.length) lines.push(`(the last ${shown.length} of ${entries.length})`);
     for (const e of shown) {
       lines.push(`${e.method} ${e.url} \u2192 ${e.error ? 'FAILED ' + e.error : e.status == null ? 'pending' : e.status}${e.type ? ' ' + e.type.split(';')[0] : ''}${e.ms != null ? ' ' + e.ms + 'ms' : ''}${e.kind === 'xhr' ? ' (XMLHttpRequest)' : ''}`);
+      if (e.never) { lines.push('  (what it sent and got back is not shown: the site is on the never-list)'); continue; }
       for (const l of [body('sent', e.sent), body('got', e.got)]) if (l) lines.push(l);
     }
-    if (withheld) lines.push(`(${withheld} more from frames of sites the person has not allowed are not shown.)`);
+    if (others) lines.push(`(${others})`);
     return done(lines.join('\n'));
   }
 
@@ -2535,6 +2560,8 @@
       const tab = await tabOrNull(tabId);
       const host = tab ? PERM.hostKey(tab.url) : '';
       if (!host || perms.isNever(host)) return false;
+      // Nothing left from an earlier share comes along: what the person did since is theirs.
+      if (!ownerOf(tabId) && !state.shared.has(tabId)) await releaseHook(tabId);
       state.shared.add(tabId);
       // Sharing is the person's own click: Claude may act in this tab on the site it shows now.
       state.sharedHosts.set(tabId, host);
@@ -2546,7 +2573,7 @@
     unshare(tabId) {
       state.shared.delete(tabId);
       state.sharedHosts.delete(tabId);
-      if (!ownerOf(tabId)) { hideMarker(tabId); state.tabs.delete(tabId); }
+      if (!ownerOf(tabId)) { hideMarker(tabId); state.tabs.delete(tabId); releaseHook(tabId); }
       updateBadge();
     },
   };

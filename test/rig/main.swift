@@ -476,9 +476,21 @@ final class Rig: NSObject, WKWebExtensionControllerDelegate {
             emit(["event": "result", "id": id, "tabs": list, "windows": windows.count])
         case "open":
             let url = (cmd["url"] as? String).flatMap { URL(string: $0) }
+            if (cmd["window"] as? String) == "new" {
+                // A window of the person's own, opened behind the others: a tab in it is never Claude's.
+                let window = openWindow(urls: url.map { [$0] } ?? [], focus: false)
+                emit(["event": "result", "id": id, "tab": window.tabs.first?.serial ?? 0, "window": window.serial])
+                return
+            }
             let window = focused ?? openWindow(urls: [], focus: true)
             let tab = window.addTab(url: url, activate: (cmd["active"] as? Bool) ?? true)
             emit(["event": "result", "id": id, "tab": tab.serial])
+        case "close":
+            guard let tab = tab(cmd["tab"] as? Int), let window = tab.owner else {
+                emit(["event": "result", "id": id, "error": "no tab"]); return
+            }
+            if window.tabs.count == 1 { closeWindow(window) } else { window.closeTab(tab) }
+            emit(["event": "result", "id": id, "ok": true])
         case "eval":
             guard let tab = tab(cmd["tab"] as? Int), let js = cmd["js"] as? String else {
                 emit(["event": "result", "id": id, "error": "no tab or js"]); return

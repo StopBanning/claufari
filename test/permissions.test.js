@@ -138,6 +138,21 @@ test('allow everything lifts read-only but not the never-list', async () => {
   assert.equal(again.mode('anything.test', 'c1'), 'read');
 });
 
+test('request bodies: only for allowed sites, and never for the never-list, even with allow everything', async () => {
+  const store = make();
+  await store.load();
+  assert.equal(store.dataAllowed('shop.test', 'c1'), false);
+  await store.grant('shop.test', 'once', ['c1']);
+  assert.equal(store.dataAllowed('shop.test', 'c1'), true);
+  assert.equal(store.dataAllowed('shop.test', 'c2'), false);
+  await store.setAllowAll(true);
+  assert.equal(store.dataAllowed('anything.test', 'c2'), true);
+  assert.equal(store.mode('www.paypal.com', 'c1'), 'full');
+  assert.equal(store.dataAllowed('www.paypal.com', 'c1'), false);
+  assert.equal(store.dataAllowed('accounts.google.com', 'c1'), false);
+  assert.equal(store.dataAllowed('', 'c1'), false);
+});
+
 test('grants from the settings file are exact hosts and vanish when the list changes', async () => {
   const store = make();
   await store.load();

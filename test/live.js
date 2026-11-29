@@ -277,6 +277,18 @@ class Mcp {
       await sleep(300);
       const data = await mcp.tool('read_network_requests', { tabId: tab, bodies: true, urlPattern: '/api/data' });
       check('what a request returned is shown, with secrets hidden', /got: .*"name":"Ada"/.test(data.text) && /"token":"\[hidden\]"/.test(data.text) && !/eyJhbGciOiJIUzI1NiJ9/.test(data.text), data.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Stop a slow reply' });
+      let said = '';
+      for (let i = 0; i < 25 && !/stopped/.test(said); i++) { await sleep(200); said = String(await js(tab, "document.getElementById('out').textContent")); }
+      check('the page stops a reply that never ends at once, with Claufari listening', /slow reply stopped in \d+ ms/.test(said) && Number(said.match(/(\d+) ms/)[1]) < 300, said);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Get declined' });
+      await sleep(500);
+      const declined = await mcp.tool('read_network_requests', { tabId: tab, bodies: true, urlPattern: '/api/declined' });
+      check('a reply the page never read is recorded, with the card number in it hidden', /got: \{"error":"card declined","card":"\[hidden\]"\}/.test(declined.text), declined.text);
+      await mcp.tool('navigate', { tabId: tab, url: U('/network.html?auto=1') });
+      await sleep(400);
+      const atLoad = await mcp.tool('read_network_requests', { tabId: tab, bodies: true, urlPattern: '/api/data' });
+      check('a request the page made while it was loading is shown', /got: .*"name":"Ada"/.test(atLoad.text), atLoad.text);
     });
 
     await section('stays alive in the background', async () => {

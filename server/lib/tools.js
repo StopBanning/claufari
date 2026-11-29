@@ -160,7 +160,7 @@ const TOOLS = [
   },
   {
     name: 'read_network_requests',
-    description: 'Network requests a tab made since you started using it: method, URL, type, status and failures. With bodies: true, instead what the page\'s own scripts sent and got back (fetch and XMLHttpRequest), up to 4,000 characters each, with credential-like values hidden; shown only on sites the person allowed. Headers are not recorded.',
+    description: 'Network requests a tab made since you started using it: method, URL, type, status and failures. With bodies: true, instead what the page\'s own scripts sent and got back (fetch and XMLHttpRequest, from the first request of a page you opened), up to 4,000 characters each, with credential-like values and card numbers hidden; shown only from frames on sites the person allowed. Headers are not recorded, and endless streams are listed but not read.',
     inputSchema: {
       type: 'object',
       properties: {

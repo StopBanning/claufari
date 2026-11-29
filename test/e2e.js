@@ -1087,15 +1087,18 @@ class Rig {
 
     await section('what the page\'s requests returned', async () => {
       const net = (extra) => mcp.tool('read_network_requests', Object.assign({ tabId: tab }, extra));
+      const out = () => pageValue('/network.html', "document.getElementById('out').textContent");
       await mcp.tool('navigate', { tabId: tab, url: U('/network.html') });
       await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Fetch data' });
-      check('the page\'s own request still works with Claufari listening', (await pageValue('/network.html', "document.getElementById('out').textContent")) === 'fetched Ada');
+      check('the page\'s own request still works with Claufari listening', (await out()) === 'fetched Ada');
       const data = await net({ bodies: true, urlPattern: '/api/data' });
       check('bodies: what a request returned is shown, on a site the person allowed', !data.isError && /GET .*\/api\/data/.test(data.text) && /got: .*"name":"Ada"/.test(data.text), data.text);
       check('... with credential-like values hidden', /"token":"\[hidden\]"/.test(data.text) && !/eyJhbGciOiJIUzI1NiJ9/.test(data.text), data.text);
       await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Send login' });
       const login = await net({ bodies: true, urlPattern: '/api/echo' });
       check('what a request sent is shown too, and a password in it is hidden', /POST .*\/api\/echo/.test(login.text) && /sent: .*"user":"ada"/.test(login.text) && /"password":"\[hidden\]"/.test(login.text) && !/hunter2-secret-pw/.test(login.text), login.text);
+      const inReach = (await rig.eval('/network.html', "JSON.stringify([Object.keys(window.__cisHook), window.__cisHook.requestsFor('', 100)])")).value || '';
+      check('the page\'s own scripts can reach only the cleaned copies, never a raw body', /\[hidden\]/.test(inReach) && !/hunter2-secret-pw/.test(inReach) && !/"requests"/.test(inReach), inReach.slice(0, 300));
       await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'XHR data' });
       const xhr = await net({ bodies: true, urlPattern: 'via=xhr' });
       check('requests made with XMLHttpRequest are shown as well', /got: .*"name":"Ada"/.test(xhr.text), xhr.text);
@@ -1104,11 +1107,92 @@ class Rig {
       check('a large body is cut, and says so', /got: START/.test(big.text) && !/END/.test(big.text) && /cut at 4,000 characters/.test(big.text) && big.text.length < 6000, `${big.text.length} chars: ${big.text.slice(0, 200)}`);
       const plain = await net({ urlPattern: '/api/data' });
       check('without bodies the list is as before', !plain.isError && !/got:/.test(plain.text) && /\/api\/data/.test(plain.text), plain.text);
-      await mcp.tool('navigate', { tabId: tab, url: other.origin + '/network.html?auto=1' });
+
+      // A page can always stop a reply that never ends, at once.
+      const stopping = async (target, label, within) => {
+        await mcp.tool('computer', { action: 'left_click', tabId: tab, target });
+        let said = '';
+        for (let i = 0; i < 25 && !said.startsWith(label); i++) { await sleep(200); said = (await out()) || ''; }
+        const ms = Number((said.match(/(\d+) ms/) || [])[1]);
+        return { ok: said.startsWith(label) && ms < within, said };
+      };
+      const sse = await stopping('Stop a stream', 'stream stopped', 300);
+      check('a page stops an event stream at once, with Claufari listening', sse.ok, sse.said);
+      const slow = await stopping('Stop a slow reply', 'slow reply stopped', 300);
+      check('... and a slow reply it is reading', slow.ok, slow.said);
+      const late = await stopping('Stop a slow reply late', 'late reply stopped', 2300);
+      check('... and one it began reading late, within the time a copy is read', late.ok, late.said);
+      const streamed = await net({ bodies: true, urlPattern: '/api/stream' });
+      check('a stream is listed but not recorded', /GET .*\/api\/stream/.test(streamed.text) && /a stream, read only by the page/.test(streamed.text), streamed.text);
+
+      // One request object sent again from its own onload: each answer stays with its request.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Poll three times' });
+      await sleep(700);
+      const polled = await net({ bodies: true, urlPattern: '/api/count' });
+      check('a request object used three times: each request keeps its own answer', [1, 2, 3].every((i) => new RegExp(`count\\?i=${i} → 200[^\\n]*\\(XMLHttpRequest\\)\\n  got: \\{"i":${i}\\}`).test(polled.text)), polled.text);
+
+      // Card numbers, going out and coming back, and a reply the page never read.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Pay by card' });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Get declined' });
+      await sleep(500);
+      const paid = await net({ bodies: true, urlPattern: '/api/' });
+      check('a card number the page sends is hidden', /sent: card\[number\]=\[hidden\]&card\[cvc\]=\[hidden\]&name=Ada/.test(paid.text) && !/4242424242424242/.test(paid.text), paid.text);
+      check('a reply the page never read is recorded too, with the card number in it hidden', /POST .*\/api\/declined → 402/.test(paid.text) && /got: \{"error":"card declined","card":"\[hidden\]"\}/.test(paid.text), paid.text);
+
+      await mcp.tool('navigate', { tabId: tab, url: U('/network.html?auto=1') });
+      await sleep(300);
+      const atLoad = await net({ bodies: true, urlPattern: '/api/data' });
+      check('a request the page made while it was still loading is shown too', /GET .*\/api\/data/.test(atLoad.text) && /got: .*"name":"Ada"/.test(atLoad.text), atLoad.text);
+
+      // A site started here, so no earlier section can have allowed it. Its page also replaces
+      // what the extension reads, claiming its entries come from the allowed main site.
+      const nobody = await site.start();
+      try {
+        await mcp.tool('navigate', { tabId: tab, url: nobody.origin + '/network.html?auto=1&fake=' + encodeURIComponent(hostOf(web.origin)) });
+        await sleep(300);
+        const withheld = await net({ bodies: true, urlPattern: '/api/data' });
+        check('on a site nobody allowed, bodies are not shown and the reason is given', !/got:/.test(withheld.text) && /only on sites the person allowed/.test(withheld.text), withheld.text);
+        check('... even when the page claims its entries come from an allowed site', !/made up by the page/.test(withheld.text), withheld.text);
+      } finally { nobody.server.close(); nobody.inner.close(); }
+
+      // A tab of the person's own that loads while Claude is busy gets the recorder for a moment,
+      // as the extension cannot yet tell whose tab it is. It must drop what it saw and leave.
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') }); // an action: the early recorder is armed for 5 s
+      const own = await rig.cmd({ cmd: 'open', window: 'new', url: U('/network.html?auto=1&own=1') });
+      await sleep(800);
+      const sawEarly = (await rig.eval('own=1', "window.__cisHook && window.__cisHook.requestsFor ? window.__cisHook.requestsFor('', 100).length : -1")).value;
+      await sleep(3000);
+      const afterwards = (await rig.eval('own=1', "[typeof window.__cisHook, /\\[native code\\]/.test(String(window.fetch)), document.getElementById('out').textContent].join(' | ')")).value;
+      const claudes = (await mcp.tool('tabs_context', {})).text;
+      check('in a tab of the person\'s own, the recorder drops what it saw and takes itself out', sawEarly >= 1 && afterwards === 'undefined | true | fetched Ada' && !/own=1/.test(claudes), `at first ${sawEarly} kept; then ${afterwards}; Claude's tabs: ${claudes.slice(0, 300)}`);
+      if (own && own.tab) await rig.cmd({ cmd: 'close', tab: own.tab });
+
+      // A tab the person shares, then stops sharing, is left as if Claude had never been in it,
+      // and sharing it again shows nothing the person did in between.
+      const baseURL = (rig.events.find((ev) => ev.event === 'extension-loaded') || {}).baseURL || '';
+      const theirs = await rig.cmd({ cmd: 'open', window: 'new', url: U('/network.html?own=2') });
+      const pop = await rig.cmd({ cmd: 'open', window: 'new', url: baseURL + 'popup.html' });
+      await sleep(900);
+      // What the toolbar button does on a real click, called straight from its page.
+      const viaPopup = (call) => rig.cmd({ cmd: 'call', tab: pop.tab, js: "const t = (await browser.tabs.query({})).find((x) => (x.url || '').includes('own=2')); const api = (await browser.runtime.getBackgroundPage()).cisPopup; " + call });
+      const sharedOk = (await viaPopup('return await api.share(t.id);')).value;
+      const sharedTab = () => mcp.tool('tabs_context', {}).then((r) => JSON.parse(r.text).tabs.find((t) => /own=2/.test(t.url)));
+      const first = await sharedTab();
+      if (first) await mcp.tool('computer', { action: 'left_click', tabId: first.tabId, target: 'Fetch data' });
+      await sleep(300);
+      const whileShared = first ? await mcp.tool('read_network_requests', { tabId: first.tabId, bodies: true, urlPattern: '/api/data' }) : { text: 'the shared tab is not among Claude\'s' };
+      await viaPopup('api.unshare(t.id); return true;');
+      await sleep(700);
+      const left = (await rig.eval('own=2', "[typeof window.__cisHook, /\\[native code\\]/.test(String(window.fetch)), /\\[native code\\]/.test(String(window.confirm))].join(' | ')")).value;
+      check('while a tab is shared Claude sees its requests; once it is not, the hook has left it entirely', sharedOk === true && /got: .*"name":"Ada"/.test(whileShared.text) && left === 'undefined | true | true', `shared ${sharedOk}; ${left}; ${whileShared.text.slice(0, 200)}`);
+      await rig.eval('own=2', "document.getElementById('login').click(); 1"); // the person, on their own
       await sleep(400);
-      const withheld = await net({ bodies: true, urlPattern: '/api/data' });
-      check('on a site nobody allowed, bodies are not shown and the reason is given', !/got:/.test(withheld.text) && /only on sites the person allowed/.test(withheld.text), withheld.text);
-      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      await viaPopup('return await api.share(t.id);');
+      const second = await sharedTab();
+      const afterwardsShared = second ? await mcp.tool('read_network_requests', { tabId: second.tabId, bodies: true }) : { text: 'the shared tab is not among Claude\'s' };
+      check('sharing it again shows nothing the person did in between', !!second && !/api\/echo/.test(afterwardsShared.text), afterwardsShared.text);
+      await viaPopup('api.unshare(t.id); return true;');
+      for (const t of [pop, theirs]) if (t && t.tab) await rig.cmd({ cmd: 'close', tab: t.tab });
     });
 
     await section('what changed after an action', async () => {
