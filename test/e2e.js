@@ -1144,6 +1144,11 @@ class Rig {
       await sleep(200);
       const moved = await value("document.getElementById('physOut').textContent");
       check('a drag reaches a game that reads the mouse once per frame', !phys.isError && moved === 'box at 230', `${phys.text} | ${moved}`);
+      // Safari tools benchmark (29 Nov): block stack needs the block held above a line, not let go on arrival.
+      const holdDrag = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_coordinate: [Math.round(b2.left + 230), Math.round(b2.top + 60)], coordinate: [Math.round(b2.left + 120), Math.round(b2.top + 60)], hold: 0.8 });
+      await sleep(200);
+      const heldFor = Number((await value("document.getElementById('physHeld').textContent")).replace('held ', ''));
+      check('a drag can hold at the end before letting go', !holdDrag.isError && heldFor >= 700 && /held \d+\.\d s before release/.test(holdDrag.text), `${holdDrag.text} | held ${heldFor} ms`);
       const noEnd = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_ref: refs[0] });
       check('... and says what is missing when an end is not given', noEnd.isError && /needs where it starts .* and where it ends/.test(noEnd.text), noEnd.text);
 

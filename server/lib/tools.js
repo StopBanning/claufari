@@ -79,6 +79,7 @@ const TOOLS = [
         start_coordinate: { ...coordinate, description: 'Where a drag starts.' },
         start_ref: { type: 'string', description: 'For left_click_drag: the element the drag starts on, as a ref.' },
         start_target: { type: 'string', description: 'For left_click_drag: the element the drag starts on, described in words.' },
+        hold: { type: 'number', minimum: 0, maximum: 10, description: 'For left_click_drag: seconds to keep the button pressed at the end before releasing, for pages that must see an item held in place (physics games, long-press drop targets). Default 0.' },
         region: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4, description: 'For zoom: [x0, y0, x1, y1] in screenshot pixels.' },
         duration: { type: 'number', minimum: 0, maximum: 10, description: 'Seconds, for wait.' },
         repeat: { type: 'number', minimum: 1, maximum: 100, description: 'For key: how many times to press.' },
