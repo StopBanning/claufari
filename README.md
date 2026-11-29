@@ -123,7 +123,12 @@ Claufari took 31 tool calls to Chrome's 50. Chrome went first, so the Claufari r
 learned the pages; the numbers are in [docs/benchmark](docs/benchmark/results-2026-11-29.md).
 A blind rerun on 30 tasks nobody on the project picked, driven and graded by sessions that did
 not know which tool was which, came out even: 30 of 30 each
-([results](docs/benchmark/results-2026-11-29-blind.md)).
+([results](docs/benchmark/results-2026-11-29-blind.md)). On 30 hands-on tasks (drags, sliders,
+timed clicks, canvas games) Chrome passed 29 and Claufari 27
+([round two](docs/benchmark/results-2026-11-29-round2.md)). Against the other Safari tools
+(Apple's safaridriver, safari-mcp, MCPSafari) on the same tasks, all four came out about even:
+26 to 29 on the first try, 28 or 29 after reruns, with no significant difference
+([results](docs/benchmark/results-2026-11-29-safari-tools.md)).
 
 ## You stay in charge
 

@@ -1,0 +1,2 @@
+Grader labels, drawn at random and revealed after grading:
+A = MCPSafari, B = safaridriver, C = Claufari, D = safari-mcp
