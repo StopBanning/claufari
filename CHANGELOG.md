@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Each action says what changed on the page.** After a click, a key press, typing or
+  `form_input`, a few lines name what the page did: a dialog that opened (with its controls
+  and references Claude can use at once) or closed, what the page announced, where the focus
+  went, a menu that opened, an expanded control, new controls (with references), new or
+  changed text, a control that is gone, or a field marked invalid. Claude no longer has to
+  read the page again just to find out. No lines does not mean nothing happened: field values,
+  shadow roots and frames are not watched, so Claufari never claims that nothing changed.
+  Only changed nodes are examined; Claufari's own marks, text typed into the focused field and
+  redraws of unchanged text are not news. A review before merging found six faults in the
+  first version, all fixed with checks. See
+  [docs/design/change-notes.md](docs/design/change-notes.md).
 - **Typing works in the popular web editors.** A typing pass over seven of them in real
   Safari (type, Enter, more text, Backspace, undo) found three faults, now fixed; all seven
   pass: CodeMirror, ProseMirror, TipTap, Quill, Lexical, Slate and Monaco.

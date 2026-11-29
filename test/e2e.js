@@ -1085,6 +1085,65 @@ class Rig {
       check('a click on a text box under the page\'s own drawing gives it the focus, so typing reaches it', !hidden.isError && (await value("document.getElementById('monta').value")) === 'code', `${hidden.text} | box holds ${JSON.stringify(await value("document.getElementById('monta').value"))}`);
     });
 
+    await section('what changed after an action', async () => {
+      const value = (expr) => pageValue('/changes.html', expr);
+      await mcp.tool('navigate', { tabId: tab, url: U('/changes.html') });
+      const click = (words) => mcp.tool('computer', { action: 'left_click', tabId: tab, target: words });
+      const refIn = (text, re) => { const m = re.exec(text); return m ? m[1] : null; };
+
+      const opened = await click('Open dialog');
+      check('a dialog that opens is named, with its controls and their references', /A dialog opened: "Sign in"/.test(opened.text) && /textbox "Email" \[ref_\d+\]/.test(opened.text) && /button "Continue" \[ref_\d+\]/.test(opened.text), opened.text);
+      const go = refIn(opened.text, /button "Continue" \[(ref_\d+)\]/);
+      const closed = go ? await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: go }) : { text: 'no ref', isError: true };
+      check('... the reference works without reading the page again, and the closing is said', !closed.isError && (await value("document.getElementById('dialog').hidden")) === true && /The dialog "Sign in" closed/.test(closed.text), closed.text);
+
+      const saved = await click('Save');
+      check('what the page announces is said', /The page announced: "Saved"/.test(saved.text), saved.text);
+
+      const menu = await click('Menu');
+      check('an expanded control and the menu it opened are said, with the first items', /Expanded: button "Menu"/.test(menu.text) && /A menu opened: menuitem "Profile"/.test(menu.text), menu.text);
+
+      const gone = await click('Remove me');
+      check('a control that disappears is said', /Gone: button "Remove me"/.test(gone.text), gone.text);
+
+      const moved = await click('Focus email');
+      check('focus that the page moves elsewhere is said, with the reference', /Focus moved to textbox "Email address" \[ref_\d+\]/.test(moved.text), moved.text);
+
+      const added = await click('Add items');
+      check('new text is said', /New text: "Item 1", "Item 2", "Item 3"/.test(added.text), added.text);
+
+      const newButton = await click('Add a button');
+      check('a new control is named with its reference, not as text', /New: button "Delete" \[ref_\d+\]/.test(newButton.text) && !/New text: "Delete"/.test(newButton.text), newButton.text);
+      const delRef = refIn(newButton.text, /New: button "Delete" \[(ref_\d+)\]/);
+      const deleted = delRef ? await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: delRef }) : { text: 'no ref', isError: true };
+      check('... and that reference works straight away', !deleted.isError && /Gone: button "Delete"/.test(deleted.text), deleted.text);
+
+      const nothing = await click('Do nothing');
+      check('a click that changes nothing claims nothing (field values, shadow roots and frames are not watched)', !/What changed|Nothing on the page changed/.test(nothing.text), nothing.text);
+
+      // From the review of this feature.
+      const cards = await click('Redraw cards');
+      check('cards drawn again unchanged are not news, even in upper case', !/New text/.test(cards.text), cards.text);
+      const hint = await click('Check email');
+      check('text changed in place is said', /New text: "That email is already registered"/.test(hint.text), hint.text);
+      const log = await click('Log message');
+      check('a long live log is quoted by what was added, not its start', /The page announced: "New message arrived"/.test(log.text) && !/Old message 0/.test(log.text), log.text);
+      const modal = await click('Open modal');
+      check('a modal that hides the rest of the page from screen readers does not "close" what is still on screen', /A dialog opened: "Confirm"/.test(modal.text) && !/The dialog "Chat" closed/.test(modal.text), modal.text);
+      const failed = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: 'ref_99999' });
+      const after = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "const p = document.createElement('p'); p.textContent = 'Added by a script'; document.body.appendChild(p); 1" });
+      check('a failed action leaves no watcher behind (no stale lines later)', failed.isError && !/What changed/.test(after.text), `${failed.text} | ${after.text}`);
+      const route = await click('Go to route two');
+      check('a single-page app changing its address is still described', /The (page navigated|address changed) to .*route=2/.test(route.text) && /New text: "Route two"/.test(route.text), route.text);
+
+      const redrawn = await click('Refresh list');
+      check('text drawn again unchanged is not news', !/New text/.test(redrawn.text) && !/Nothing on the page changed/.test(redrawn.text), redrawn.text);
+
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Notes' });
+      const typed = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'hello' });
+      check('typing into a field is not reported as a change', !/What changed|New text|Nothing on the page changed/.test(typed.text), typed.text);
+    });
+
     await section('the approval panel and the visible pointer', async () => {
       // The pointer overlay: where Claude clicked or hovered is shown to whoever is watching.
       await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });

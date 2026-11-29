@@ -1265,6 +1265,7 @@
 
   function click(p) {
     const target = resolveTarget(p);
+    actionTarget = new WeakRef(target.refEl);
     const mods = parseModifiers(p.modifiers);
     const button = p.button === 'right' ? 2 : p.button === 'middle' ? 1 : 0;
     const buttons = button === 2 ? 2 : button === 1 ? 4 : 1;
@@ -1349,6 +1350,7 @@
 
   function hover(p) {
     const target = resolveTarget(p);
+    actionTarget = new WeakRef(target.refEl);
     hoverTo(target.el, target.x, target.y, parseModifiers(p.modifiers));
     return {
       target: describe(target.refEl), x: Math.round(target.topX), y: Math.round(target.topY),
@@ -1801,6 +1803,7 @@
     if (!sequence.length) throw new Error('The key action needs "text": a key or chord such as "Enter" or "cmd+a".');
     const repeat = Math.max(1, Math.min(Number(p.repeat) || 1, 100));
     const notes = new Set();
+    actionTarget = new WeakRef(focusedTarget());
     let first = true;
     for (let r = 0; r < repeat; r++) {
       for (const chord of sequence) {
@@ -1818,6 +1821,7 @@
     if (!text) throw new Error('The type action needs non-empty "text".');
     focusElsewhere();
     const start = focusedTarget();
+    actionTarget = new WeakRef(start);
     const noMods = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
     const notes = [];
 
@@ -1916,6 +1920,7 @@
 
   function formInput(p) {
     const el = elementFor(p.ref);
+    actionTarget = new WeakRef(el);
     const win = winOf(el);
     const value = p.value;
     const tag = el.localName;
@@ -2243,6 +2248,184 @@
     return { target: describe(el), x: box.x, y: box.y, w: box.w, h: box.h, visible: inViewport(box) };
   }
 
+  // ---- what changed after an action (docs/design/change-notes.md)
+  // Right before an action the background page asks the top frame to watch; after the page has
+  // settled it asks for a few lines naming what changed, with references for new controls. It
+  // never claims that nothing changed: field values, shadow roots and frames are not watched.
+  const POPUP_SELECTOR = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+  const LIVE_SELECTOR = '[role="alert"], [role="status"], [aria-live]:not([aria-live="off"])';
+  let watch = null;
+  let actionTarget = null; // WeakRef of the element the action was aimed at
+
+  const ownNode = (n) => !!(overlay.host && (n === overlay.host || overlay.host.contains(n)));
+  // On screen as a person sees it. aria-hidden and inert hide things from assistive technology,
+  // not from the eye: a modal sets them on the rest of the page, which stays in view.
+  function isShown(el) {
+    if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+    if (!el.getClientRects().length) return false;
+    return winOf(el).getComputedStyle(el).visibility !== 'hidden';
+  }
+  // Text as shown, for quoting; plain text for telling a redraw from new text, since innerText
+  // applies text-transform and line breaks and a removed node has no layout.
+  const shownText = (n) => collapse(n.nodeType === 1 ? (n.innerText || n.textContent || '') : (n.textContent || ''));
+  const plainText = (n) => collapse(n.textContent || '');
+
+  function stopWatching() {
+    if (watch) watch.observer.disconnect();
+    watch = null;
+  }
+
+  function watchChanges() {
+    stopWatching();
+    const doc = document;
+    const w = {
+      popups: new Set(Array.from(doc.querySelectorAll(POPUP_SELECTOR)).filter(isShown)),
+      live: new Map(Array.from(doc.querySelectorAll(LIVE_SELECTOR), (el) => [el, plainText(el)])),
+      expanded: new Map(Array.from(doc.querySelectorAll('[aria-expanded]'), (el) => [el, el.getAttribute('aria-expanded')])),
+      invalid: new Set(doc.querySelectorAll('[aria-invalid="true"]')),
+      focus: deepActive(doc),
+      added: new Set(),
+      removed: [],
+      edited: new Map(), // text node -> its text before the action
+    };
+    // Bounded, however busy the page is.
+    w.take = (list) => {
+      for (const m of list) {
+        if (ownNode(m.target)) continue;
+        if (m.type === 'characterData') {
+          if (!w.edited.has(m.target) && w.edited.size < 2000) w.edited.set(m.target, m.oldValue || '');
+          continue;
+        }
+        for (const n of m.addedNodes) if (w.added.size < 5000) w.added.add(n);
+        for (const n of m.removedNodes) if (w.removed.length < 5000) w.removed.push(n);
+      }
+    };
+    w.observer = new MutationObserver(w.take);
+    w.observer.observe(doc.documentElement, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+    watch = w;
+    actionTarget = null;
+    return { watching: true };
+  }
+
+  // The action failed: stop watching without a summary.
+  function unwatch() {
+    stopWatching();
+    return { stopped: true };
+  }
+
+  function changes(p) {
+    const w = watch;
+    if (!w) return { lines: [] };
+    w.take(w.observer.takeRecords());
+    stopWatching();
+    const doc = document;
+    const lines = [];
+    const say = (s) => { if (lines.length < 6) lines.push(clip(s, 220)); };
+    const withRef = (el) => `${describe(el)} [${refFor(el)}]`;
+    const target = actionTarget && actionTarget.deref();
+    const focusNow = deepActive(doc);
+    // Text typed into the field that has the focus is not news.
+    const typedInto = p.typing && focusNow && focusNow !== doc.body ? (isEditable(focusNow) ? editableRoot(focusNow) : focusNow) : null;
+    const inside = (root, n) => !!root && (root === n || containsComposed(root, n));
+
+    // Only the outermost of the added nodes: one inside another is part of it.
+    const tops = [];
+    for (const n of w.added) {
+      if (tops.length >= 300) break;
+      if (!n.isConnected || ownNode(n)) continue;
+      let nested = false;
+      for (let a = n.parentNode; a; a = a.parentNode) if (w.added.has(a)) { nested = true; break; }
+      if (!nested) tops.push(n);
+    }
+
+    const popupsNow = Array.from(doc.querySelectorAll(POPUP_SELECTOR)).filter(isShown);
+    const opened = popupsNow.filter((el) => !w.popups.has(el) && !popupsNow.some((o) => o !== el && containsComposed(o, el) && !w.popups.has(o)));
+    for (const el of opened) {
+      const role = roleOf(el) || (el.localName === 'dialog' ? 'dialog' : '');
+      const heading = el.querySelector('h1, h2, h3, legend');
+      const name = ariaName(el) || (heading ? shownText(heading) : '');
+      const kind = role === 'alertdialog' ? 'An alert dialog' : role === 'menu' ? 'A menu' : role === 'listbox' ? 'A list' : 'A dialog';
+      const controls = Array.from(el.querySelectorAll('*')).filter((c) => INTERACTIVE_ROLES.has(roleOf(c)) && isShown(c)).slice(0, role === 'menu' || role === 'listbox' ? 3 : 4);
+      const list = controls.map(withRef).join(', ');
+      if (role === 'menu' || role === 'listbox') say(`${kind} opened` + (list ? `: ${list}` : ''));
+      else say(`${kind} opened` + (name ? `: "${clip(name, 60)}"` : '') + (list ? `, with ${list}` : ''));
+    }
+    for (const el of w.popups) {
+      if (isShown(el)) continue;
+      const role = roleOf(el);
+      if (role === 'menu' || role === 'listbox') continue; // a menu closing after a choice is not news
+      const name = ariaName(el);
+      say(`The dialog${name ? ` "${clip(name, 60)}"` : ''} closed.`);
+    }
+    for (const el of doc.querySelectorAll(LIVE_SELECTOR)) {
+      if (!isShown(el) || inside(typedInto, el)) continue;
+      const before = w.live.has(el) ? w.live.get(el) : '';
+      const now = plainText(el);
+      if (!now || now === before) continue;
+      // What was added, not the start of a long log.
+      const addedHere = tops.filter((n) => el.contains(n)).map(plainText).filter(Boolean).join(' ');
+      const news = addedHere || (before && now.startsWith(before) ? now.slice(before.length) : now);
+      if (collapse(news)) say(`The page announced: "${clip(collapse(news), 140)}"`);
+    }
+    if (focusNow && focusNow !== w.focus && focusNow !== doc.body && focusNow !== doc.documentElement && !inside(target, focusNow) && !opened.some((o) => containsComposed(o, focusNow))) {
+      say(`Focus moved to ${withRef(focusNow)}`);
+    }
+    for (const [el, was] of w.expanded) {
+      const now = el.isConnected ? el.getAttribute('aria-expanded') : null;
+      if (now && now !== was) say(`${now === 'true' ? 'Expanded' : 'Collapsed'}: ${describe(el)}`);
+    }
+    for (const el of doc.querySelectorAll('[aria-invalid="true"]')) if (!w.invalid.has(el) && isShown(el)) say(`Marked invalid: ${describe(el)}`);
+
+    // New text, new controls, and controls that are gone. Text removed and added again
+    // unchanged is a redraw.
+    const removedText = new Set();
+    const removedControls = [];
+    let budget = 3000; // a page that redraws thousands of nodes costs no more than this
+    for (const n of w.removed) {
+      if (budget <= 0) break;
+      if (n.isConnected || ownNode(n)) continue;
+      const t = plainText(n);
+      if (t) removedText.add(t);
+      if (n.nodeType === 1) {
+        for (const c of [n].concat(Array.from(n.querySelectorAll('*')))) {
+          if (--budget <= 0) break;
+          if (INTERACTIVE_ROLES.has(roleOf(c))) removedControls.push(describe(c));
+          const ct = plainText(c);
+          if (ct) removedText.add(ct);
+        }
+      }
+    }
+    const fresh = [];
+    const newControls = [];
+    const addedControls = new Set();
+    const quiet = (el) => !el || !isShown(el) || inside(typedInto, el) || /^(script|style|noscript|template)$/i.test(el.localName) ||
+      opened.some((o) => o === el || containsComposed(o, el)) || !!el.closest(LIVE_SELECTOR);
+    for (const n of tops) {
+      const el = n.nodeType === 1 ? n : n.parentElement;
+      if (quiet(el)) continue;
+      const controls = n.nodeType === 1 ? [n].concat(Array.from(n.querySelectorAll('*'))).filter((c) => INTERACTIVE_ROLES.has(roleOf(c))) : [];
+      for (const c of controls) addedControls.add(describe(c));
+      const plain = plainText(n);
+      if (plain.length < 2 || removedText.has(plain)) continue; // nothing to say, or drawn again unchanged
+      // New controls come with references; their names are not repeated as new text.
+      for (const c of controls) if (newControls.length < 4 && isShown(c)) newControls.push(c);
+      const shown = shownText(n);
+      if (shown && shown !== collapse(controls.map(shownText).join(' '))) fresh.push(`"${clip(shown, 60)}"`);
+    }
+    // Text changed in place, as frameworks do it ("Enter your email" becoming an error message).
+    for (const [node, before] of w.edited) {
+      const el = node.parentElement;
+      if (!node.isConnected || quiet(el) || ownNode(el) || tops.some((t) => t === el || (t.nodeType === 1 && t.contains(el)))) continue;
+      const now = collapse(node.nodeValue || '');
+      if (now.length >= 2 && now !== collapse(before)) fresh.push(`"${clip(now, 60)}"`);
+    }
+    if (newControls.length) say(`New: ${newControls.map(withRef).join(', ')}`);
+    if (fresh.length) say(`New text: ${fresh.slice(0, 3).join(', ')}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ''}`);
+    const gone = removedControls.filter((d) => !addedControls.has(d));
+    for (const d of Array.from(new Set(gone)).slice(0, 2)) say(`Gone: ${d}`);
+    return { lines };
+  }
+
   // ---- waiting
   // The background page asks these two repeatedly to learn when a page has gone quiet or
   // when some text has shown up. The waiting itself happens there, because Safari throttles
@@ -2270,7 +2453,7 @@
   }
 
   const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor,
-    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput, pointerShow };
+    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
 
   globalThis.__cis = {
     version: VERSION,

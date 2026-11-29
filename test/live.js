@@ -259,6 +259,17 @@ class Mcp {
       console.log(`      scroll ${times.scroll.join(', ')} ms; hover ${times.hover.join(', ')} ms; click ${times.click.join(', ')} ms`);
     });
 
+    // The lines that say what an action changed, in real Safari (the harness checks every kind).
+    await section('what changed after an action', async () => {
+      await mcp.tool('navigate', { tabId: tab, url: U('/changes.html') });
+      const opened = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Open dialog' });
+      check('a dialog that opens is named, with references to its controls', /A dialog opened: "Sign in", with textbox "Email" \[ref_\d+\], button "Continue" \[ref_\d+\]/.test(opened.text), opened.text);
+      const saved = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Save' });
+      check('what the page announces is said', /The page announced: "Saved"/.test(saved.text), saved.text);
+      const nothing = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Do nothing' });
+      check('a click that changes nothing claims nothing', !/What changed|Nothing on the page changed/.test(nothing.text), nothing.text);
+    });
+
     await section('stays alive in the background', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/clock.html') });
       await sleep(3000);
