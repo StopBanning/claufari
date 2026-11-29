@@ -160,14 +160,15 @@ const TOOLS = [
   },
   {
     name: 'read_network_requests',
-    description: 'Network requests a tab made since you started using it: method, URL, type, status and failures. Headers and bodies are not recorded.',
+    description: 'Network requests a tab made since you started using it: method, URL, type, status and failures. With bodies: true, instead what the page\'s own scripts sent and got back (fetch and XMLHttpRequest), up to 4,000 characters each, with credential-like values hidden; shown only on sites the person allowed. Headers are not recorded.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId,
         urlPattern: { type: 'string', description: 'Substring the URL must contain.' },
-        limit: { type: 'number', description: 'Maximum entries (default 100).' },
+        limit: { type: 'number', description: 'Maximum entries (default 100; with bodies, at most 50).' },
         clear: { type: 'boolean' },
+        bodies: { type: 'boolean', description: 'Show what the page\'s own scripts sent and got back, on a site the person allowed.' },
       },
       required: ['tabId'],
     },

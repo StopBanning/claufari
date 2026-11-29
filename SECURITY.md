@@ -40,6 +40,12 @@ between a web page (or a confused model) and your accounts, and what does not.
   that manages to write into the extension's storage cannot forge a grant.
 - **Secrets on the page.** Password and card fields never show their values in page reads,
   and values that look like credentials are hidden in `javascript_tool` results.
+- **What the page's requests returned.** `read_network_requests` with `bodies` shows what the
+  page's own scripts sent and got back, only in Claude's tabs and only on sites you allowed
+  (a site's data feeds can hold more than the page shows). Values under keys such as
+  password, token, secret, session or cookie, and strings that look like keys or tokens, are
+  hidden inside the page before anything reaches Claude; each body is cut at 4,000
+  characters. Request headers are not recorded.
 - **Dialogs.** `confirm()` and `prompt()` are answered Cancel unless Claude explicitly asked
   for OK beforehand, and each is reported.
 - **The real-click helper** (optional). It holds macOS Accessibility, which is a broad

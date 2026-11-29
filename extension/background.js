@@ -1333,6 +1333,44 @@
     return afterAction(client, tab, seq, [res.text + note]);
   }
 
+  // read_network_requests with bodies: what the page's own scripts sent and got back, kept by
+  // page-hook.js in each frame. Shown only for frames on a site the person allowed, with
+  // credential-like values already hidden in the page.
+  async function networkBodies(client, tab, needle, limit) {
+    const host = PERM.hostKey(tab.url);
+    if (!host) throw new ToolError('This tab is not on a website.');
+    const ask = (n, l) => (window.__cisHook && window.__cisHook.requestsFor ? window.__cisHook.requestsFor(n, l) : []);
+    let results = [];
+    try { results = await B.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, world: 'MAIN', args: [needle, limit], func: ask }); } catch (e) {
+      try { results = await B.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', args: [needle, limit], func: ask }); } catch (e2) { results = []; }
+    }
+    const entries = [];
+    for (const item of Array.isArray(results) ? results : []) {
+      const got = item && typeof item === 'object' && 'result' in item ? item.result : item;
+      if (Array.isArray(got)) entries.push(...got);
+    }
+    const allowed = (frameHost) => perms.mode(PERM.hostKey('http://' + frameHost), client.id) === 'full';
+    const shown = entries.filter((e) => e && allowed(e.host)).slice(-limit);
+    const withheld = entries.length - shown.length;
+    const head = 'What the page\'s own scripts sent and got back (fetch and XMLHttpRequest made since Claude started using the tab; credential-like values hidden):';
+    if (!shown.length) {
+      if (withheld || perms.mode(host, client.id) !== 'full') return done(`Bodies are shown only on sites the person allowed for Claude, and ${host} is not one of them. Read the request list without bodies, or ask the person to allow the site.`);
+      return done(`${head}\n(none${needle ? ' matching' : ''} yet)`);
+    }
+    const body = (label, b) => {
+      if (!b) return null;
+      const more = b.cut ? ` \u2026 (cut at 4,000 characters${typeof b.total === 'number' ? ` of ${b.total.toLocaleString('en-US')}` : ''})` : '';
+      return `  ${label}: ${b.text}${more}`;
+    };
+    const lines = [head];
+    for (const e of shown) {
+      lines.push(`${e.method} ${e.url} \u2192 ${e.error ? 'FAILED ' + e.error : e.status == null ? 'pending' : e.status}${e.type ? ' ' + e.type.split(';')[0] : ''}${e.ms != null ? ' ' + e.ms + 'ms' : ''}${e.kind === 'xhr' ? ' (XMLHttpRequest)' : ''}`);
+      for (const l of [body('sent', e.sent), body('got', e.got)]) if (l) lines.push(l);
+    }
+    if (withheld) lines.push(`(${withheld} more from frames of sites the person has not allowed are not shown.)`);
+    return done(lines.join('\n'));
+  }
+
   // ---------------------------------------------------------------- tools
 
   const TOOLS = {
@@ -1545,6 +1583,7 @@
       const chosen = meta.network.filter((r) => !needle || r.url.toLowerCase().includes(needle));
       const shown = chosen.slice(-limit);
       if (args.clear) meta.network = meta.network.filter((r) => !chosen.includes(r));
+      if (args.bodies) return networkBodies(client, tab, needle, Math.min(limit, 50));
       if (!shown.length) return done(meta.network.length ? 'No requests match.' : 'No network requests recorded for this tab yet. Recording covers requests made after the tab entered your scope; reload to capture the page load.');
       const lines = shown.map((r) => `${r.method} ${r.url} \u2192 ${r.error ? 'FAILED ' + r.error : r.status == null ? 'pending' : r.status}${r.type ? ' [' + r.type + ']' : ''}${r.ms != null ? ' ' + r.ms + 'ms' : ''}`);
       return done((chosen.length > shown.length ? `Showing the last ${shown.length} of ${chosen.length}:\n` : '') + lines.join('\n'));

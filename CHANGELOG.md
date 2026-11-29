@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **What the page's requests returned.** `read_network_requests` with `bodies: true` shows what
+  the page's own scripts sent and got back (fetch and XMLHttpRequest), up to 4,000 characters
+  each, with credential-like values hidden in the page before anything reaches Claude. Only
+  on sites you allowed, and only in Claude's tabs. Useful when Claude helps debug a site.
+  Reads no more of a response than it shows, and the page gets exactly what it asked for.
 - **Each action says what changed on the page.** After a click, a key press, typing or
   `form_input`, a few lines name what the page did: a dialog that opened (with its controls
   and references Claude can use at once) or closed, what the page announced, where the focus

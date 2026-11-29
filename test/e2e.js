@@ -1085,6 +1085,32 @@ class Rig {
       check('a click on a text box under the page\'s own drawing gives it the focus, so typing reaches it', !hidden.isError && (await value("document.getElementById('monta').value")) === 'code', `${hidden.text} | box holds ${JSON.stringify(await value("document.getElementById('monta').value"))}`);
     });
 
+    await section('what the page\'s requests returned', async () => {
+      const net = (extra) => mcp.tool('read_network_requests', Object.assign({ tabId: tab }, extra));
+      await mcp.tool('navigate', { tabId: tab, url: U('/network.html') });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Fetch data' });
+      check('the page\'s own request still works with Claufari listening', (await pageValue('/network.html', "document.getElementById('out').textContent")) === 'fetched Ada');
+      const data = await net({ bodies: true, urlPattern: '/api/data' });
+      check('bodies: what a request returned is shown, on a site the person allowed', !data.isError && /GET .*\/api\/data/.test(data.text) && /got: .*"name":"Ada"/.test(data.text), data.text);
+      check('... with credential-like values hidden', /"token":"\[hidden\]"/.test(data.text) && !/eyJhbGciOiJIUzI1NiJ9/.test(data.text), data.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Send login' });
+      const login = await net({ bodies: true, urlPattern: '/api/echo' });
+      check('what a request sent is shown too, and a password in it is hidden', /POST .*\/api\/echo/.test(login.text) && /sent: .*"user":"ada"/.test(login.text) && /"password":"\[hidden\]"/.test(login.text) && !/hunter2-secret-pw/.test(login.text), login.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'XHR data' });
+      const xhr = await net({ bodies: true, urlPattern: 'via=xhr' });
+      check('requests made with XMLHttpRequest are shown as well', /got: .*"name":"Ada"/.test(xhr.text), xhr.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Fetch big' });
+      const big = await net({ bodies: true, urlPattern: '/api/big' });
+      check('a large body is cut, and says so', /got: START/.test(big.text) && !/END/.test(big.text) && /cut at 4,000 characters/.test(big.text) && big.text.length < 6000, `${big.text.length} chars: ${big.text.slice(0, 200)}`);
+      const plain = await net({ urlPattern: '/api/data' });
+      check('without bodies the list is as before', !plain.isError && !/got:/.test(plain.text) && /\/api\/data/.test(plain.text), plain.text);
+      await mcp.tool('navigate', { tabId: tab, url: other.origin + '/network.html?auto=1' });
+      await sleep(400);
+      const withheld = await net({ bodies: true, urlPattern: '/api/data' });
+      check('on a site nobody allowed, bodies are not shown and the reason is given', !/got:/.test(withheld.text) && /only on sites the person allowed/.test(withheld.text), withheld.text);
+      await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+    });
+
     await section('what changed after an action', async () => {
       const value = (expr) => pageValue('/changes.html', expr);
       await mcp.tool('navigate', { tabId: tab, url: U('/changes.html') });

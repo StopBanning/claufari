@@ -319,12 +319,164 @@
     });
   }
 
+  // ---------------------------------------------------------------- what the page's requests returned
+  // For read_network_requests with bodies: what the page's own scripts sent and got back (fetch
+  // and XMLHttpRequest). Kept in the page, read only when Claude asks, and shown only on a site
+  // the person allowed. Credential-like values are hidden before anything leaves the page.
+  // Installed only in Claude's tabs, like the dialogs. The page gets exactly what it asked for.
+
+  const BODY_LIMIT = 4000;
+  // As javascript_tool's results hide them; "author" is not "auth".
+  const SECRET_KEY = /pass(word|wd)?|secret|token|auth(?!or)|session|cookie|api[-_]?key|credential|private[-_]?key|csrf|xsrf|jwt|bearer/i;
+  const secretish = (s) => /^eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}$/.test(s) ||
+    (s.length >= 40 && s.length <= 4096 && /^[A-Za-z0-9+/_=.-]+$/.test(s) && /\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s)) ||
+    (s.length >= 40 && /^[0-9a-f]+$/i.test(s));
+  function hideSecrets(text) {
+    const trimmed = text.trim();
+    if (/^[[{]/.test(trimmed)) {
+      try {
+        const walk = (v, key) => {
+          if (key && SECRET_KEY.test(key) && v !== null && typeof v !== 'object' && v !== '') return '[hidden]';
+          if (typeof v === 'string') return secretish(v) ? '[hidden]' : v;
+          if (Array.isArray(v)) return v.map((x) => walk(x, ''));
+          if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v)) o[k] = walk(v[k], k); return o; }
+          return v;
+        };
+        return JSON.stringify(walk(JSON.parse(trimmed), ''));
+      } catch (e) { /* cut short, or not JSON after all: the passes below */ }
+    }
+    if (/^[\w.%~-]+=[^&\s]*(&[\w.%~-]+=[^&\s]*)*$/.test(trimmed)) {
+      return trimmed.split('&').map((pair) => {
+        const at = pair.indexOf('=');
+        let key = pair.slice(0, at);
+        try { key = decodeURIComponent(key); } catch (e) { /* keep as written */ }
+        return SECRET_KEY.test(key) ? pair.slice(0, at) + '=[hidden]' : pair;
+      }).join('&');
+    }
+    return text
+      .replace(/("((?:[^"\\]|\\.)*)"\s*:\s*)"((?:[^"\\]|\\.)*)"/g, (m, head, key) => (SECRET_KEY.test(key) ? head + '"[hidden]"' : m))
+      .replace(/[A-Za-z0-9+/_=.-]{40,}/g, (m) => (secretish(m) ? '[hidden]' : m));
+  }
+  const textual = (type) => !type || /json|text|xml|javascript|x-www-form-urlencoded|graphql/i.test(type);
+  function bodyText(body) {
+    try {
+      if (body == null) return '';
+      if (typeof body === 'string') return body;
+      if (body instanceof URLSearchParams) return body.toString();
+      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        const parts = [];
+        for (const [k, v] of body.entries()) parts.push(encodeURIComponent(k) + '=' + (typeof v === 'string' ? encodeURIComponent(v) : '[file ' + (v.name || '') + ']'));
+        return parts.join('&');
+      }
+      if (typeof Blob !== 'undefined' && body instanceof Blob) return '[' + (body.type || 'binary') + ', ' + body.size + ' bytes]';
+      if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return '[binary, ' + body.byteLength + ' bytes]';
+    } catch (e) { /* unreadable */ }
+    return '';
+  }
+  // Reads no more of a response than is shown: a large body costs nothing extra.
+  async function readSome(response) {
+    const reader = response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null;
+    if (!reader) { const t = await response.text(); return { text: t.slice(0, BODY_LIMIT * 2), total: t.length }; }
+    const decoder = new TextDecoder();
+    let text = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+      if (text.length > BODY_LIMIT * 2) { try { reader.cancel(); } catch (e) { /* already done */ } return { text, total: null }; }
+    }
+    return { text, total: text.length };
+  }
+
+  function installNetwork() {
+    hook.requests = [];
+    const note = (entry) => { hook.requests.push(entry); if (hook.requests.length > 100) hook.requests.shift(); };
+    const nativeFetch = window.fetch;
+    if (typeof nativeFetch === 'function') {
+      window.fetch = function (input, init) {
+        let entry = null;
+        try {
+          const req = typeof Request !== 'undefined' && input instanceof Request ? input : null;
+          entry = {
+            kind: 'fetch', time: Date.now(), host: location.host,
+            method: String((init && init.method) || (req && req.method) || 'GET').toUpperCase(),
+            url: new URL(req ? req.url : String(input), location.href).href,
+            sent: bodyText(init && 'body' in init ? init.body : null), status: null,
+          };
+        } catch (e) { entry = null; }
+        const result = nativeFetch.apply(this, arguments);
+        if (entry) {
+          note(entry);
+          result.then((response) => {
+            entry.status = response.status;
+            entry.ms = Date.now() - entry.time;
+            entry.type = response.headers.get('content-type') || '';
+            if (!textual(entry.type)) { entry.got = '[' + (entry.type || 'binary') + ']'; return; }
+            readSome(response.clone()).then((r) => { entry.got = r.text; entry.total = r.total; }, () => {});
+          }, (err) => { entry.error = String((err && err.message) || err || 'failed'); entry.ms = Date.now() - entry.time; });
+        }
+        return result;
+      };
+    }
+    const XHR = window.XMLHttpRequest;
+    if (XHR && XHR.prototype) {
+      const pending = new WeakMap();
+      const nativeOpen = XHR.prototype.open;
+      const nativeSend = XHR.prototype.send;
+      XHR.prototype.open = function (method, url) {
+        try { pending.set(this, { kind: 'xhr', host: location.host, method: String(method || 'GET').toUpperCase(), url: new URL(String(url), location.href).href, status: null }); } catch (e) { /* not ours to note */ }
+        return nativeOpen.apply(this, arguments);
+      };
+      XHR.prototype.send = function (body) {
+        const entry = pending.get(this);
+        if (entry) {
+          try {
+            entry.time = Date.now();
+            entry.sent = bodyText(body);
+            note(entry);
+            this.addEventListener('loadend', () => {
+              try {
+                entry.status = this.status;
+                entry.ms = Date.now() - entry.time;
+                entry.type = this.getResponseHeader('content-type') || '';
+                if (this.status === 0) entry.error = 'failed';
+                const kind = this.responseType;
+                if (kind === '' || kind === 'text') {
+                  const t = textual(entry.type) ? String(this.responseText || '') : '';
+                  entry.got = textual(entry.type) ? t.slice(0, BODY_LIMIT * 2) : '[' + (entry.type || 'binary') + ']';
+                  entry.total = t.length;
+                } else if (kind === 'json') {
+                  const t = JSON.stringify(this.response);
+                  entry.got = String(t).slice(0, BODY_LIMIT * 2);
+                  entry.total = String(t).length;
+                } else entry.got = '[' + kind + ']';
+              } catch (e) { /* the page's request goes on regardless */ }
+            });
+          } catch (e) { /* the page's request goes on regardless */ }
+        }
+        return nativeSend.apply(this, arguments);
+      };
+    }
+    // What read_network_requests shows: secrets hidden, bodies cut.
+    hook.requestsFor = (needle, limit) => hook.requests.filter((e) => !needle || e.url.toLowerCase().includes(needle)).slice(-limit).map((e) => {
+      const shown = (raw, total) => {
+        if (raw == null || raw === '') return null;
+        const hidden = hideSecrets(String(raw));
+        // total: null means there was more than was read; undefined, not applicable (a placeholder).
+        const cut = hidden.length > BODY_LIMIT || total === null || (typeof total === 'number' && total > BODY_LIMIT);
+        return { text: hidden.slice(0, BODY_LIMIT), cut, total: total == null ? null : total };
+      };
+      return { kind: e.kind, host: e.host, method: e.method, url: e.url, status: e.status, error: e.error || '', ms: e.ms == null ? null : e.ms, type: e.type || '', sent: shown(e.sent, e.sent ? e.sent.length : 0), got: shown(e.got, e.total) };
+    });
+  }
+
   // ---------------------------------------------------------------- confirm, or leave
 
   hook.confirm = (options) => {
     if (hook.confirmed) return true;
     hook.confirmed = true;
     installDialogs();
+    installNetwork();
     if (options && options.keepAlive === false) { for (const fn of undoKeepAlive.splice(0)) { try { fn(); } catch (e) { /* ignore */ } } }
     return true;
   };

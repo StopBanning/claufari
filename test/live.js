@@ -270,6 +270,15 @@ class Mcp {
       check('a click that changes nothing claims nothing', !/What changed|Nothing on the page changed/.test(nothing.text), nothing.text);
     });
 
+    // What the page's own requests returned, in real Safari (the harness checks the rest).
+    await section('what the page\'s requests returned', async () => {
+      await mcp.tool('navigate', { tabId: tab, url: U('/network.html') });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Fetch data' });
+      await sleep(300);
+      const data = await mcp.tool('read_network_requests', { tabId: tab, bodies: true, urlPattern: '/api/data' });
+      check('what a request returned is shown, with secrets hidden', /got: .*"name":"Ada"/.test(data.text) && /"token":"\[hidden\]"/.test(data.text) && !/eyJhbGciOiJIUzI1NiJ9/.test(data.text), data.text);
+    });
+
     await section('stays alive in the background', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/clock.html') });
       await sleep(3000);

@@ -208,6 +208,24 @@ const outerPage = (innerOrigin) => `${head('Outer page')}<body><h1>Outer page</h
   document.getElementById('outerButton').addEventListener('click', function () { document.getElementById('out').textContent += 'outer clicked\\n'; });
 </script></body></html>`;
 
+// Requests the page's own scripts make, for read_network_requests with bodies. ?auto=1 fetches
+// on its own at load (a site nobody allowed, where Claude cannot click).
+const NETWORK = `${head('Network')}<body><h1>Network</h1>
+<button id="fetchdata" type="button">Fetch data</button>
+<button id="login" type="button">Send login</button>
+<button id="xhrdata" type="button">XHR data</button>
+<button id="big" type="button">Fetch big</button>
+<pre id="out"></pre>
+<script>
+const out = document.getElementById('out');
+const getData = () => fetch('/api/data').then((r) => r.json()).then((j) => { out.textContent = 'fetched ' + j.name; });
+document.getElementById('fetchdata').onclick = getData;
+document.getElementById('login').onclick = () => fetch('/api/echo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'ada', password: 'hunter2-secret-pw' }) }).then(() => { out.textContent = 'sent'; });
+document.getElementById('xhrdata').onclick = () => { const x = new XMLHttpRequest(); x.open('GET', '/api/data?via=xhr'); x.onload = () => { out.textContent = 'xhr ' + JSON.parse(x.responseText).name; }; x.send(); };
+document.getElementById('big').onclick = () => fetch('/api/big').then((r) => r.text()).then((t) => { out.textContent = 'big ' + t.length; });
+if (location.search.includes('auto=1')) getData();
+</script></body></html>`;
+
 // One kind of change per button, for the "what changed" lines after an action.
 const CHANGES = `${head('Changes')}<body><h1>Changes</h1>
 <button id="open" type="button">Open dialog</button>
@@ -412,6 +430,9 @@ function start() {
     if (url === '/practice.html') return html(PRACTICE);
     if (url === '/editor.html') return html(EDITOR);
     if (url === '/changes.html') return html(CHANGES);
+    if (url.split('?')[0] === '/network.html') return html(NETWORK);
+    if (url.split('?')[0] === '/api/data') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ name: 'Ada', token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEifQ.c2lnbmF0dXJlLXZhbHVl', items: [1, 2, 3] })); }
+    if (url === '/api/big') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('START' + 'x'.repeat(50000) + 'END'); }
     if (url === '/clock.html') return html(CLOCK);
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });
