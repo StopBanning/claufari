@@ -1157,6 +1157,11 @@ class Rig {
       check('a link that shows a time stamp is found as a "time link"', !stamp.isError && /:\nref_\d+: link "5h"/.test(stamp.text), stamp.text);
       const curly = await mcp.tool('find', { tabId: tab, query: "What's new" });
       check('a straight quote finds a curly one', !curly.isError && !/matches all of/.test(curly.text) && /What\u2019s new\?/.test(curly.text), curly.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Post all' });
+      await sleep(1200);
+      const toast = await mcp.tool('wait_for', { tabId: tab, text: 'Your post was sent', timeout: 1 });
+      check('wait_for counts a toast that came and went since the last action', !toast.isError && /was announced by the page .* and is no longer showing/.test(toast.text), toast.text);
+      const missed = await mcp.tool('wait_for', { tabId: tab, text: 'Something else entirely', timeout: 1 });
     });
 
     await section('what real editors tripped on', async () => {
