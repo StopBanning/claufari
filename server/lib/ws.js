@@ -180,6 +180,11 @@ class WSConnection extends EventEmitter {
     return this._sendFrame(0x9, Buffer.alloc(0));
   }
 
+  // Drop the connection at once, without waiting for the peer: for one that stopped answering.
+  terminate() {
+    if (!this.closed) this.socket.destroy();
+  }
+
   close(code = 1000, reason = '') {
     if (this.closed || this.closeSent) return;
     const r = Buffer.from(reason, 'utf8').subarray(0, 120);

@@ -22,11 +22,11 @@ const freePort = () => new Promise((resolve) => {
 });
 
 // A settings folder short enough for a unix socket path, with its own port and secret.
-async function makeHome() {
+async function makeHome(extra) {
   const home = fs.mkdtempSync('/tmp/cis-hub-');
   const port = await freePort();
   const token = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port, token }), { mode: 0o600 });
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(Object.assign({ port, token }, extra || {})), { mode: 0o600 });
   return { home, port, token };
 }
 
@@ -49,18 +49,27 @@ async function stopHub(proc) {
 }
 
 // One copy of the extension, as one Safari profile runs it. Without a name it is a copy from
-// 0.5, which had none. It answers every request with its own label.
-async function connectCopy(h, label, name) {
+// 0.5, which had none. It answers every request with its own label. With pingEvery it pings as
+// the extension does from 0.7; silence() makes it stop answering and pinging, as a stalled
+// connection does.
+const openCopies = new Set(); // closed after each test, even one that failed half-way
+const closeAll = async () => { for (const c of Array.from(openCopies)) await c.close(); };
+
+async function connectCopy(h, label, name, pingEvery) {
   const ws = new WebSocket(`ws://127.0.0.1:${h.port}/bridge`, { headers: { Origin: 'safari-web-extension://stand-in' } });
   const nonce = crypto.randomBytes(16).toString('hex');
-  const copy = { label, ws, requests: 0 };
+  const copy = { label, ws, requests: 0, silent: false, closed: false };
+  openCopies.add(copy);
+  ws.addEventListener('close', () => { copy.closed = true; });
   await new Promise((resolve, reject) => {
     ws.onerror = () => reject(new Error(`copy ${label} could not connect`));
     ws.onmessage = (event) => {
       const msg = JSON.parse(event.data);
+      if (copy.silent) return;
       if (msg.type === 'challenge') {
-        ws.send(JSON.stringify({ type: 'hello', proof: hmac(h.token, 'ext|' + msg.nonce), nonce, version: 'test', userAgent: 'stand-in', browser: 'Safari', profile: name, stopped: false, stoppedAt: 0 }));
+        ws.send(JSON.stringify({ type: 'hello', proof: hmac(h.token, 'ext|' + msg.nonce), nonce, version: 'test', userAgent: 'stand-in', browser: 'Safari', profile: name, stopped: false, stoppedAt: 0, heartbeat: !!pingEvery }));
       } else if (msg.type === 'welcome') {
+        if (pingEvery) copy.pinger = setInterval(() => { if (!copy.silent && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', t: Date.now() })); }, pingEvery);
         resolve();
       } else if (msg.type === 'request') {
         copy.requests++;
@@ -68,7 +77,8 @@ async function connectCopy(h, label, name) {
       }
     };
   });
-  copy.close = async () => { ws.close(); await sleep(150); };
+  copy.silence = () => { copy.silent = true; };
+  copy.close = async () => { openCopies.delete(copy); clearInterval(copy.pinger); ws.close(); await sleep(150); };
   return copy;
 }
 
@@ -155,4 +165,54 @@ test('without "Claude starts here", a new session starts in Profile 1, whichever
   session.close();
   await a2.close();
   await b2.close();
+});
+
+// On 2026-11-28 a connection to Safari stalled yet looked open for four hours, and every call
+// timed out until the bridge happened to restart.
+test('a copy that pings and then goes silent is dropped so it can connect afresh; an older one that never pings is left alone', async (t) => {
+  const h = await makeHome({ heartbeatMs: 200 });
+  const hub = await startHub(h);
+  t.after(async () => { await closeAll(); await stopHub(hub); fs.rmSync(h.home, { recursive: true, force: true }); });
+  const pinging = await connectCopy(h, 'A', NAME_A, 200);
+  const older = await connectCopy(h, 'B', NAME_B);
+  await sleep(1200);
+  assert.strictEqual(pinging.closed, false, 'a copy that keeps pinging stays connected');
+  pinging.silence();
+  older.silence();
+  for (let i = 0; i < 40 && !pinging.closed; i++) await sleep(50);
+  assert.strictEqual(pinging.closed, true, 'the silent copy was dropped');
+  await sleep(800);
+  assert.strictEqual(older.closed, false, 'a copy that never said it pings is not judged by silence');
+  await pinging.close();
+  await older.close();
+});
+
+test('a call to a copy that went silent does not wait out its timeout: it goes through once the copy is back, or fails at once with a clear message', async (t) => {
+  const h = await makeHome({ heartbeatMs: 1000 });
+  const hub = await startHub(h);
+  t.after(async () => { await closeAll(); await stopHub(hub); fs.rmSync(h.home, { recursive: true, force: true }); });
+  let copy = await connectCopy(h, 'first connection', NAME_A, 1000);
+  const session = await connectSession(h, 'session-stall');
+  t.after(() => session.close());
+  assert.match((await session.call('read_page')).text, /answered by first connection/);
+  // It stalls; the call comes before the bridge would drop it on its own.
+  copy.silence();
+  await sleep(2300);
+  const calling = session.call('read_page');
+  await sleep(300);
+  const back = await connectCopy(h, 'second connection', NAME_A, 1000); // the extension connects afresh
+  const answered = await calling;
+  assert.ok(answered.ok, answered.text);
+  assert.match(answered.text, /answered by second connection/);
+  assert.ok(answered.ms < 4000, `took ${answered.ms} ms`);
+  // Stalled again, and this time it does not come back: a clear answer, long before the 20 s timeout.
+  back.silence();
+  await sleep(2300);
+  const failed = await session.call('read_page');
+  assert.strictEqual(failed.ok, false);
+  assert.match(failed.text, /^stalled: .*stopped answering/);
+  assert.ok(failed.ms < 4000, `took ${failed.ms} ms`);
+  session.close();
+  await copy.close();
+  await back.close();
 });
