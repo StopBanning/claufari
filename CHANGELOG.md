@@ -5,8 +5,10 @@
 - **Whole-page and element screenshots.** `computer` with `action: "screenshot"` and
   `full_page: true` scrolls through the page a screen at a time and stitches one picture, up to
   16,000 px tall; with `ref` or `target` it pictures just that element, sharp, even when it is
-  taller than the window. Fixed headers appear once, sticky bars stay in their place, and the
-  page is scrolled back and left as it was. The full-size picture is saved as a file (a private
+  taller than the window. Fixed headers appear once, sticky bars stay in their place, pictures
+  that load as they scroll into view are waited for, and the page is scrolled back and left as
+  it was. All the waiting is done by the extension, not the page, so it works while Claude's
+  window is in the background, where Safari holds back a page's timers. The full-size picture is saved as a file (a private
   temporary folder, or the folder in `path`) and Claude gets a preview that fits.
 - **Hover shows what CSS `:hover` shows.** A caption, menu or tooltip that a page reveals with a
   CSS `:hover` rule stayed hidden when Claude hovered, because a script cannot put Safari into its

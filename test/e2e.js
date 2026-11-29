@@ -1046,6 +1046,7 @@ class Rig {
 
       const whole = await mcp.tool('computer', { action: 'screenshot', tabId: tab, full_page: true });
       const file = savedFile(whole);
+      console.log(`      (whole-page shot took ${whole.ms} ms)`);
       check('full_page saves the whole page to a file and shows a preview', !whole.isError && whole.images.length === 1 && file && fs.existsSync(file)
         && new RegExp(`the whole page of .*${viewW}x4000 CSS pixels, stitched from \\d+ screen`).test(whole.text), whole.text);
       const img = file && pixels(file);

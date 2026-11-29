@@ -2420,6 +2420,8 @@
     window.scrollTo({ left: shot.x, top: shot.y, behavior: 'instant' });
     shot = null;
   }
+  // A safety net only: if the background page never comes back, the page is put back (late, in
+  // a window that is not on screen, but put back).
   function shotTimer() {
     if (!shot) return;
     clearTimeout(shot.timer);
@@ -2474,26 +2476,20 @@
       shot.hidden = true;
     }
     window.scrollTo({ left: Number(p.x) || 0, top: Number(p.y) || 0, behavior: 'instant' });
+    return shotState();
+  }
+  // Where the page is, and how many pictures on screen are still loading (Wikipedia's and most
+  // news sites' load as they scroll into view). The background page asks again until none are,
+  // for up to 1.5 s: this file waits for nothing itself, as Safari stalls timers and frames in
+  // windows that are not on screen, which is where Claude's window usually is.
+  function shotState() {
     const root = document.scrollingElement || document.documentElement;
-    const answer = () => ({ x: Math.round(window.scrollX), y: Math.round(window.scrollY), pageH: root.scrollHeight });
-    // Pictures that load as they scroll into view (Wikipedia's, most news sites') get up to 1.5 s
-    // to arrive; then two frames, so what came in has been painted before the capture.
-    const loading = () => Array.from(document.images).filter((img) => {
-      if (img.complete || img.loading === 'lazy' && !img.currentSrc && !img.src) return false;
+    const loading = Array.from(document.images).filter((img) => {
+      if (img.complete) return false;
       const r = img.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
     }).length;
-    const painted = () => new Promise((resolve) => {
-      const t = setTimeout(resolve, 400);
-      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); resolve(); }));
-    });
-    return (async () => {
-      const until = Date.now() + 1500;
-      await new Promise((r) => setTimeout(r, 120)); // a lazy loader swaps in its pictures on scroll
-      while (loading() && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
-      await painted();
-      return answer();
-    })();
+    return { x: Math.round(window.scrollX), y: Math.round(window.scrollY), pageH: root.scrollHeight, loading };
   }
   function shotEnd() {
     shotRestore();
@@ -2704,7 +2700,7 @@
     return { found: composedText(body, []).join(' ').toLowerCase().includes(want) };
   }
 
-  const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, hoverClear, shotBegin, shotScroll, shotEnd,
+  const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, hoverClear, shotBegin, shotScroll, shotState, shotEnd,
     locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
 
   globalThis.__cis = {
