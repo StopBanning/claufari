@@ -1258,9 +1258,9 @@
           // The element is marked: have it pressed for real, then let the page-side script finish.
           const frameId = r.frame ? (await entryForKey(tab.id, r.frame)).frameId : 0;
           const pressed = await axAct(tab, { marker: r.pending.marker });
-          const finished = await page(tab.id, 'finishClick', { marker: r.pending.marker, ok: !!pressed.ok }, undefined, frameId);
+          const finished = await page(tab.id, 'finishClick', { marker: r.pending.marker, ok: !!pressed.ok, reason: pressed.reason || '' }, undefined, frameId);
           r = Object.assign({}, r, finished);
-          how = finished.real ? ' (real click)' : ` (simulated click${axWhy(pressed.reason)})`;
+          how = finished.real ? ' (real click)' : ` (simulated click${axWhy(pressed.reason, finished.hidden)})`;
         }
         const at = fromPage(tab.id, r.x, r.y);
         const verb = { left_click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', triple_click: 'Triple-clicked' }[action];
@@ -1967,9 +1967,13 @@
   }
 
   // Why a click that could have been real was simulated. Said once per reason, not on every click.
-  function axWhy(reason) {
-    if (!reason || reason === 'switched-off' || reason === axExplained) return '';
-    axExplained = reason;
+  function axWhy(reason, hidden) {
+    const key = reason + '|' + (hidden || '');
+    if (!reason || reason === 'switched-off' || key === axExplained) return '';
+    axExplained = key;
+    if (reason === 'element-not-found') {
+      return `: Safari did not show that element to the helper${hidden ? ' (' + hidden + ')' : ''}. A simulated click works on most pages; the change report says what it did`;
+    }
     const text = {
       'not-allowed': 'the helper is not allowed to use Accessibility yet (run: claufari doctor)',
       'helper-not-installed': 'the helper is not installed (run scripts/install.sh)',
