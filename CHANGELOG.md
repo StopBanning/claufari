@@ -12,6 +12,7 @@
 - **A simulated click says why the helper could not press the element,** where the page can tell: outside the visible part, covered by another element, in a pop-up list or a dialog the page draws.
 - **"Safari gave this tab a new id" is said in full once per session;** after that, one short line. The old ids keep working.
 - **`form_input` over text already in a rich editor reports the new text.** In Threads' Edit post box the result echoed the old post, because the editor draws the edit a moment later; a reader could trust it and put the text in again. The read-back now waits (up to 0.6 s) for the new text, and if the editor still shows the old text it says so instead of quoting it.
+- **Drags reach games and canvas apps that read the mouse once per frame.** A drag sent all its mouse events in one instant, so a physics game (Matter.js, as in WebGames' block stack) never saw the button held and nothing moved; Claude in Chrome passed that task and Claufari did not. A drag that is not HTML drag and drop now moves one drawn frame per step, as a hand does (about a tenth of a second for a whole drag at 60 frames a second).
 
 ## 0.7.0 (29 Nov 2026)
 
