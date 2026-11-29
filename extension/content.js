@@ -2145,9 +2145,12 @@
           // Text goes in the way typing puts it in. Line breaks are the Return key, which rich
           // editors handle themselves: a blank line starts a new paragraph, a single line break a
           // new line (Shift-Return). Before, every paragraph ended up in one.
+          // Each blank line is one more Return, so "a\n\nb" keeps its gap in editors whose
+          // paragraphs have no space between them (Threads').
           for (const piece of textValue.split(/(\n+)/)) {
             if (!piece) continue;
-            if (piece[0] === '\n') pressOne(piece.length > 1 ? 'Enter' : 'shift+Enter');
+            if (piece === '\n') pressOne('shift+Enter');
+            else if (piece[0] === '\n') for (let i = 0; i < piece.length; i++) pressOne('Enter');
             else if (!insertText(focusedTarget(), piece)) ok = false;
           }
         }
@@ -2155,7 +2158,22 @@
         restore();
       }
       if (!ok) throw new Error('The editor did not accept the text.');
-      return { target: describe(root), now: clip(collapse(root.innerText), 120) };
+      // Editors such as Lexical (Threads) draw an edit a moment later: read the field back once
+      // they have, and never report an empty field that is only not drawn yet (a retry would
+      // put the text in twice).
+      return (async () => {
+        let shown = '';
+        const until = Date.now() + 300;
+        for (;;) {
+          shown = collapse(root.innerText || root.textContent || '');
+          if (shown || textValue === '' || Date.now() > until) break;
+          await nextTask();
+        }
+        if (!shown && textValue !== '') {
+          return { target: describe(root), note: 'The text was put in, but the editor has not shown it yet. Read the field back before trying again, so the text does not go in twice.' };
+        }
+        return { target: describe(root), now: clip(shown, 120) };
+      })();
     }
 
     throw new Error(`${describe(el)} is not a form control. Click it instead, or pick the input inside it with find.`);
