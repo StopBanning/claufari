@@ -129,6 +129,17 @@
       return 'read';
     }
 
+    // What a site's own requests sent and got back may be shown only for a site Claude may act
+    // on, and never for one on the never-list. A frame from another site than the page's own (a
+    // hosted card form inside a shop, say) needs that site allowed by name: "Allow everything"
+    // is not enough for it.
+    function dataAllowed(host, clientId, pageHost) {
+      if (!host || isNever(host)) return false;
+      const name = (h) => String(h).replace(/:\d+$/, '');
+      if (!pageHost || host === pageHost || name(host).endsWith('.' + name(pageHost))) return mode(host, clientId) === 'full';
+      return always.has(host) || fileGrants.has(host) || has(once, host, clientId);
+    }
+
     async function grant(host, duration, clientIds) {
       if (!host) return;
       if (duration === 'always') {
@@ -202,7 +213,7 @@
       };
     }
 
-    return { load, mode, grant, keep, revoke, dropClient, isNever, addNever, removeNever, setFileGrants, setFileNever, setAllowAll, noteAsked, askers, summary };
+    return { load, mode, dataAllowed, grant, keep, revoke, dropClient, isNever, addNever, removeNever, setFileGrants, setFileNever, setAllowAll, noteAsked, askers, summary };
   }
 
   // A request to another site that was cancelled is nearly always an analytics ping cut short

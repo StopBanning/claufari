@@ -270,6 +270,48 @@ class Mcp {
       check('a click that changes nothing claims nothing', !/What changed|Nothing on the page changed/.test(nothing.text), nothing.text);
     });
 
+    // What the page's own requests returned, in real Safari (the harness checks the rest).
+    await section('what the page\'s requests returned', async () => {
+      await mcp.tool('navigate', { tabId: tab, url: U('/network.html') });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Fetch data' });
+      await sleep(300);
+      const data = await mcp.tool('read_network_requests', { tabId: tab, bodies: true, urlPattern: '/api/data' });
+      check('what a request returned is shown, with secrets hidden', /got: .*"name":"Ada"/.test(data.text) && /"token":"\[hidden\]"/.test(data.text) && !/eyJhbGciOiJIUzI1NiJ9/.test(data.text), data.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Stop a slow reply' });
+      let said = '';
+      for (let i = 0; i < 25 && !/stopped/.test(said); i++) { await sleep(200); said = String(await js(tab, "document.getElementById('out').textContent")); }
+      check('the page stops a reply that never ends at once, with Claufari listening', /slow reply stopped in \d+ ms/.test(said) && Number(said.match(/(\d+) ms/)[1]) < 300, said);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Stop a slow reply late' });
+      said = '';
+      for (let i = 0; i < 25 && !/late reply stopped/.test(said); i++) { await sleep(200); said = String(await js(tab, "document.getElementById('out').textContent")); }
+      check('... and one it began reading late, within the time a copy is read', /late reply stopped in \d+ ms/.test(said) && Number(said.match(/(\d+) ms/)[1]) < 2300, said);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Get declined' });
+      await sleep(500);
+      const declined = await mcp.tool('read_network_requests', { tabId: tab, bodies: true, urlPattern: '/api/declined' });
+      check('a reply the page never read is recorded, with the card number in it hidden', /got: \{"error":"card declined","card":"\[hidden\]"\}/.test(declined.text), declined.text);
+      await mcp.tool('navigate', { tabId: tab, url: U('/network.html?auto=1') });
+      await sleep(400);
+      const atLoad = await mcp.tool('read_network_requests', { tabId: tab, bodies: true, urlPattern: '/api/data' });
+      check('a request the page made while it was loading is shown', /got: .*"name":"Ada"/.test(atLoad.text), atLoad.text);
+    });
+
+    // Measured more than judged: does the early start end after its few seconds? In the WebKit
+    // test rig a registered script keeps running after it is unregistered (2026-11-28).
+    await section('how long the early start lasts', async () => {
+      await sleep(6000); // let the last action's early start end, so the next one registers afresh
+      await mcp.tool('navigate', { tabId: tab, url: U('/early.html') });
+      const armed = await js(tab, 'String(window.__early)');
+      check('the early start is in a page Claude opens, before the page\'s own scripts', /object/.test(armed), armed);
+      const trace = (await mcp.tool('safari_status', { trace: true })).text;
+      const registered = trace.split('\n').filter((l) => /early-registered/.test(l)).pop() || '';
+      const excludes = Number((registered.match(/"excludes":(\d+)/) || [])[1] || 0);
+      check('Safari takes the early start with the never-list left out', excludes > 0, registered || 'no early-registered event in the trace');
+      await mcp.tool('navigate', { tabId: tab, url: U('/later.html?wait=8000') });
+      await sleep(11000);
+      const after = await js(tab, 'location.pathname + " " + String(window.__early)');
+      console.log(`      a page that loaded 8 s after Claude's last action had the early start: ${/object/.test(after) ? 'yes (it stays registered)' : 'no (it ended as designed)'} [${after}]`);
+    });
+
     await section('stays alive in the background', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/clock.html') });
       await sleep(3000);

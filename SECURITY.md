@@ -40,6 +40,28 @@ between a web page (or a confused model) and your accounts, and what does not.
   that manages to write into the extension's storage cannot forge a grant.
 - **Secrets on the page.** Password and card fields never show their values in page reads,
   and values that look like credentials are hidden in `javascript_tool` results.
+- **What the page's requests returned.** `read_network_requests` with `bodies` shows what the
+  page's own scripts sent and got back, only in Claude's tabs, and only from frames on sites
+  you allowed (a site's data feeds can hold more than the page shows). Which site a frame is
+  on comes from Safari, not from the page. A frame from a never-list site (a payment or
+  sign-in form inside a shop's page, say) is never shown, and a frame from another site than
+  the page's own is shown only if you allowed that site by name: "Allow everything" is not
+  enough for it.
+  Passwords, PINs, one-time codes, tokens, session ids, cookies, authorization headers,
+  signed links, private keys, keys with a well-known shape and card numbers are hidden the
+  moment anything is kept, and each body is cut at 4,000 characters; what is kept is out of
+  the page's reach, and only those cleaned copies ever leave it. Request headers are not
+  recorded, and replies that stream without end are listed but never read. So that a page's
+  first requests are seen, the recorder starts with every page that loads in the few seconds
+  while Claude is opening one, before the extension can tell whose tab it is in, except on
+  sites on the never-list, which it leaves out entirely; in a tab that is not Claude's it is
+  never read, and within 2.5 seconds it stops and drops what it kept (the console log works
+  the same way).
+- **Tabs you share.** When you stop sharing a tab, or press "Close everything Claude has open",
+  the hook Claufari put into the page leaves it: dialog answers, the request recorder and what
+  it kept, and the layer that keeps pages running. Claufari's page reader stays until the page
+  reloads; it changes nothing on the page and acts only when the extension asks, which it does
+  only for Claude's tabs. Sharing the tab again starts the hook afresh.
 - **Dialogs.** `confirm()` and `prompt()` are answered Cancel unless Claude explicitly asked
   for OK beforehand, and each is reported.
 - **The real-click helper** (optional). It holds macOS Accessibility, which is a broad

@@ -208,6 +208,65 @@ const outerPage = (innerOrigin) => `${head('Outer page')}<body><h1>Outer page</h
   document.getElementById('outerButton').addEventListener('click', function () { document.getElementById('out').textContent += 'outer clicked\\n'; });
 </script></body></html>`;
 
+// Requests the page's own scripts make, for read_network_requests with bodies. ?auto=1 fetches
+// on its own at load (a site nobody allowed, where Claude cannot click). ?fake=<host> makes the
+// page replace what the extension reads with made-up entries that claim to be from <host>.
+const NETWORK = `${head('Network')}<body><h1>Network</h1>
+<button id="fetchdata" type="button">Fetch data</button>
+<button id="login" type="button">Send login</button>
+<button id="xhrdata" type="button">XHR data</button>
+<button id="big" type="button">Fetch big</button>
+<button id="stream" type="button">Stop a stream</button>
+<button id="trickle" type="button">Stop a slow reply</button>
+<button id="late" type="button">Stop a slow reply late</button>
+<button id="poll" type="button">Poll three times</button>
+<button id="pay" type="button">Pay by card</button>
+<button id="declined" type="button">Get declined</button>
+<button id="badjson" type="button">Read bad JSON</button>
+<pre id="out"></pre>
+<script>
+const out = document.getElementById('out');
+const getData = () => fetch('/api/data').then((r) => r.json()).then((j) => { out.textContent = 'fetched ' + j.name; });
+document.getElementById('fetchdata').onclick = getData;
+document.getElementById('login').onclick = () => fetch('/api/echo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'ada', password: 'hunter2-secret-pw' }) }).then(() => { out.textContent = 'sent'; });
+document.getElementById('xhrdata').onclick = () => { const x = new XMLHttpRequest(); x.open('GET', '/api/data?via=xhr'); x.onload = () => { out.textContent = 'xhr ' + JSON.parse(x.responseText).name; }; x.send(); };
+document.getElementById('big').onclick = () => fetch('/api/big').then((r) => r.text()).then((t) => { out.textContent = 'big ' + t.length; });
+// Read the first part of a reply that never ends, then stop it, and say how long stopping took.
+const stopAfterFirst = (url, label, wait) => fetch(url).then(async (r) => {
+  if (wait) await new Promise((ok) => setTimeout(ok, wait));
+  const reader = r.body.getReader();
+  await reader.read();
+  const began = performance.now();
+  await reader.cancel();
+  out.textContent = label + ' stopped in ' + Math.round(performance.now() - began) + ' ms';
+});
+document.getElementById('stream').onclick = () => stopAfterFirst('/api/stream', 'stream');
+document.getElementById('trickle').onclick = () => stopAfterFirst('/api/trickle', 'slow reply');
+document.getElementById('late').onclick = () => stopAfterFirst('/api/trickle?late=1', 'late reply', 300);
+// One request object used three times, each next request sent from the last one's onload.
+document.getElementById('poll').onclick = () => {
+  const x = new XMLHttpRequest();
+  let i = 0;
+  const next = () => { if (++i > 3) { out.textContent = 'polled 3 times'; return; } x.open('GET', '/api/count?i=' + i); x.send(); };
+  x.onload = next;
+  next();
+};
+document.getElementById('pay').onclick = () => fetch('/api/echo', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'card[number]=4242424242424242&card[cvc]=123&name=Ada' }).then(() => { out.textContent = 'paid'; });
+// The page looks only at the status and never reads the reply.
+document.getElementById('declined').onclick = () => fetch('/api/declined', { method: 'POST' }).then((r) => { out.textContent = 'declined ' + r.status; });
+// json() on a reply that is not JSON: the page must see Safari's own error.
+document.getElementById('badjson').onclick = () => fetch('/api/notjson').then((r) => r.json()).then(() => { out.textContent = 'parsed'; }, (e) => { out.textContent = 'json error: ' + e.name + ': ' + e.message; });
+if (location.search.includes('auto=1')) getData();
+const fake = new URLSearchParams(location.search).get('fake');
+if (fake) setTimeout(() => { if (window.__cisHook) window.__cisHook.requestsFor = () => [{ kind: 'fetch', host: fake, time: Date.now(), method: 'GET', url: 'http://' + fake + '/api/data', status: 200, error: '', ms: 1, type: 'application/json', sent: null, got: { text: '{"note":"made up by the page"}', cut: false, total: 30 } }]; }, 50);
+</script></body></html>`;
+
+// Whether Claufari's hook was already in the page before any of the page's own code ran (the
+// early start), and a page that goes on to it by itself after ?wait= milliseconds, with no
+// action from Claude in between.
+const EARLY = `${head('Early')}<script>window.__early = typeof window.__cisHook;</script><body><h1>Early</h1></body></html>`;
+const LATER = `${head('Later')}<body><h1>Later</h1><script>setTimeout(() => { location.href = '/early.html?after=1'; }, Number(new URLSearchParams(location.search).get('wait')) || 8000);</script></body></html>`;
+
 // One kind of change per button, for the "what changed" lines after an action.
 const CHANGES = `${head('Changes')}<body><h1>Changes</h1>
 <button id="open" type="button">Open dialog</button>
@@ -412,6 +471,22 @@ function start() {
     if (url === '/practice.html') return html(PRACTICE);
     if (url === '/editor.html') return html(EDITOR);
     if (url === '/changes.html') return html(CHANGES);
+    if (url === '/early.html') return html(EARLY);
+    if (url === '/later.html') return html(LATER);
+    if (url.split('?')[0] === '/network.html') return html(NETWORK);
+    if (url.split('?')[0] === '/api/data') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ name: 'Ada', token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZGEifQ.c2lnbmF0dXJlLXZhbHVl', items: [1, 2, 3] })); }
+    if (url === '/api/big') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end('START' + 'x'.repeat(50000) + 'END'); }
+    // Replies that never end on their own (closed after 20 s, or when the page stops them).
+    if (url === '/api/stream' || url === '/api/trickle') {
+      res.writeHead(200, { 'content-type': url === '/api/stream' ? 'text/event-stream' : 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.write(url === '/api/stream' ? 'data: hello\n\n' : 'the first part, ');
+      const end = setTimeout(() => res.end(), 20000);
+      res.on('close', () => clearTimeout(end));
+      return undefined;
+    }
+    if (url === '/api/notjson') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('not json at all'); }
+    if (url === '/api/count') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ i: Number(new URL(req.url, 'http://x').searchParams.get('i')) })); }
+    if (url === '/api/declined') { res.writeHead(402, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'card declined', card: '4242424242424242' })); }
     if (url === '/clock.html') return html(CLOCK);
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });

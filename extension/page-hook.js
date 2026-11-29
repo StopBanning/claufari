@@ -1,16 +1,18 @@
 // Claufari: the part that runs in the page's own JavaScript world.
 //
-// It does three jobs, only in tabs Claude is using:
+// It does four jobs, only in tabs Claude is using:
 //   1. keeps a short log of console output and errors for read_console_messages;
 //   2. answers JavaScript dialogs, which would otherwise freeze a background tab until a
 //      person clicked, and notes pop-ups Safari blocked;
-//   3. keeps the page running although its window is not on screen (see "staying alive").
+//   3. keeps the page running although its window is not on screen (see "staying alive");
+//   4. keeps what the page's own requests sent and got back, for read_network_requests.
 //
 // It can arrive two ways. Normally the extension injects it into a tab it knows is Claude's
 // and confirms it at once. While Claude is in the middle of navigating, it is also
 // registered to run at the very start of new documents, before the page's own scripts; in
-// that case it cannot yet know whose tab it is in, so it installs only the harmless parts,
-// waits for the extension to confirm, and removes itself again if no confirmation comes.
+// that case it cannot yet know whose tab it is in, so it installs only the harmless parts
+// (the logs, the request recorder, staying alive), waits for the extension to confirm, and
+// removes itself again, with everything it kept, if no confirmation comes.
 
 (() => {
   if (window.__cisHook) return;
@@ -86,6 +88,15 @@
   // Installed only once the extension has confirmed this is Claude's tab: a person's own
   // tab must never have its dialogs answered for it.
 
+  // Undone when the person stops sharing the tab (see "confirm, or leave").
+  const undoDialogs = [];
+  function swap(target, name, replacement) {
+    const native = target[name];
+    target[name] = replacement;
+    undoDialogs.push(() => { if (target[name] === replacement) target[name] = native; });
+    return native;
+  }
+
   function installDialogs() {
     const nativeOpen = window.open;
     // A real click gives the page a genuine user gesture, and with it the right to open a
@@ -97,10 +108,10 @@
     for (const name of ['click', 'showPicker']) {
       const native = HTMLInputElement.prototype[name];
       if (typeof native !== 'function') continue;
-      HTMLInputElement.prototype[name] = function () {
+      swap(HTMLInputElement.prototype, name, function () {
         if (guarded(this)) { hook.pickers = (hook.pickers || 0) + 1; return undefined; }
         return native.apply(this, arguments);
-      };
+      });
     }
     const noteDialog = (type, message, answer) => {
       hook.dialogs.push({ type, message: clip(String(message == null ? '' : message), 1000), answer, time: Date.now() });
@@ -108,15 +119,15 @@
     };
     // Confirm and prompt are answered "Cancel" unless Claude armed the next one, so nothing
     // destructive is approved before it has seen the question.
-    window.alert = function (message) { noteDialog('alert', message, 'closed'); };
-    window.confirm = function (message) {
+    swap(window, 'alert', function (message) { noteDialog('alert', message, 'closed'); });
+    swap(window, 'confirm', function (message) {
       const armed = hook.next;
       hook.next = null;
       const accept = !!(armed && armed.accept);
       noteDialog('confirm', message, accept ? 'OK' : 'Cancel');
       return accept;
-    };
-    window.prompt = function (message, fallback) {
+    });
+    swap(window, 'prompt', function (message, fallback) {
       const armed = hook.next;
       hook.next = null;
       if (armed && armed.accept) {
@@ -126,8 +137,8 @@
       }
       noteDialog('prompt', message, 'Cancel');
       return null;
-    };
-    window.open = function () {
+    });
+    swap(window, 'open', function () {
       const opened = nativeOpen.apply(this, arguments);
       if (!opened) {
         try {
@@ -136,7 +147,7 @@
         } catch (e) { /* unparseable URL */ }
       }
       return opened;
-    };
+    });
   }
 
   // ---------------------------------------------------------------- staying alive in the background
@@ -319,6 +330,404 @@
     });
   }
 
+  // ---------------------------------------------------------------- what the page's requests returned
+  // For read_network_requests with bodies: what the page's own scripts sent and got back (fetch
+  // and XMLHttpRequest), shown only on a site the person allowed and only when Claude asks.
+  // Credential-like values and card numbers are hidden, and bodies cut, the moment anything is
+  // kept, and what is kept is out of the page's reach: only those cleaned copies ever leave.
+  // The page gets exactly what it asked for. A body is recorded as the page reads it; one the
+  // page leaves unread is read from a copy for at most a second and a half. Streams are never
+  // copied, so a page can always stop one at once.
+  // Like the console log, this starts at the very start of the document, before the extension
+  // can say whose tab it is: a page's first requests are often the ones that matter. In a tab
+  // that turns out not to be Claude's it stops, and what it kept is dropped unread, when the
+  // hook takes itself back out.
+
+  // ---- secrets (test/secrets.test.js runs this part on its own)
+  const BODY_LIMIT = 4000; // shown per body
+  const KEEP = BODY_LIMIT * 2; // kept per body
+  const HIDDEN = '[hidden]';
+
+  // Names whose values are hidden, matched after normalizing: lower case, camelCase split, and
+  // everything but letters and digits turned into "_", so "cardNumber", "card[number]" and
+  // "X-Auth-Token" all count. "author", "authority", "passenger" and "max_tokens" do not.
+  const STRONG = new RegExp([
+    'pass(word|wd|phrase|code)', '(^|_)pass(_|$)', 'passport_?(number|num|no)', '(^|_)pwd?(_|$)', 'secret', 'token(?!s(_|$))', 'cookie',
+    'credential', 'csrf', 'xsrf', 'jwt', 'bearer', '(api|access|secret|private|signing|encryption|client|master|license)_?key',
+    'signature', '(^|_)sig(_|$)', 'assertion', 'code_?verifier', '(^|_)(otp|totp|hotp|mfa|2fa)(_|$)', 'one_?time',
+    '(verification|recovery|backup|security)_?code', '(^|_)pin(_?code)?(_|$)', 'cvc', 'cvv', 'cvn', '(^|_)csc(_|$)',
+    '(^|_)cvd(_|$)', '(^|_)cid(_|$)', '(^|_)cv2(_|$)', 'verification_?value', 'card_?(verification|security)',
+    'card_?(number|num|no|code)(_|$)', '(^|_)cc_?(num|number)(_|$)', '(^|_)pan(_|$)', '(^|_)ssn(_|$)', 'social_?security', 'iban',
+    'routing_?number', 'account_?(number|num|no)(_|$)',
+  ].join('|'));
+  // These hide a value given straight to them, but not everything inside an object under them.
+  const WEAK = /session|(^|_)sid(_|$)|auth(?!or(?!i[sz]))/;
+  // Numbers are hidden only under names for numbers people keep secret.
+  const NUMERIC = /pass|(^|_)pwd?(_|$)|(^|_)pin(_|$)|pin_?code|otp|cvc|cvv|cvn|csc|cvd|(^|_)cid(_|$)|cv2|verification|card|(^|_)cc_|(^|_)pan(_|$)|ssn|iban|routing|account|code/;
+  const normal = (name) => String(name).replace(/%5B/gi, '[').replace(/%5D/gi, ']').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const secretName = (name) => { const n = normal(name); return STRONG.test(n) || WEAK.test(n); };
+
+  function luhn(digits) {
+    let sum = 0;
+    for (let i = 0; i < digits.length; i++) {
+      let d = digits.charCodeAt(digits.length - 1 - i) - 48;
+      if (i % 2) { d *= 2; if (d > 9) d -= 9; }
+      sum += d;
+    }
+    return sum % 10 === 0;
+  }
+  // A card number: 13 to 19 digits that start like a card network's and pass the check digit.
+  const cardLike = (digits) => digits.length >= 13 && digits.length <= 19 && /^(4|5[1-5]|2[2-7]|3[47]|3[0689]|6(011|5|4[4-9]|2)|35)/.test(digits) && luhn(digits);
+  // A token's look: long, mixing both cases with digits, or long hex. Paths and file names are not tokens.
+  function secretish(s) {
+    if (/^eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}$/.test(s)) return true;
+    if (s.length < 40 || (s.match(/\//g) || []).length > 1 || /\.(m?js|css|png|jpe?g|gif|svg|webp|avif|woff2?|ttf|json|html?|map)$/i.test(s)) return false;
+    return (s.length <= 4096 && /^[A-Za-z0-9+/_=.-]+$/.test(s) && /\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s)) || /^[0-9a-f]+$/i.test(s);
+  }
+  const keyLooking = (t) => /\d/.test(t) || (/[a-z]/.test(t) && /[A-Z]/.test(t)) || /=$/.test(t) || t.length >= 20;
+  // name=value, name: value, "name": value, 'name': value, and \"name\": \"value\" inside a JSON
+  // string. Only names are matched, and a value is taken only after a secret name, so this is
+  // one pass, and the value of an ordinary name is still searched (next=https://...?token=...).
+  const NAME = '[A-Za-z_][\\w.%\\[\\]-]{0,63}';
+  // Quotes escaped once or more (JSON inside a JSON string, at any depth) count as quotes.
+  const NAMED = new RegExp('(?:\\\\+"(' + NAME + ')\\\\+"|"(' + NAME + ')"|\'(' + NAME + ')\'|(' + NAME + '))\\s*[:=]\\s*(?!//)', 'g');
+  const VALUE = /\\+"(?:(?!\\+")[\s\S])*\\+"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:\[hidden\]|[^\s&,;)}\]"'<>])+/y;
+  function pairs(text) {
+    let out = '';
+    let from = 0;
+    NAMED.lastIndex = 0;
+    for (let m = NAMED.exec(text); m; m = NAMED.exec(text)) {
+      if (!secretName(m[1] || m[2] || m[3] || m[4])) continue;
+      const at = m.index + m[0].length;
+      VALUE.lastIndex = at;
+      const value = VALUE.exec(text);
+      if (!value || /^\\?["']?(true|false|null)\\?["']?$/.test(value[0])) continue;
+      out += text.slice(from, at) + HIDDEN;
+      from = at + value[0].length;
+      NAMED.lastIndex = from;
+    }
+    return out + text.slice(from);
+  }
+
+  // Values hidden wherever they appear: in plain text, in form bodies, in URLs and inside JSON strings.
+  function scrubText(text) {
+    let s = String(text)
+      .replace(/-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----[\s\S]*?(-----END ([A-Z ]+ )?PRIVATE KEY-----|$)/g, HIDDEN)
+      .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}/g, HIDDEN)
+      .replace(/\b((sk|rk)_(live|test)_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{35}|sk-(ant-)?[\w-]{20,}|glpat-[\w-]{20,}|npm_[A-Za-z0-9]{36})\b/g, HIDDEN)
+      .replace(/\b(Bearer|bearer|Basic|Digest|Negotiate)(\s+)([A-Za-z0-9._~+/=-]{6,})/g, (m, scheme, gap, t) => (keyLooking(t) ? scheme + gap + HIDDEN : m))
+      .replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^\s/:@"'\\]+):([^\s/@"'\\]+)@/gi, '$1$2:' + HIDDEN + '@')
+      // webhook links carry their secret in the path
+      .replace(/(hooks\.slack\.com\/(?:services|workflows|triggers)\/)[\w/-]+/g, '$1' + HIDDEN)
+      .replace(/(discord(?:app)?\.com\/api\/webhooks\/\d+\/)[\w-]+/g, '$1' + HIDDEN)
+      // JSON sent URL-encoded in a form value: shown decoded, if anything in it had to be hidden
+      .replace(/([=:]\s*)((?:%7B|%5B)[^&\s"']*)/gi, (m, lead, coded) => {
+        let plain;
+        try { plain = decodeURIComponent(coded); } catch (e) { return m; }
+        const clean = hideSecrets(plain);
+        return clean === plain ? m : lead + clean;
+      });
+    s = pairs(s);
+    return s
+      .replace(/[A-Za-z0-9+/_=.-]{40,}/g, (m) => (secretish(m) ? HIDDEN : m))
+      .replace(/(^|[^\d])(\d(?:[ -]?\d){12,18})(?!\d)/g, (m, lead, num) => (cardLike(num.replace(/[ -]/g, '')) ? lead + HIDDEN : m));
+  }
+
+  // JSON, read leniently so a body cut short works too, and written back as it came: numbers
+  // keep every digit. A value under a secret name is hidden; under a strong one, so is
+  // everything inside it. {"name": "Authorization", "value": ...} pairs count as well.
+  // Anything that only looks like JSON (a log line in brackets, a JavaScript object) goes to the
+  // plain-text rules instead.
+  function scrubJson(text) {
+    let out = '';
+    const stack = []; // one per open object or array: { obj, hide, label, spot }
+    let atName = false; // in an object, where a name comes next
+    let name = null; // the name the next value belongs to
+    const n = text.length;
+    let i = 0;
+    const top = () => stack[stack.length - 1] || null;
+    const hiddenHere = (numeric) => {
+      const t = top();
+      if (t && t.hide) return true;
+      if (name == null) return false;
+      const k = normal(name);
+      if (t && t.label && /^(value|val|content)$/.test(k)) return true;
+      return (STRONG.test(k) || WEAK.test(k)) && (!numeric || NUMERIC.test(k));
+    };
+    while (i < n) {
+      const ch = text[i];
+      if (ch === '"') {
+        let j = i + 1;
+        while (j < n && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+        const raw = text.slice(i + 1, Math.min(j, n));
+        const end = j < n ? '"' : '';
+        const t = top();
+        if (t && t.obj && atName) {
+          out += '"' + raw + end;
+          name = raw;
+          atName = false;
+        } else {
+          if (t && t.obj && name != null && /^(name|key|field|header|param)$/.test(normal(name)) && secretName(raw) && !t.label) {
+            t.label = true;
+            // {"value": "...", "name": "password"}: the value came first, so hide it now.
+            if (t.spot) { out = out.slice(0, t.spot[0]) + '"' + HIDDEN + '"' + out.slice(t.spot[1]); t.spot = null; }
+          }
+          const start = out.length;
+          out += '"' + (hiddenHere(false) ? HIDDEN : scrubText(raw.replace(/\\\//g, '/'))) + end;
+          if (t && t.obj && !t.label && name != null && /^(value|val|content)$/.test(normal(name))) t.spot = [start, out.length];
+        }
+        i = j + 1;
+        continue;
+      }
+      if (ch === '{' || ch === '[') {
+        const t = top();
+        stack.push({ obj: ch === '{', hide: !!((t && t.hide) || (name != null && STRONG.test(normal(name)))), label: false, spot: null });
+        atName = ch === '{';
+        name = null;
+        out += ch;
+        i++;
+        continue;
+      }
+      if (ch === '}' || ch === ']') { stack.pop(); name = null; atName = false; out += ch; i++; continue; }
+      if (ch === ',') { const t = top(); atName = !!(t && t.obj); name = null; out += ch; i++; continue; }
+      let j = i;
+      while (j < n && !/[\s,:{}[\]"]/.test(text[j])) j++;
+      if (j === i) { out += ch; i++; continue; }
+      const bare = text.slice(i, j);
+      if (/^(true|false|null)$/.test(bare)) out += bare;
+      else if (/^-?\d[\d.eE+-]*$/.test(bare)) out += hiddenHere(true) || cardLike(bare.replace(/^-/, '')) ? '"' + HIDDEN + '"' : bare;
+      else return scrubText(text); // not JSON after all
+      i = j;
+    }
+    return out;
+  }
+
+  function hideSecrets(text) {
+    const s = String(text);
+    const lead = (/^\s*\)\]\}'[^\n]*\n/.exec(s) || [''])[0];
+    return /^\s*[[{]/.test(s.slice(lead.length)) ? lead + scrubJson(s.slice(lead.length)) : scrubText(s);
+  }
+  // A copy that shares no memory with the page's string, which may be very large.
+  const fresh = (s) => JSON.parse(JSON.stringify(String(s)));
+  // What is kept of a body: no more than can be shown, never ending in half a token, secrets hidden.
+  function keep(raw, total) {
+    let s = String(raw == null ? '' : raw);
+    let cut = total === null || (typeof total === 'number' && total > s.length);
+    if (s.length > KEEP) {
+      s = s.slice(0, KEEP);
+      const tail = /[^\s,&;{}[\]"]*$/.exec(s);
+      if (tail && tail[0].length < 2048) s = s.slice(0, s.length - tail[0].length);
+      cut = true;
+    }
+    return { text: fresh(hideSecrets(s)), cut, total: typeof total === 'number' ? total : null };
+  }
+  // ---- end of secrets
+
+  const textual = (type) => !type || /json|text|xml|javascript|x-www-form-urlencoded|graphql/i.test(type);
+  // Responses that may never end are read only by the page.
+  const streaming = (type) => /event-stream|ndjson|jsonl|json-seq|stream\+json|x-mixed-replace|^\s*multipart\//i.test(type || '');
+  const placeholder = (text) => ({ text, cut: false, total: null });
+  function bodyText(body) {
+    try {
+      if (body == null) return '';
+      if (typeof body === 'string') return body;
+      if (body instanceof URLSearchParams) return body.toString();
+      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        const parts = [];
+        for (const [k, v] of body.entries()) parts.push(encodeURIComponent(k) + '=' + (typeof v === 'string' ? encodeURIComponent(v) : '[file ' + (v.name || '') + ']'));
+        return parts.join('&');
+      }
+      if (typeof Blob !== 'undefined' && body instanceof Blob) return '[' + (body.type || 'binary') + ', ' + body.size + ' bytes]';
+      if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return '[binary, ' + body.byteLength + ' bytes]';
+    } catch (e) { /* unreadable */ }
+    return '';
+  }
+
+  function installNetwork() {
+    if (hook.requestsFor) return;
+    const requests = []; // out of the page's reach: only cleaned copies leave
+    let recording = true;
+    const readers = new Set();
+    const note = (entry) => { if (!recording) return; requests.push(entry); if (requests.length > 100) requests.shift(); };
+    const settle = (entry, raw, total) => { try { entry.got = keep(raw, total); } catch (e) { /* never break the page */ } };
+
+    // A copy of a body the page left unread, read for at most `ms`.
+    async function readCopy(copy, ms) {
+      const reader = copy.body && typeof copy.body.getReader === 'function' ? copy.body.getReader() : null;
+      if (!reader) return { text: '', total: null };
+      readers.add(reader);
+      const decoder = new TextDecoder();
+      let text = '';
+      let stopped = false;
+      const stop = () => { stopped = true; try { reader.cancel().catch(() => {}); } catch (e) { /* already done */ } };
+      const timer = later(stop, ms);
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) { if (!stopped) text += decoder.decode(); break; }
+          text += decoder.decode(value, { stream: true });
+          if (text.length > KEEP) { stop(); break; }
+        }
+      } finally {
+        nativeClearTimeout.call(window, timer);
+        readers.delete(reader);
+      }
+      return { text, total: stopped ? null : text.length };
+    }
+
+    const pages = new WeakMap(); // Response -> its entry, for the page's own fetch calls
+    const nativeFetch = window.fetch;
+    let wrappedFetch = null;
+    if (typeof nativeFetch === 'function') {
+      wrappedFetch = function (input, init) {
+        if (!recording) return nativeFetch.apply(this, arguments);
+        let entry = null;
+        try {
+          const req = typeof Request !== 'undefined' && input instanceof Request ? input : null;
+          const sent = bodyText(init && 'body' in init ? init.body : null);
+          entry = {
+            kind: 'fetch', time: Date.now(),
+            method: String((init && init.method) || (req && req.method) || 'GET').toUpperCase(),
+            url: fresh(scrubText(new URL(req ? req.url : String(input), location.href).href)),
+            sent: sent ? keep(sent, sent.length) : null, status: null,
+          };
+        } catch (e) { entry = null; }
+        const result = nativeFetch.apply(this, arguments);
+        if (entry) {
+          note(entry);
+          result.then((response) => {
+            try {
+              entry.status = response.status;
+              entry.ms = Date.now() - entry.time;
+              entry.type = response.headers.get('content-type') || '';
+              if (!textual(entry.type)) { entry.got = placeholder('[' + (entry.type.split(';')[0].trim() || 'binary') + ']'); return; }
+              if (streaming(entry.type)) { entry.got = placeholder('[a stream, read only by the page: not recorded]'); return; }
+              pages.set(response, entry);
+              // By the next task the page has had its turn. If it has not started on the body
+              // (it may only check the status), read a copy instead.
+              later(() => {
+                if (!recording || entry.got || response.bodyUsed) return;
+                let copy;
+                try { copy = response.clone(); } catch (e) { return; }
+                readCopy(copy, 1500).then((r) => { if (!entry.got) settle(entry, r.text, r.total); }, () => {});
+              }, 0);
+            } catch (e) { /* never break the page */ }
+          }, (err) => { entry.error = String((err && err.message) || err || 'failed'); entry.ms = Date.now() - entry.time; });
+        }
+        return result;
+      };
+      window.fetch = wrappedFetch;
+    }
+
+    // What the page reads with text() or json() is recorded as it arrives, with no second read.
+    const NativeResponse = typeof Response !== 'undefined' ? Response : null;
+    const RP = NativeResponse ? NativeResponse.prototype : null;
+    const nativeText = RP && RP.text;
+    const nativeJson = RP && RP.json;
+    let wrappedText = null;
+    let wrappedJson = null;
+    if (typeof nativeText === 'function' && typeof nativeJson === 'function') {
+      wrappedText = function () {
+        const entry = recording ? pages.get(this) : undefined;
+        const read = nativeText.apply(this, arguments);
+        if (entry) read.then((t) => settle(entry, t, t.length), () => {});
+        return read;
+      };
+      wrappedJson = function () {
+        const entry = recording ? pages.get(this) : undefined;
+        if (!entry) return nativeJson.apply(this, arguments);
+        // Parsed by Safari itself, so the page gets exactly the result, or the error, it would have.
+        return nativeText.call(this).then((t) => { settle(entry, t, t.length); return nativeJson.call(new NativeResponse(t)); });
+      };
+      RP.text = wrappedText;
+      RP.json = wrappedJson;
+    }
+
+    const XP = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+    const nativeOpen = XP && XP.open;
+    const nativeSend = XP && XP.send;
+    let wrappedOpen = null;
+    let wrappedSend = null;
+    if (typeof nativeOpen === 'function' && typeof nativeSend === 'function') {
+      const states = new WeakMap(); // XMLHttpRequest -> the request it is on now
+      // Read while the object still holds this request's answer.
+      const finish = (xhr, state) => {
+        state.done = true;
+        const entry = state.entry;
+        try {
+          entry.status = xhr.status;
+          entry.ms = Date.now() - entry.time;
+          entry.type = xhr.getResponseHeader('content-type') || '';
+          if (xhr.status === 0) { entry.error = entry.error || 'failed'; return; }
+          const kind = xhr.responseType;
+          if ((kind === '' || kind === 'text') && textual(entry.type)) { const t = String(xhr.responseText || ''); settle(entry, t, t.length); }
+          else if (kind === 'json') { const t = String(JSON.stringify(xhr.response)); settle(entry, t, t.length); }
+          else entry.got = placeholder('[' + (kind || entry.type.split(';')[0].trim() || 'binary') + ']');
+        } catch (e) { /* the page's request goes on regardless */ }
+      };
+      wrappedOpen = function (method, url) {
+        if (recording) {
+          try {
+            const before = states.get(this);
+            if (before && before.sent && !before.done) {
+              // Pages often send the next request from the last one's onload, before our own
+              // listener runs: the answer is still here now, and gone once open() has run.
+              if (this.readyState === 4) finish(this, before);
+              else { before.done = true; before.entry.error = 'ended by the page'; }
+            }
+            states.set(this, { sent: false, done: false, entry: { kind: 'xhr', method: String(method || 'GET').toUpperCase(), url: fresh(scrubText(new URL(String(url), location.href).href)), status: null } });
+          } catch (e) { /* not ours to note */ }
+        }
+        return nativeOpen.apply(this, arguments);
+      };
+      wrappedSend = function (body) {
+        const state = recording ? states.get(this) : undefined;
+        if (state && !state.sent) {
+          state.sent = true;
+          const entry = state.entry;
+          const xhr = this;
+          try {
+            entry.time = Date.now();
+            const sent = bodyText(body);
+            entry.sent = sent ? keep(sent, sent.length) : null;
+            note(entry);
+            const onEnd = () => {
+              if (state.done || states.get(xhr) !== state) { xhr.removeEventListener('loadend', onEnd); return; }
+              if (xhr.readyState !== 4) return; // the end of the request before this one
+              xhr.removeEventListener('loadend', onEnd);
+              finish(xhr, state);
+            };
+            xhr.addEventListener('loadend', onEnd);
+          } catch (e) { /* the page's request goes on regardless */ }
+        }
+        return nativeSend.apply(this, arguments);
+      };
+      XP.open = wrappedOpen;
+      XP.send = wrappedSend;
+    }
+
+    // Not Claude's tab after all, or no longer: stop, drop what was kept, and give the page its
+    // own functions back. If the page has wrapped ours since, ours stays and only passes things on.
+    undo.push(() => {
+      recording = false;
+      requests.length = 0;
+      for (const reader of readers) { try { reader.cancel().catch(() => {}); } catch (e) { /* already done */ } }
+      readers.clear();
+      if (wrappedFetch && window.fetch === wrappedFetch) window.fetch = nativeFetch;
+      if (wrappedText && RP.text === wrappedText) RP.text = nativeText;
+      if (wrappedJson && RP.json === wrappedJson) RP.json = nativeJson;
+      if (wrappedOpen && XP.open === wrappedOpen) XP.open = nativeOpen;
+      if (wrappedSend && XP.send === wrappedSend) XP.send = nativeSend;
+    });
+
+    // What read_network_requests shows: copies, secrets already hidden, cut to what is shown.
+    const shown = (b) => (b ? { text: b.text.slice(0, BODY_LIMIT), cut: !!b.cut || b.text.length > BODY_LIMIT, total: b.total } : null);
+    hook.requestsFor = (needle, limit) => requests
+      .filter((e) => !needle || e.url.toLowerCase().includes(String(needle).toLowerCase()))
+      .slice(-Math.max(1, Math.min(Number(limit) || 50, 100)))
+      .map((e) => ({ kind: e.kind, time: e.time, method: e.method, url: e.url, status: e.status, error: e.error || '', ms: e.ms == null ? null : e.ms, type: e.type || '', sent: shown(e.sent), got: shown(e.got) }));
+  }
+
   // ---------------------------------------------------------------- confirm, or leave
 
   hook.confirm = (options) => {
@@ -329,17 +738,27 @@
     return true;
   };
 
+  // Takes everything back out, as if Claude had never been in the tab, and forgets what was
+  // kept. Also used when the person stops sharing a tab; sharing it again starts afresh.
+  // Once only, and only this hook: a newer one may have taken its place by the time a timer
+  // of this one fires.
+  let left = false;
+  function leave() {
+    if (left) return;
+    left = true;
+    for (const fn of undoDialogs.splice(0).concat(undoKeepAlive.splice(0), undo.splice(0))) { try { fn(); } catch (e) { /* ignore */ } }
+    try { if (window.__cisHook === hook) delete window.__cisHook; } catch (e) { /* ignore */ }
+  }
+  hook.release = () => { leave(); return true; };
+
   installKeepAlive();
+  installNetwork();
 
   if (given) {
     hook.confirm(given);
   } else {
     // Started on our own at document start: this may be somebody's own tab. If the
     // extension does not claim it shortly, take everything back out.
-    later(() => {
-      if (hook.confirmed) return;
-      for (const fn of undoKeepAlive.splice(0).concat(undo.splice(0))) { try { fn(); } catch (e) { /* ignore */ } }
-      try { delete window.__cisHook; } catch (e) { /* ignore */ }
-    }, 2500);
+    later(() => { if (!hook.confirmed) leave(); }, 2500);
   }
 })();
