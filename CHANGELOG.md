@@ -9,6 +9,7 @@
 - **`find` lists the best partial matches when nothing fits every word,** ranked by how many words fit, where it used to give up past a few missing words ("davida404 comment and its replies, Reply button" found nothing). Curly and straight quotes match each other ("What's new" finds Threads' "What’s new?"), a plural finds the singular ("replies" finds Reply), joining words such as "and" and "its" are not required, and "time" or "date" finds a link that shows a time stamp, as each post on X and Threads has. Actions named in words still act only on a full match.
 - **`wait_for` counts a toast that came and went.** X's "Your post was sent" shows for a moment; when it was gone before `wait_for` looked, the wait timed out though the post was live. The page's announcements (alerts, status lines, live regions) since the last action now count, and a wait that times out lists what the page announced meanwhile.
 - **A click on a button in a dialog that stays open says "The dialog … is still open."** After X's "Post all" the report named only where the focus went, which left it unclear whether the post had gone out.
+- **A simulated click says why the helper could not press the element,** where the page can tell: outside the visible part, covered by another element, in a pop-up list or a dialog the page draws.
 
 ## 0.7.0 (29 Nov 2026)
 

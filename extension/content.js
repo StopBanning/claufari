@@ -1440,9 +1440,23 @@
       if (st.el.isConnected) pointerEvent(st.el, 'pointerup', st.x, st.y, Object.assign({ button: 0, buttons: 0 }, st.mods));
       return { real: true, opened: null, prevented: false, notes: st.notes.concat(controlNotes(st.target, 0, false)) };
     }
+    const hidden = q.reason === 'element-not-found' ? whyUnseen(st.pressEl, st.x, st.y) : '';
     const out = simulateClicks(Object.assign({}, st, { skipPointerDown: true }));
     if (st.byRef) focusIfMissed(st.target.refEl, st.focusBefore);
-    return { real: false, opened: out.opened, prevented: out.prevented, notes: st.notes.concat(controlNotes(st.target, 0, true)) };
+    return { real: false, hidden, opened: out.opened, prevented: out.prevented, notes: st.notes.concat(controlNotes(st.target, 0, true)) };
+  }
+
+  // Why macOS Accessibility may not have listed an element, as far as the page can tell.
+  function whyUnseen(el, x, y) {
+    if (!el || !el.isConnected) return 'the page replaced the element while the helper looked';
+    const r = el.getBoundingClientRect();
+    if (r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) return 'it was outside the visible part of the page';
+    if (r.width < 4 || r.height < 4) return `it is only ${Math.round(r.width)}x${Math.round(r.height)} px`;
+    const top = document.elementFromPoint(x, y);
+    if (top && top !== el && !el.contains(top) && !top.contains(el)) return `${describe(top)} lies over it`;
+    if (el.closest('[popover], [role="listbox"], [role="menu"], [role="option"], [role="menuitem"]')) return 'it is in a pop-up list, which Safari often leaves out of what it tells Accessibility';
+    if (el.closest('dialog, [role="dialog"], [aria-modal="true"]')) return 'it is in a dialog drawn by the page, which Safari did not list';
+    return 'Safari left it out of what it tells Accessibility, as it does for some elements pages draw themselves';
   }
 
   // For form_input on a field inside a frame from another site: Safari refuses focus from
