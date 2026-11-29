@@ -1490,7 +1490,13 @@
       ? '\n(This site\'s Content-Security-Policy forbids eval in the page, so the code ran in the extension\'s isolated world: the DOM is the same, but variables defined by the page\'s own scripts are not visible.)'
       : '';
     if (res.threw) throw new ToolError('The script threw ' + res.text + note);
-    return afterAction(client, tab, seq, [res.text + note]);
+    // Said in full once per site in this tab; after that a word is enough.
+    const meta = metaFor(tab.id);
+    let site = '';
+    try { site = new URL(tab.url).origin; } catch (e) { site = ''; }
+    const said = note && meta.cspNoted === site;
+    if (note) meta.cspNoted = site;
+    return afterAction(client, tab, seq, [res.text + (said ? '\n(isolated world, as before)' : note)]);
   }
 
   // read_network_requests with bodies: what the page's own scripts sent and got back, kept by
