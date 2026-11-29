@@ -284,7 +284,21 @@ if (fake) setTimeout(() => { if (window.__cisHook) window.__cisHook.requestsFor 
 const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h1>
 <div id="draftish" contenteditable="true" spellcheck="true" aria-label="Post text" style="border:1px solid #999;padding:6px;min-height:2em"></div>
 <div id="rich" contenteditable="true" aria-label="Rich text" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"><p><br></p></div>
+<div id="late" contenteditable="true" aria-label="Late editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"></div>
 <pre id="out"></pre>
+<script>
+// Like Lexical (Threads' post box): takes each edit itself and draws it a moment later.
+(() => {
+  const late = document.getElementById('late');
+  let text = '';
+  late.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') text += e.data || '';
+    else if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteByCut' || e.inputType === 'deleteContent') text = '';
+    queueMicrotask(() => { late.textContent = text; });
+  });
+})();
+</script>
 <script>
 document.execCommand('defaultParagraphSeparator', false, 'p');
 const box = document.getElementById('draftish');

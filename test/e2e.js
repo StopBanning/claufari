@@ -1203,7 +1203,12 @@ class Rig {
       const rich = await findRef(tab, 'Rich text');
       const filled = await mcp.tool('form_input', { tabId: tab, ref: rich, value: 'First paragraph.\n\nSecond paragraph,\nits second line.' });
       const paras = JSON.parse(await draftish("JSON.stringify(Array.from(document.querySelectorAll('#rich p'), (p) => p.innerText))"));
-      check('form_input into a rich editor makes a paragraph of each, and a new line of a single line break', !filled.isError && JSON.stringify(paras) === JSON.stringify(['First paragraph.', 'Second paragraph,\nits second line.']), `${filled.text} | ${JSON.stringify(paras)}`);
+      check('form_input into a rich editor keeps a blank line as an empty paragraph, and a single line break as a new line', !filled.isError && paras.length === 3 && paras[0] === 'First paragraph.' && paras[1].trim() === '' && paras[2] === 'Second paragraph,\nits second line.', `${filled.text} | ${JSON.stringify(paras)}`);
+      // Threads' editor draws a moment later; the read-back said the field was empty.
+      const late = await findRef(tab, 'Late editor');
+      const lateFill = await mcp.tool('form_input', { tabId: tab, ref: late, value: 'Hello Threads' });
+      const lateShown = await draftish("document.getElementById('late').textContent");
+      check('form_input into an editor that draws later reports what it shows, never an empty field', !lateFill.isError && lateShown === 'Hello Threads' && /to "Hello Threads"/.test(lateFill.text), `${lateFill.text} | ${lateShown}`);
     });
 
     await section('what the page\'s requests returned', async () => {

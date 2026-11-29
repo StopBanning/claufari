@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+
+- **`form_input` into rich editors keeps blank lines and reads back what the editor shows.** On Threads, "a\n\nb" lost its gap: each blank line is now one more Return (an empty paragraph). And Threads' editor draws a moment later, so the result said the field was set to "" while it held the text, which invites a retry that puts the text in twice; the read-back now waits for the editor, and if it still shows nothing says to read the field before trying again.
 ## 0.7.0 (29 Nov 2026)
 
 - **Whole-page and element screenshots.** `computer` with `action: "screenshot"` and
