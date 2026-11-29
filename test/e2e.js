@@ -493,6 +493,8 @@ class Rig {
       check('tabs_create with a URL', /Title: Strict CSP page/.test(created.text), created.text);
       const js = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: cspTab, text: 'document.title + " / " + typeof window.strictGlobal' });
       check('js falls back to the isolated world and says so', /Strict CSP page \/ undefined/.test(js.text) && /isolated world/.test(js.text), js.text);
+      const again = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: cspTab, text: '1 + 1' });
+      check('... and the second time in that tab says it in a word, not the whole note again', /\(isolated world, as before\)/.test(again.text) && !/Content-Security-Policy/.test(again.text), again.text);
       const click = await mcp.tool('computer', { action: 'left_click', tabId: cspTab, ref: await findRef(cspTab, 'strict button') });
       check('clicks work under a strict CSP', !click.isError && await pageValue('/csp.html', "document.getElementById('msg').textContent") === 'strict button clicked', click.text);
       const shot = await mcp.tool('computer', { action: 'screenshot', tabId: cspTab });

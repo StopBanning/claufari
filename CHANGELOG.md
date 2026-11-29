@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The note that a script ran in the isolated world is said in full once per site in a tab;** after that, "(isolated world, as before)". Reading back several fields repeated the three-line note each time.
 - **An open dialog wins a tie when naming an element in words.** "Post button" with a Post button on the page and another in the open "New thread" dialog used to be refused as a tie; the one in the open dialog is now clicked.
 - **`form_input` into rich editors keeps blank lines and reads back what the editor shows.** On Threads, "a\n\nb" lost its gap: each blank line is now one more Return (an empty paragraph). And Threads' editor draws a moment later, so the result said the field was set to "" while it held the text, which invites a retry that puts the text in twice; the read-back now waits for the editor, and if it still shows nothing says to read the field before trying again.
 ## 0.7.0 (29 Nov 2026)
