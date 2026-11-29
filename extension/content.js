@@ -723,7 +723,14 @@
   // Words that say nothing about the element, or only how it looks ("the Backgrounds filter chip"
   // for a button named "Backgrounds43"). They may match, but need not.
   const FILLER = new Set(['the', 'a', 'an', 'of', 'for', 'in', 'on', 'at', 'to', 'with', 'that', 'this', 'labeled', 'labelled', 'called', 'named', 'element',
+    'and', 'or', 'its', 'it', 'is', 'by', 'from', 'my', 'your', 'their', 'his', 'her', 'under', 'below', 'above', 'near', 'next', 'inside', 'which',
     'chip', 'chips', 'pill', 'pills', 'badge', 'tag', 'tile', 'icon', 'item', 'option', 'filter', 'control', 'widget']);
+  // Curly quotes and the like read as the plain ones: Threads writes "What’s new?", Claude types "What's new".
+  const foldQuotes = (s) => String(s).replace(/[‘’‚‛ʼ′`´]/g, "'").replace(/[“”„‟″]/g, '"');
+  // "replies" finds "Reply", "buttons" finds "button".
+  const stemOf = (tok) => (tok.length > 4 && tok.endsWith('ies') ? tok.slice(0, -3) + 'y' : tok.length > 3 && tok.endsWith('s') && !tok.endsWith('ss') ? tok.slice(0, -1) : '');
+  // Words for a time stamp: X and Threads link each post's time, drawn from a <time> element.
+  const TIME_WORDS = new Set(['time', 'timestamp', 'date', 'posted', 'when']);
   // A word standing whole in a name, not only the start of a longer one ("flat" in "flat()", not
   // in "flatMap()"): such a hit counts a little more, so the exact one wins.
   const wholeIn = (name, tok) => {
@@ -743,7 +750,7 @@
   }
 
   function find(params) {
-    const query = collapse((params && params.query) || '').toLowerCase();
+    const query = foldQuotes(collapse((params && params.query) || '').toLowerCase());
     if (!query) throw new Error('find needs a query.');
     let phrased = query;
     for (const [pattern, word] of ROLE_PHRASES) phrased = phrased.replace(pattern, word);
@@ -765,13 +772,16 @@
       const scored = [];
       for (const node of flat) {
         const el = node.el;
-        const name = (node.name || '').toLowerCase();
-        const extra = el && el.nodeType === 1 && node.role !== 'text'
+        const name = foldQuotes((node.name || '').toLowerCase());
+        const isEl = el && el.nodeType === 1 && node.role !== 'text';
+        const extra = isEl
           ? [el.id, el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('aria-description'), el.getAttribute('data-testid'), el.getAttribute('alt'),
+            el.getAttribute('aria-placeholder'), el.getAttribute('data-placeholder'),
             // class names count too, a little: a date picker's month dropdown is named only by its months
             typeof el.className === 'string' ? el.className.replace(/[_-]+/g, ' ') : ''].filter(Boolean).join(' ')
           : '';
-        const hay = (node.role + ' ' + name + ' ' + (node.attrs || []).join(' ') + ' ' + extra).toLowerCase();
+        const hay = foldQuotes((node.role + ' ' + name + ' ' + (node.attrs || []).join(' ') + ' ' + extra).toLowerCase());
+        let timed = null; // whether a link or button shows a time stamp, looked up only when asked
         let score = 0;
         let missed = 0;
         let hits = 0;
@@ -779,7 +789,13 @@
           const roles = ROLE_WORDS[tok];
           if (roles && roles.includes(node.role)) { score += 2; hits++; continue; }
           if (name.includes(tok)) { score += wholeIn(name, tok) ? 3.5 : 3; hits++; continue; }
-          if (hay.includes(tok)) { score += 1; hits++; continue; }
+          const stem = stemOf(tok);
+          if (stem && name.includes(stem)) { score += 2.5; hits++; continue; }
+          if (hay.includes(tok) || (stem && hay.includes(stem))) { score += 1; hits++; continue; }
+          if (TIME_WORDS.has(tok) && isEl && node.interactive) {
+            if (timed === null) timed = el.localName === 'time' || !!el.querySelector('time');
+            if (timed) { score += 2; hits++; continue; }
+          }
           if (FILLER.has(tok) && words.length > 1) continue;
           missed++;
           score -= 3;
@@ -815,8 +831,10 @@
       }
     }
     let closest = false;
+    // Partial matches, best first: each missing word costs points, so the element that fits
+    // the most words leads. Any one word that fits is enough to be listed.
     if (!scored.length && params && params.loose && tokens.length > 1) {
-      scored = rank(tokens, Math.floor(tokens.length / 2));
+      scored = rank(tokens, tokens.length - 1).slice(0, 8);
       closest = scored.length > 0;
     }
     const scoreOf = new Map(scored.map((entry) => [entry.node, entry.score]));

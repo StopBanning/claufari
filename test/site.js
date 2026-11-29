@@ -198,8 +198,19 @@ const PRACTICE = `${head('Practice')}<body>
   <div class="column" draggable="true" style="width:120px;height:60px;border:1px solid #333"><header>B</header></div>
 </div>
 <iframe title="Note frame" srcdoc="<p>Words inside the frame</p>" width="300" height="60"></iframe>
+<h3>Feed</h3>
+<article aria-label="davida404 comment"><p>davida404: nice reel</p><a href="#p1" id="when"><time datetime="2026-11-29T12:00">5h</time></a> <button type="button" id="reply" onclick="document.getElementById('out').textContent='reply'">Reply</button></article>
+<div id="composer" contenteditable="true" role="textbox" aria-label="Post body" style="min-height:20px;border:1px solid #999"></div><div id="ph">What’s new?</div>
+<button type="button" id="send">Post all</button> <button type="button" id="route">Go home</button><div id="toasts"></div>
 <p id="out"></p>
 <script>
+  // A toast like X's: shown for a moment after a post goes out, then removed.
+  document.getElementById('send').onclick = () => setTimeout(() => {
+    const t = document.createElement('div'); t.setAttribute('role', 'alert'); t.textContent = 'Your post was sent.';
+    document.getElementById('toasts').appendChild(t); setTimeout(() => t.remove(), 600);
+  }, 50);
+  // A single-page app moving to another route without loading a page.
+  document.getElementById('route').onclick = () => history.pushState({}, '', '/practice.html?home=1');
   let dragged = null;
   for (const col of document.querySelectorAll('.column')) {
     col.addEventListener('dragstart', (e) => { dragged = col; e.dataTransfer.setData('text/plain', col.textContent); });
