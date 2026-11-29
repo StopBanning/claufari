@@ -1,0 +1,21 @@
+# Roadmap
+
+What Claufari means to do later, roughly in order. Fixes found by benchmarks and real use come first.
+
+## Next
+
+- **Benchmark against other Safari tools.** Two blind rounds against Claude in Chrome are done
+  ([round one](docs/benchmark/results-2026-11-29-blind.md), [round two](docs/benchmark/results-2026-11-29-round2.md)).
+  The other Safari MCP projects come next, on the same tasks.
+- **Keep fixing what real use finds.** Every snag from real sessions so far has become a fix and a test.
+
+## Known limits
+
+- **Real-time games and animations in a hidden window.** Safari draws a window that is behind other windows at about
+  5 frames a second. Claufari does not bring its window to the front, so fast games need the window visible.
+
+## Parked
+
+- **A chat panel inside Safari**, like Claude in Chrome's side panel, for people who do not use Claude Code or the
+  Claude app. Claufari is driven from those today. A panel needs its own sign-in to Claude and its own chat, which
+  is a large piece of work; it waits until the gaps in driving the browser are closed.
