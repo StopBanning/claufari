@@ -1059,6 +1059,8 @@ class Rig {
       const stuck = img && img.at(640 * k | 0, 2020 * k | 0);
       const rode = img && img.at(640 * k | 0, 2450 * k | 0);
       check('a sticky bar stays in its place in the page', near(stuck, [255, 255, 255]) && near(rode, [255, 0, 255]), JSON.stringify([stuck, rode]));
+      const late = img && img.at(250 * k | 0, 3200 * k | 0);
+      check('a picture that loads only when scrolled to (and takes 0.7 s) is in it', near(late, [0, 64, 0]), JSON.stringify(late));
       const after = await pageValue('/tall.html', "[window.scrollY, document.getElementById('bar').style.visibility, document.getElementById('sticky').style.position].join('|')");
       check('afterwards the page is scrolled back and its styles are as they were', after === '400||sticky', after);
 

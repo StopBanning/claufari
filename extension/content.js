@@ -2443,11 +2443,24 @@
     window.scrollTo({ left: Number(p.x) || 0, top: Number(p.y) || 0, behavior: 'instant' });
     const root = document.scrollingElement || document.documentElement;
     const answer = () => ({ x: Math.round(window.scrollX), y: Math.round(window.scrollY), pageH: root.scrollHeight });
-    // Two frames, so what was scrolled in has been painted before the capture.
-    return new Promise((resolve) => {
-      const t = setTimeout(() => resolve(answer()), 400);
-      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); resolve(answer()); }));
+    // Pictures that load as they scroll into view (Wikipedia's, most news sites') get up to 1.5 s
+    // to arrive; then two frames, so what came in has been painted before the capture.
+    const loading = () => Array.from(document.images).filter((img) => {
+      if (img.complete || img.loading === 'lazy' && !img.currentSrc && !img.src) return false;
+      const r = img.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+    }).length;
+    const painted = () => new Promise((resolve) => {
+      const t = setTimeout(resolve, 400);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); resolve(); }));
     });
+    return (async () => {
+      const until = Date.now() + 1500;
+      await new Promise((r) => setTimeout(r, 120)); // a lazy loader swaps in its pictures on scroll
+      while (loading() && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+      await painted();
+      return answer();
+    })();
   }
   function shotEnd() {
     shotRestore();

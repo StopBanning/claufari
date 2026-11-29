@@ -141,6 +141,20 @@ const CLOCK = `${head('Clock')}<body><h1>Clock</h1><input id="q" type="text" ari
   };
 </script></body></html>`;
 
+// A one-pixel PNG of one colour, stretched on the page to make a block easy to find in a picture.
+function solidPng(r, g, b) {
+  const zlib = require('zlib');
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.from([0, r, g, b]))), chunk('IEND', Buffer.alloc(0))]);
+}
+const DARK_GREEN = solidPng(0, 64, 0);
+
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 const SUBMITTED = `${head('Submitted')}<body><h1>Form received</h1><pre id="query"></pre><script>document.getElementById('query').textContent = location.search;</script></body></html>`;
@@ -309,7 +323,11 @@ render();
 // header that must appear once, a sticky bar that must stay in its place, and a card.
 const TALL = `${head('Tall')}<body style="margin:0">
 <div id="bar" style="position:fixed;top:0;left:0;right:0;height:60px;background:#000;color:#fff;z-index:5">Fixed header</div>
-${['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff', '#ff8000', '#808080'].map((c, i) => `<div class="band" style="height:500px;background:${c}">${i === 4 ? '<div id="sticky" style="position:sticky;top:0;height:40px;background:#fff">Sticky bar</div>' : ''}${i === 4 ? '<div id="card" style="margin:200px 0 0 100px;width:300px;height:150px;background:#8000ff">Card</div>' : ''}</div>`).join('')}
+${['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff', '#ff8000', '#808080'].map((c, i) => `<div class="band" style="height:500px;background:${c}">${i === 4 ? '<div id="sticky" style="position:sticky;top:0;height:40px;background:#fff">Sticky bar</div>' : ''}${i === 6 ? '<img id="late" data-src="/slow.png" style="display:block;position:relative;top:100px;margin-left:100px;width:300px;height:200px">' : ''}${i === 4 ? '<div id="card" style="margin:200px 0 0 100px;width:300px;height:150px;background:#8000ff">Card</div>' : ''}</div>`).join('')}
+<script>
+// Like Wikipedia's pictures: the address is filled in only once the picture scrolls into view.
+new IntersectionObserver((seen, obs) => { for (const e of seen) if (e.isIntersecting) { e.target.src = e.target.dataset.src; obs.unobserve(e.target); } }).observe(document.getElementById('late'));
+</script>
 </body></html>`;
 
 const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
@@ -592,6 +610,7 @@ function start() {
     if (url === '/api/count') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ i: Number(new URL(req.url, 'http://x').searchParams.get('i')) })); }
     if (url === '/api/declined') { res.writeHead(402, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'card declined', card: '4242424242424242' })); }
     if (url === '/clock.html') return html(CLOCK);
+    if (url === '/slow.png') { setTimeout(() => { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); res.end(DARK_GREEN); }, 700); return; }
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });
     if (url === '/csp.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(CSP_JS); }
