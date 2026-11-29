@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **Typing works in the popular web editors.** A typing pass over seven of them in real
+  Safari (type, Enter, more text, Backspace, undo) found three faults, now fixed; all seven
+  pass: CodeMirror, ProseMirror, TipTap, Quill, Lexical, Slate and Monaco.
+  - Keys arrive one turn of the page apart, as a person's do. Lexical kept only the first of
+    several letters typed in one burst, and Slate crashed.
+  - What a page does with an edit stands. Claufari wrote a letter into the page itself when
+    the editor had not shown it yet, behind the back of editors that draw a moment later
+    (Slate), and forced letters into fields that refused them. A key press the page cancels
+    counts as handled, as in a browser: ProseMirror and TipTap got the first letter twice
+    when typing over a selection ("CClaufari").
+  - A click on a text field by reference gives it the focus even when the page cancels the
+    mousedown. Monaco does that over its hidden text box, and typing went to the field
+    before, or nowhere.
+- Typed text was already genuine input to pages (the browser's own insert command), as
+  measured in the test rig; only the key presses around it are simulated.
+
 ## 0.6.0 (28 Nov 2026)
 
 - **Security: Claude's tools work only in websites.** Claude's own start page is a page of

@@ -1047,6 +1047,44 @@ class Rig {
       check('a script that returns an empty string says so', !empty.isError && /"" \(an empty string\)/.test(empty.text), empty.text);
     });
 
+    await section('what real editors tripped on', async () => {
+      const value = (expr) => pageValue('/editor.html', expr);
+      await mcp.tool('navigate', { tabId: tab, url: U('/editor.html') });
+
+      // ProseMirror and TipTap type over a selection in their own keypress handler and cancel
+      // the event; the first letter used to come out twice ("HHello").
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Keypress editor' });
+      await mcp.tool('computer', { action: 'key', tabId: tab, text: 'cmd+a' });
+      const typed = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'Hello' });
+      check('an editor that types over a selection itself gets each letter once', !typed.isError && (await value("document.getElementById('pm').textContent")) === 'Hello', `${typed.text} | editor holds ${JSON.stringify(await value("document.getElementById('pm').textContent"))}`);
+      check('... and the letter the editor typed itself counts as typed', /Typed 5 character/.test(typed.text) && !/blocked or ignored/.test(typed.text), typed.text);
+
+      // Slate takes each edit itself and redraws a moment later; Claufari used to write the
+      // letter into the page behind its back, which crashed it.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Model editor' });
+      const modelTyped = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'Hi' });
+      await sleep(200);
+      const modelState = await value("JSON.stringify({ text: window.modelText, crashed: window.modelCrashed, shown: document.getElementById('model').textContent })");
+      check('an editor that takes each edit itself is left to draw it (no crash, no extra letters)', !modelTyped.isError && modelState === JSON.stringify({ text: 'StartHi', crashed: false, shown: 'StartHi' }), `${modelTyped.text} | ${modelState}`);
+
+      // Lexical lets the browser insert and catches up a moment later; letters typed in one burst
+      // used to be lost. Keys now arrive one turn of the page apart, as a person's do.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Catch-up editor' });
+      const burst = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'abc' });
+      await sleep(200);
+      const caught = await value("document.getElementById('catchup').textContent");
+      check('an editor that catches up after each key keeps every letter', !burst.isError && caught.length === 8 && /abc/.test(caught), `${burst.text} | editor holds ${JSON.stringify(caught)}`);
+      await mcp.tool('computer', { action: 'key', tabId: tab, text: 'Backspace', repeat: 3 });
+      await sleep(200);
+      check('... and repeated keys arrive one turn apart too', (await value("document.getElementById('catchup').textContent")) === 'Start', JSON.stringify(await value("document.getElementById('catchup').textContent")));
+
+      // Monaco's text box sits under the code it draws and the editor cancels mousedown; a click
+      // on the box by reference used to leave nothing focused, and typing went nowhere.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Hidden editor input') });
+      const hidden = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'code' });
+      check('a click on a text box under the page\'s own drawing gives it the focus, so typing reaches it', !hidden.isError && (await value("document.getElementById('monta').value")) === 'code', `${hidden.text} | box holds ${JSON.stringify(await value("document.getElementById('monta').value"))}`);
+    });
+
     await section('the approval panel and the visible pointer', async () => {
       // The pointer overlay: where Claude clicked or hovered is shown to whoever is watching.
       await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });

@@ -184,6 +184,11 @@ claufari real-clicks off
   click)" or "(simulated click)".
 - **Still simulated:** right, double and triple clicks, drags, hover, key presses, and
   clicks where the exact spot matters (sliders, canvases).
+- **Typed text is genuine either way.** Text goes in through the browser's own insert
+  command, so the page receives real `beforeinput` and `input` events; only the key presses
+  around them are simulated. Keys arrive one turn of the page apart, as a person's do, and
+  typing has been checked in CodeMirror, ProseMirror, TipTap, Quill, Lexical, Slate and
+  Monaco.
 - **The helper is narrow on purpose.** It can do one thing: press one element, the one the
   extension has just marked. It looks only inside Safari, takes requests only from
   Claufari's own bridge, and has no way to click screen coordinates, press keys or touch
