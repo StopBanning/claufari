@@ -1052,28 +1052,61 @@
   function hoverRules(doc) {
     const out = [];
     let unreadable = 0;
-    const walk = (rules) => {
+    const swap = (sel) => sel.replace(/:hover(?![\w-])/g, `[${HOVER_ATTR}]`);
+    // A rule nested in another (`.btn { &:hover {...} }`) means its selector inside the parent's:
+    // "&" is the parent, and a part without "&" is a descendant of it. Copied out on its own,
+    // "&" would mean the whole page.
+    const resolve = (sel, parent) => {
+      if (!parent) return sel;
+      const parts = [];
+      let depth = 0; let start = 0;
+      for (let i = 0; i < sel.length; i++) {
+        const c = sel[i];
+        if (c === '(' || c === '[') depth++;
+        else if (c === ')' || c === ']') depth--;
+        else if (c === ',' && depth === 0) { parts.push(sel.slice(start, i)); start = i + 1; }
+      }
+      parts.push(sel.slice(start));
+      return parts.map((p) => {
+        p = p.trim();
+        return p.includes('&') ? p.replace(/&/g, `:is(${parent})`) : `:is(${parent}) ${p}`;
+      }).join(', ');
+    };
+    const walk = (rules, parent) => {
       const parts = [];
       for (const rule of Array.from(rules || [])) {
-        if (rule.selectorText !== undefined && rule.selectorText.includes(':hover')) {
-          parts.push(rule.selectorText.replace(/:hover(?![\w-])/g, `[${HOVER_ATTR}]`) + '{' + rule.style.cssText + '}');
-        } else if (rule.cssRules && rule.conditionText !== undefined) {
-          const inner = walk(rule.cssRules);
-          if (inner) parts.push((rule.constructor.name === 'CSSSupportsRule' ? '@supports ' : '@media ') + rule.conditionText + '{' + inner + '}');
+        if (rule.selectorText !== undefined) {
+          const full = resolve(rule.selectorText, parent);
+          if (full.includes(':hover') && rule.style && rule.style.length) parts.push(swap(full) + '{' + rule.style.cssText + '}');
+          if (rule.cssRules && rule.cssRules.length) parts.push(walk(rule.cssRules, full));
         } else if (rule.cssRules) {
-          parts.push(walk(rule.cssRules));
+          // @media, @supports, @container, @layer...: kept around what is inside, with the rule's own header.
+          const inner = walk(rule.cssRules, parent);
+          const head = (rule.cssText || '').split('{')[0].trim();
+          if (inner) parts.push(head.startsWith('@') ? head + '{' + inner + '}' : inner);
+        } else if (parent && parent.includes(':hover') && rule.style && rule.style.length) {
+          // Declarations directly inside a nested @media belong to the rule around it.
+          parts.push(swap(parent) + '{' + rule.style.cssText + '}');
         }
       }
-      return parts.join('\n');
+      return parts.filter(Boolean).join('\n');
     };
     for (const sheet of Array.from(doc.styleSheets)) {
       if (sheet.ownerNode && sheet.ownerNode.id === 'claufari-hover-styles') continue;
       let rules;
       try { rules = sheet.cssRules; } catch (e) { unreadable++; continue; }
-      const text = walk(rules);
+      const text = walk(rules, '');
       if (text) out.push(text);
     }
     return { text: out.join('\n'), unreadable };
+  }
+  // Takes the hover look off again: when a shared tab is handed back, nothing of it stays.
+  function hoverClear() {
+    hovered = null;
+    for (const n of Array.from(document.querySelectorAll(`[${HOVER_ATTR}]`))) n.removeAttribute(HOVER_ATTR);
+    const style = document.getElementById('claufari-hover-styles');
+    if (style) style.remove();
+    return { cleared: true };
   }
   function applyHover(el) {
     const doc = el.ownerDocument;
@@ -2671,7 +2704,7 @@
     return { found: composedText(body, []).join(' ').toLowerCase().includes(want) };
   }
 
-  const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, shotBegin, shotScroll, shotEnd,
+  const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, hoverClear, shotBegin, shotScroll, shotEnd,
     locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
 
   globalThis.__cis = {

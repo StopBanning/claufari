@@ -225,7 +225,7 @@ const outerPage = (innerOrigin) => `${head('Outer page')}<body><h1>Outer page</h
 // Requests the page's own scripts make, for read_network_requests with bodies. ?auto=1 fetches
 // on its own at load (a site nobody allowed, where Claude cannot click). ?fake=<host> makes the
 // page replace what the extension reads with made-up entries that claim to be from <host>.
-const NETWORK = `${head('Network')}<body><h1>Network</h1>
+const NETWORK = `${head('Network', '<style>button:hover { outline: 2px solid orange; }</style>')}<body><h1>Network</h1>
 <button id="fetchdata" type="button">Fetch data</button>
 <button id="login" type="button">Send login</button>
 <button id="xhrdata" type="button">XHR data</button>
@@ -350,11 +350,21 @@ const HOVER = `${head('Hover', `<style>
 .figure:hover .caption { display: block; }
 .menu .sub { visibility: hidden; }
 @media (min-width: 1px) { .menu:hover > .sub { visibility: visible; } }
+/* Written the newer way, nested: the hover look must stay on the button, not the whole page. */
+.nested { color: rgb(0, 0, 0); &:hover { color: rgb(255, 0, 0); } }
+.tipped .tip { display: none; }
+.tipped { &:hover .tip { display: inline; } }
+.box { container-type: inline-size; }
+@container (min-width: 1px) { .boxed:hover .inbox { display: inline; } }
+.inbox { display: none; }
 </style>`)}<body><h1>Hover</h1>
 <div class="figure"><img alt="First avatar" src="/pixel.png" width="40" height="40"><div class="caption">name: one</div></div>
 <div class="figure"><img alt="Second avatar" src="/pixel.png" width="40" height="40"><div class="caption">name: two</div></div>
 <nav class="menu"><button type="button">Products menu</button><div class="sub"><a href="#a">Apples</a></div></nav>
 <p>Plain text to rest the pointer on.</p>
+<button type="button" class="nested">Nested button</button>
+<span class="tipped"><button type="button">Tip button</button><span class="tip">a tip</span></span>
+<div class="box"><span class="boxed"><button type="button">Boxed button</button><span class="inbox">in a box</span></span></div>
 </body></html>`;
 
 // The real Draft.js (X's post box), from the web: for the real-Safari check only, as the harness

@@ -414,6 +414,9 @@
     try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: leave }); } catch (e) {
       try { await B.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: leave }); } catch (e2) { /* a page Safari will not let us into has no hook either */ }
     }
+    // And the look Claude's last hover gave the page.
+    const unhover = () => (globalThis.__cis ? globalThis.__cis.call('hoverClear', {}) : null);
+    try { await B.scripting.executeScript({ target: { tabId, allFrames: true }, func: unhover }); } catch (e) { /* no reader there, so no hover look either */ }
   }
 
   // While Claude is in the middle of something that may load a new page, the hook is also
