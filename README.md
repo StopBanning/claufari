@@ -121,6 +121,9 @@ feature; it comes from these choices, each of which saves the model reading or c
 In a 20-task comparison with Claude in Chrome on public sites (same model, both browsers),
 Claufari took 31 tool calls to Chrome's 50. Chrome went first, so the Claufari run had already
 learned the pages; the numbers are in [docs/benchmark](docs/benchmark/results-2026-11-29.md).
+A blind rerun on 30 tasks nobody on the project picked, driven and graded by sessions that did
+not know which tool was which, came out even: 30 of 30 each
+([results](docs/benchmark/results-2026-11-29-blind.md)).
 
 ## You stay in charge
 
