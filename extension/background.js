@@ -777,6 +777,20 @@
     let info = null;
     try { info = await page(tab.id, 'info'); } catch (e) { info = null; }
     if (info) { try { await page(tab.id, 'setOverlay', { mode: 'hide' }); } catch (e) { /* no marker to hide */ } }
+    let got;
+    try {
+      got = await captureBitmap(tab);
+    } finally {
+      if (info) showMarker(tab.id);
+    }
+    const bitmap = got.bitmap;
+    const cssW = info ? info.width : Math.round(bitmap.width / 2);
+    const cssH = info ? info.height : Math.round(bitmap.height / 2);
+    return { bitmap, cssW, cssH, tab: got.tab, info };
+  }
+
+  // One picture of what the tab shows now, with Safari's brief refusals retried.
+  async function captureBitmap(tab) {
     let dataUrl;
     try {
       for (let attempt = 0; ; attempt++) {
@@ -797,16 +811,11 @@
       if (e instanceof ToolError) throw e;
       note('capture-failed', { tab: tab.id, window: tab.windowId, active: tab.active, message: String((e && e.message) || e).slice(0, 200) });
       throw new ToolError('Safari could not capture this tab: ' + ((e && e.message) || e) + '. The window may be minimized, or the site may not be allowed for the extension.');
-    } finally {
-      if (info) showMarker(tab.id);
     }
     if (!dataUrl || dataUrl.length < 100) {
       throw new ToolError('Safari returned an empty picture for this tab. Its window may be minimized or on a hidden desktop; ask the person to un-minimize the Claude window in Safari.');
     }
-    const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
-    const cssW = info ? info.width : Math.round(bitmap.width / 2);
-    const cssH = info ? info.height : Math.round(bitmap.height / 2);
-    return { bitmap, cssW, cssH, tab, info };
+    return { bitmap: await createImageBitmap(await (await fetch(dataUrl)).blob()), tab };
   }
 
   async function encode(bitmap, sx, sy, sw, sh, outW, outH, mimeType) {
@@ -825,7 +834,104 @@
     return id;
   }
 
+  // A picture of the whole page, or of one element (ref or target), stitched from one capture
+  // per screen. The full-size picture is saved as a file; Claude gets a preview that fits.
+  const STITCH_MAX_HEIGHT = 16000; // CSS pixels of page in one picture
+  const STITCH_MAX_AREA = 16e6; // pixels in the full-size picture
+  async function stitched(tab, args) {
+    tab = await makeActive(tab);
+    const plan = await page(tab.id, 'shotBegin', { ref: args.ref || null });
+    const element = !!plan.region;
+    const slices = [];
+    let k = 0;
+    let region = plan.region || { left: 0, top: 0, width: plan.viewW, height: plan.pageH };
+    let cut = false;
+    let shown = null; // the part of the region's width that was on screen
+    let s0 = 0; // pixels per CSS pixel the screens are kept at
+    try {
+      try { await page(tab.id, 'setOverlay', { mode: 'hide' }); } catch (e) { /* no marker to hide */ }
+      // Keep the page's sideways scroll unless the element is outside it.
+      let x = plan.scrollX;
+      if (element && (region.left < x || region.left + region.width > x + plan.viewW)) x = Math.max(0, Math.round(region.left - Math.max(0, (plan.viewW - region.width) / 2)));
+      let height = Math.min(region.height, STITCH_MAX_HEIGHT);
+      cut = region.height > STITCH_MAX_HEIGHT;
+      let covered = 0;
+      while (covered < height - 0.5 && slices.length < 80) {
+        const want = region.top + covered;
+        // An element that fits on one screen is centred in it; otherwise each screen starts
+        // where the last one ended.
+        const fits = element && covered === 0 && region.height <= plan.viewH;
+        const y = Math.max(0, Math.round(fits ? want - (plan.viewH - region.height) / 2 : want));
+        const at = await page(tab.id, 'shotScroll', { x, y, hideFixed: element || slices.length > 0 }, 5000);
+        if (!element && at.pageH > region.height && region.height < STITCH_MAX_HEIGHT) {
+          // The page grew as it scrolled (pictures and posts that load on the way down).
+          region = Object.assign({}, region, { height: at.pageH });
+          height = Math.min(region.height, STITCH_MAX_HEIGHT);
+          cut = region.height > STITCH_MAX_HEIGHT;
+        }
+        const got = await captureBitmap(tab);
+        tab = got.tab;
+        k = got.bitmap.width / plan.innerWidth;
+        const offset = want - at.y; // where the uncovered part starts on this screen
+        if (offset < 0 || offset >= plan.viewH) break; // the page would not scroll there
+        const take = Math.min(plan.viewH - offset, height - covered);
+        if (!shown) {
+          const l = Math.max(region.left, at.x);
+          const r = Math.min(region.left + region.width, at.x + plan.viewW);
+          if (r - l < 1) throw new ToolError('That element is outside the part of the page Safari can scroll to.');
+          shown = { left: l, width: r - l, clipped: r - l < region.width - 1 };
+        }
+        // Keep only the part needed, already at the size the picture will have, so a long page
+        // does not hold every screen at full resolution.
+        if (!s0) s0 = Math.min(k, 16384 / height, Math.sqrt(STITCH_MAX_AREA / (shown.width * height)));
+        const piece = new OffscreenCanvas(Math.max(1, Math.round(shown.width * s0)), Math.max(1, Math.round(take * s0)));
+        const pctx = piece.getContext('2d');
+        pctx.imageSmoothingQuality = 'high';
+        pctx.drawImage(got.bitmap, (shown.left - at.x) * k, offset * k, shown.width * k, take * k, 0, 0, piece.width, piece.height);
+        got.bitmap.close();
+        slices.push({ image: piece.transferToImageBitmap(), top: covered, take });
+        covered += take;
+      }
+    } finally {
+      try { await page(tab.id, 'shotEnd', {}, 5000); } catch (e) { /* the page restores itself on a timer */ }
+      showMarker(tab.id);
+    }
+    if (!slices.length) throw new ToolError('Could not take a picture of the page.');
+    const total = slices[slices.length - 1].top + slices[slices.length - 1].take;
+    const s = Math.min(s0, 16384 / total, Math.sqrt(STITCH_MAX_AREA / (shown.width * total)));
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(shown.width * s)), Math.max(1, Math.round(total * s)));
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    for (const p of slices) {
+      const dy = Math.round(p.top * s);
+      ctx.drawImage(p.image, 0, 0, p.image.width, p.image.height, 0, dy, canvas.width, Math.round((p.top + p.take) * s) - dy);
+      p.image.close();
+    }
+    const png = element && canvas.width * canvas.height <= 4e6;
+    const blob = await canvas.convertToBlob(png ? { type: 'image/png' } : { type: 'image/jpeg', quality: 0.85 });
+    const full = { data: await blobToBase64(blob), width: canvas.width, height: canvas.height, mimeType: blob.type };
+    const fit = Math.min(1, MAX_IMAGE_EDGE / Math.max(canvas.width, canvas.height));
+    const scale = Math.min(1, Math.max(0.1, Number(args.scale) || 1));
+    const preview = fit * scale < 1 ? await encode(canvas, 0, 0, canvas.width, canvas.height, canvas.width * fit * scale, canvas.height * fit * scale, 'image/jpeg') : full;
+    const id = remember(full);
+    const what = element ? plan.target : `the whole page of ${tab.url}`;
+    const lines = [`Screenshot ${id}: ${what}, ${Math.round(shown.width)}x${Math.round(total)} CSS pixels, stitched from ${slices.length} screen(s); full size ${full.width}x${full.height}.`];
+    if (preview !== full) lines.push(`Shown here at ${preview.width}x${preview.height}; the full-size picture is in the file below.`);
+    if (cut) lines.push(`The page is ${Math.round(region.height)} px tall; this picture stops at the first ${STITCH_MAX_HEIGHT}.`);
+    if (shown.clipped) lines.push('The element is wider than the window; only the part on screen is in the picture.');
+    if (!element && plan.pageH <= plan.viewH + 1) lines.push('The page itself does not scroll; if its content scrolls inside a panel, only what shows is in the picture.');
+    lines.push('Coordinates in this picture are not for clicking: click by ref or target, or take a normal screenshot first.');
+    const ext = full.mimeType === 'image/png' ? 'png' : 'jpg';
+    let host = 'page';
+    try { host = new URL(tab.url).hostname.replace(/^www\./, '') || 'page'; } catch (e) { /* keep "page" */ }
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    const result = done(lines.join(' '), { type: 'image', data: preview.data, mimeType: preview.mimeType });
+    result.files = [{ name: `${element ? 'element' : 'page'}-${host}-${stamp}.${ext}`, mimeType: full.mimeType, data: full.data, temp: !args.path }];
+    return result;
+  }
+
   async function screenshot(tab, args) {
+    if (args.full_page || args.ref) return stitched(tab, args);
     const cap = await capture(tab);
     const fit = Math.min(1, MAX_IMAGE_EDGE / Math.max(cap.cssW, cap.cssH));
     const frameW = Math.round(cap.cssW * fit);
@@ -1108,7 +1214,7 @@
     const tab = await scopedTab(client, args.tabId);
     const meta = metaFor(tab.id);
     const seq = meta.nav.seq;
-    if (['left_click', 'right_click', 'double_click', 'triple_click', 'hover', 'scroll_to'].includes(action)) args = await resolveNamedTarget(tab, args);
+    if (['left_click', 'right_click', 'double_click', 'triple_click', 'hover', 'scroll_to', 'screenshot'].includes(action)) args = await resolveNamedTarget(tab, args);
     // Moving the pointer or the page does not navigate: no need to wait and watch for it.
     if (action === 'hover' || action === 'scroll' || action === 'scroll_to') meta.noNavigation = true;
     const watched = { left_click: 'click', right_click: 'click', double_click: 'click', triple_click: 'click', left_click_drag: 'click', hover: 'hover', type: 'type', key: 'type' }[action];

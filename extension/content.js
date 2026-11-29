@@ -2371,6 +2371,102 @@
     return { target: describe(el), x: box.x, y: box.y, w: box.w, h: box.h, visible: inViewport(box) };
   }
 
+  // ---- pictures of the whole page or of one element
+  // The background page scrolls a screen at a time, captures each and stitches them. While it
+  // does, sticky elements stay in their place in the page instead of riding along, and fixed
+  // ones (headers, chat buttons) are hidden after the first screen so they appear once. All of
+  // it is put back afterwards, and by a timer if the background page never comes back.
+  let shot = null;
+  function shotRestore() {
+    if (!shot) return;
+    clearTimeout(shot.timer);
+    for (const c of shot.changed.reverse()) {
+      if (c.value) c.el.style.setProperty(c.prop, c.value, c.priority);
+      else c.el.style.removeProperty(c.prop);
+    }
+    window.scrollTo({ left: shot.x, top: shot.y, behavior: 'instant' });
+    shot = null;
+  }
+  function shotTimer() {
+    if (!shot) return;
+    clearTimeout(shot.timer);
+    shot.timer = setTimeout(shotRestore, 20000);
+  }
+  function shotStyle(el, prop, value) {
+    shot.changed.push({ el, prop, value: el.style.getPropertyValue(prop), priority: el.style.getPropertyPriority(prop) });
+    el.style.setProperty(prop, value, 'important');
+  }
+  function shotBegin(p) {
+    shotRestore();
+    const root = document.scrollingElement || document.documentElement;
+    const target = p.ref ? elementFor(p.ref) : null;
+    if (target && isForeignFrame(target)) throw new Error('That element is a frame from another site; take a screenshot of the page instead.');
+    shot = { x: window.scrollX, y: window.scrollY, changed: [], fixed: [], target, hidden: false };
+    shotTimer();
+    const all = document.body ? document.body.getElementsByTagName('*') : [];
+    for (let i = 0; i < all.length && i < 40000; i++) {
+      const el = all[i];
+      if (ownNode(el)) continue;
+      const pos = getComputedStyle(el).position;
+      if (pos === 'sticky' || pos === '-webkit-sticky') {
+        // Where a sticky element sits when it is not stuck: relative, with no offset.
+        shotStyle(el, 'position', 'relative');
+        for (const side of ['top', 'bottom', 'left', 'right']) shotStyle(el, side, 'auto');
+      }
+      else if (pos === 'fixed' && !(target && (el.contains(target) || target.contains(el)))) shot.fixed.push(el);
+    }
+    const out = {
+      innerWidth: window.innerWidth,
+      viewW: root.clientWidth || window.innerWidth,
+      viewH: window.innerHeight,
+      pageW: root.scrollWidth,
+      pageH: root.scrollHeight,
+      scrollX: Math.round(window.scrollX),
+      scrollY: Math.round(window.scrollY),
+    };
+    if (target) {
+      const r = target.getBoundingClientRect();
+      const o = frameOffset(target);
+      if (!(r.width > 0 && r.height > 0)) { shotRestore(); throw new Error(`${describe(target)} has no size on the page, so there is nothing to picture.`); }
+      out.target = describe(target);
+      out.region = { left: r.left + o.x + window.scrollX, top: r.top + o.y + window.scrollY, width: r.width, height: r.height };
+    }
+    return out;
+  }
+  function shotScroll(p) {
+    if (!shot) throw new Error('The page was put back before the picture was finished; try again.');
+    shotTimer();
+    if (p.hideFixed && !shot.hidden) {
+      for (const el of shot.fixed) shotStyle(el, 'visibility', 'hidden');
+      shot.hidden = true;
+    }
+    window.scrollTo({ left: Number(p.x) || 0, top: Number(p.y) || 0, behavior: 'instant' });
+    const root = document.scrollingElement || document.documentElement;
+    const answer = () => ({ x: Math.round(window.scrollX), y: Math.round(window.scrollY), pageH: root.scrollHeight });
+    // Pictures that load as they scroll into view (Wikipedia's, most news sites') get up to 1.5 s
+    // to arrive; then two frames, so what came in has been painted before the capture.
+    const loading = () => Array.from(document.images).filter((img) => {
+      if (img.complete || img.loading === 'lazy' && !img.currentSrc && !img.src) return false;
+      const r = img.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+    }).length;
+    const painted = () => new Promise((resolve) => {
+      const t = setTimeout(resolve, 400);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); resolve(); }));
+    });
+    return (async () => {
+      const until = Date.now() + 1500;
+      await new Promise((r) => setTimeout(r, 120)); // a lazy loader swaps in its pictures on scroll
+      while (loading() && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+      await painted();
+      return answer();
+    })();
+  }
+  function shotEnd() {
+    shotRestore();
+    return { restored: true };
+  }
+
   // ---- what changed after an action (docs/design/change-notes.md)
   // Right before an action the background page asks the top frame to watch; after the page has
   // settled it asks for a few lines naming what changed, with references for new controls. It
@@ -2575,7 +2671,7 @@
     return { found: composedText(body, []).join(' ').toLowerCase().includes(want) };
   }
 
-  const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor,
+  const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, shotBegin, shotScroll, shotEnd,
     locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
 
   globalThis.__cis = {

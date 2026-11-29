@@ -7,7 +7,7 @@
 // Everything runs in throwaway folders with its own port and secret; Safari and the
 // installed bridge are not touched.
 
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
@@ -1024,6 +1024,61 @@ class Rig {
       check('file_upload takes the file input named in words', !up.isError && (await said()) === 'file hello.txt', up.text);
       const odd = await mcp.tool('computer', { action: 'screenshot', tabId: tab, fullPage: true });
       check('an option a tool does not have is reported, not silently ignored', !odd.isError && /Not understood and ignored: "fullPage"/.test(odd.text), odd.text.slice(-200));
+    });
+
+    await section('whole-page and element screenshots', async () => {
+      // Read a saved picture's pixels: macOS turns it into a BMP, which is easy to read.
+      const pixels = (file) => {
+        const bmpFile = path.join(OUT, path.basename(file) + '.bmp');
+        const r = spawnSync('sips', ['-s', 'format', 'bmp', file, '--out', bmpFile], { encoding: 'utf8' });
+        if (r.status !== 0) return null;
+        const b = fs.readFileSync(bmpFile);
+        const start = b.readUInt32LE(10); const w = b.readInt32LE(18); const h0 = b.readInt32LE(22); const bpp = b.readUInt16LE(28);
+        const h = Math.abs(h0); const row = Math.ceil((w * bpp) / 32) * 4;
+        return { w, h, at: (x, y) => { const yy = h0 > 0 ? h - 1 - y : y; const o = start + yy * row + x * (bpp / 8); return [b[o + 2], b[o + 1], b[o]]; } };
+      };
+      const near = (got, want) => got && got.every((v, i) => Math.abs(v - want[i]) < 60);
+      const savedFile = (r) => { const m = /Saved to (\S+)/.exec(r.text); return m ? m[1] : null; };
+      await mcp.tool('navigate', { tabId: tab, url: U('/tall.html') });
+      await pageValue('/tall.html', 'window.scrollTo(0, 400), window.scrollY');
+      const viewH = Number(await pageValue('/tall.html', 'window.innerHeight'));
+      const viewW = Number(await pageValue('/tall.html', 'document.documentElement.clientWidth')); // without a scrollbar
+
+      const whole = await mcp.tool('computer', { action: 'screenshot', tabId: tab, full_page: true });
+      const file = savedFile(whole);
+      check('full_page saves the whole page to a file and shows a preview', !whole.isError && whole.images.length === 1 && file && fs.existsSync(file)
+        && new RegExp(`the whole page of .*${viewW}x4000 CSS pixels, stitched from \\d+ screen`).test(whole.text), whole.text);
+      const img = file && pixels(file);
+      const k = img ? img.h / 4000 : 0;
+      const bands = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 0, 255], [0, 255, 255], [255, 128, 0], [128, 128, 128]];
+      const wrong = img ? bands.map((c, i) => [i, img.at(640 * k | 0, (250 + 500 * i) * k | 0), c]).filter(([, got, c]) => !near(got, c)) : ['no picture'];
+      check('every band of the page is in the stitched picture, in order', img && Math.abs(img.w - viewW * k) < 3 && !wrong.length, JSON.stringify(wrong));
+      const top = img && img.at(640 * k | 0, 30 * k | 0);
+      const again = img && img.at(640 * k | 0, (viewH + 30) * k | 0);
+      check('the fixed header is at the top once, not again on each screen', near(top, [0, 0, 0]) && !near(again, [0, 0, 0]), JSON.stringify([top, again]));
+      const stuck = img && img.at(640 * k | 0, 2020 * k | 0);
+      const rode = img && img.at(640 * k | 0, 2450 * k | 0);
+      check('a sticky bar stays in its place in the page', near(stuck, [255, 255, 255]) && near(rode, [255, 0, 255]), JSON.stringify([stuck, rode]));
+      const late = img && img.at(250 * k | 0, 3200 * k | 0);
+      check('a picture that loads only when scrolled to (and takes 0.7 s) is in it', near(late, [0, 64, 0]), JSON.stringify(late));
+      const after = await pageValue('/tall.html', "[window.scrollY, document.getElementById('bar').style.visibility, document.getElementById('sticky').style.position].join('|')");
+      check('afterwards the page is scrolled back and its styles are as they were', after === '400||sticky', after);
+
+      const card = await mcp.tool('computer', { action: 'screenshot', tabId: tab, target: 'Card' });
+      const cardFile = savedFile(card);
+      const ci = cardFile && pixels(cardFile);
+      const ck = ci ? ci.w / 300 : 0;
+      check('an element screenshot is just that element', !card.isError && ci && Math.abs(ci.h - 150 * ck) < 3 && near(ci.at(ci.w / 2 | 0, ci.h / 2 | 0), [128, 0, 255])
+        && near(ci.at(2, 2), [128, 0, 255]), card.text + ' ' + (ci && [ci.w, ci.h]));
+      check('... sharp (at the screen\'s own pixels) and saved as PNG', ck >= 1.9 && /\.png$/.test(cardFile || ''), `${ck} ${cardFile}`);
+      check('... and the page is scrolled back after it too', (await pageValue('/tall.html', 'window.scrollY')) === 400);
+      const folder = fs.mkdtempSync(path.join(OUT, 'shots-'));
+      const kept = await mcp.tool('computer', { action: 'screenshot', tabId: tab, target: 'Card', path: folder });
+      check('"path" picks the folder the picture is saved in', (savedFile(kept) || '').startsWith(folder), kept.text);
+      const normal = await mcp.tool('computer', { action: 'screenshot', tabId: tab });
+      const innerW = await pageValue('/tall.html', 'window.innerWidth');
+      check('a plain screenshot is still just the screen, with no file', new RegExp(`Screenshot ss_\\d+: ${innerW}x\\d+ of http`).test(normal.text) && !/Saved to/.test(normal.text), normal.text);
+      for (const f of [file, cardFile]) { try { fs.unlinkSync(f); } catch (e) { /* already gone */ } }
     });
 
     await section('hover shows what CSS :hover shows', async () => {
