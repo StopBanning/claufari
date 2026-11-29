@@ -11,6 +11,7 @@
 - **A click on a button in a dialog that stays open says "The dialog … is still open."** After X's "Post all" the report named only where the focus went, which left it unclear whether the post had gone out.
 - **A simulated click says why the helper could not press the element,** where the page can tell: outside the visible part, covered by another element, in a pop-up list or a dialog the page draws.
 - **"Safari gave this tab a new id" is said in full once per session;** after that, one short line. The old ids keep working.
+- **`form_input` over text already in a rich editor reports the new text.** In Threads' Edit post box the result echoed the old post, because the editor draws the edit a moment later; a reader could trust it and put the text in again. The read-back now waits (up to 0.6 s) for the new text, and if the editor still shows the old text it says so instead of quoting it.
 
 ## 0.7.0 (29 Nov 2026)
 

@@ -2176,6 +2176,7 @@
       sel.removeAllRanges();
       sel.addRange(range);
       const textValue = String(value).replace(/\r\n?/g, '\n');
+      const before = collapse(root.innerText || root.textContent || '');
       const restore = holdCorrection(root);
       let ok = true;
       try {
@@ -2198,18 +2199,19 @@
       }
       if (!ok) throw new Error('The editor did not accept the text.');
       // Editors such as Lexical (Threads) draw an edit a moment later: read the field back once
-      // they have, and never report an empty field that is only not drawn yet (a retry would
-      // put the text in twice).
+      // they show the new text. Never report an empty field, or the text that was there before
+      // (Threads' Edit post box), that is only not redrawn yet: a retry would put the text in twice.
+      const wanted = collapse(textValue).slice(0, 40);
       return (async () => {
         let shown = '';
-        const until = Date.now() + 300;
+        const until = Date.now() + 600;
         for (;;) {
           shown = collapse(root.innerText || root.textContent || '');
-          if (shown || textValue === '' || Date.now() > until) break;
+          if (textValue === '' || shown.includes(wanted) || Date.now() > until) break;
           await nextTask();
         }
-        if (!shown && textValue !== '') {
-          return { target: describe(root), note: 'The text was put in, but the editor has not shown it yet. Read the field back before trying again, so the text does not go in twice.' };
+        if (textValue !== '' && !shown.includes(wanted) && (!shown || (shown === before && before !== collapse(textValue)))) {
+          return { target: describe(root), note: `The text was put in, but the editor still shows ${shown ? 'what it held before' : 'nothing'}: it may draw it a moment later. Read the field back before trying again, so the text does not go in twice.` };
         }
         return { target: describe(root), now: clip(shown, 120) };
       })();
