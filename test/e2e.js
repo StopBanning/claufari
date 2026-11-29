@@ -1022,6 +1022,7 @@ class Rig {
       check('words for how a control looks ("filter chip") need not match, and a count joined to its word still does', !chip.isError && (await said()) === 'clicked backgrounds', chip.text);
       const post = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Post button' });
       check('when one of two equally good matches is in an open dialog, that one is clicked', !post.isError && (await said()) === 'clicked post-dialog', post.text);
+      check('... and the report says the dialog is still open', /The dialog "New thread" is still open\./.test(post.text), post.text);
       const none = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Backgrounds sidebar' });
       check('when nothing fits every word, nothing is clicked and the closest are listed by ref', none.isError && /Closest, by ref:\n.*ref_\d+: button "Backgrounds43"/.test(none.text), none.text);
       const up = await mcp.tool('file_upload', { tabId: tab, target: 'file input', files: [{ name: 'hello.txt', data: Buffer.from('hi').toString('base64') }] });
@@ -1162,6 +1163,8 @@ class Rig {
       const toast = await mcp.tool('wait_for', { tabId: tab, text: 'Your post was sent', timeout: 1 });
       check('wait_for counts a toast that came and went since the last action', !toast.isError && /was announced by the page .* and is no longer showing/.test(toast.text), toast.text);
       const missed = await mcp.tool('wait_for', { tabId: tab, text: 'Something else entirely', timeout: 1 });
+      check('... and on a timeout says what the page announced meanwhile', missed.isError && /The page announced meanwhile: "Your post was sent\."/.test(missed.text), missed.text);
+      const routed = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Go home' });
     });
 
     await section('what real editors tripped on', async () => {

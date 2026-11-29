@@ -2642,12 +2642,22 @@
       if (role === 'menu' || role === 'listbox') say(`${kind} opened` + (list ? `: ${list}` : ''));
       else say(`${kind} opened` + (name ? `: "${clip(name, 60)}"` : '') + (list ? `, with ${list}` : ''));
     }
+    let closedOne = false;
     for (const el of w.popups) {
       if (isShown(el)) continue;
       const role = roleOf(el);
       if (role === 'menu' || role === 'listbox') continue; // a menu closing after a choice is not news
       const name = ariaName(el);
       say(`The dialog${name ? ` "${clip(name, 60)}"` : ''} closed.`);
+      closedOne = true;
+    }
+    // A button pressed in a dialog that is still open (X's "Post all" while the post goes out):
+    // saying so tells Claude to wait for it to close rather than guess.
+    const holder = target && target.isConnected && roleOf(target) === 'button' && !closedOne && !opened.length
+      ? target.closest('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]') : null;
+    if (holder && isShown(holder)) {
+      const name = ariaName(holder);
+      say(`The dialog${name ? ` "${clip(name, 60)}"` : ''} is still open.`);
     }
     for (const el of doc.querySelectorAll(LIVE_SELECTOR)) {
       if (!isShown(el) || inside(typedInto, el)) continue;
