@@ -350,9 +350,12 @@ const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <select class="react-datepicker__year-select"><option>2025</option><option>2026</option></select>
 <button type="button" id="bg">Backgrounds<span>43</span></button>
 <input type="file" id="file">
+<button type="button" id="post-page">Post</button>
+<div role="dialog" aria-label="New thread" style="border:1px solid #999;padding:6px"><p>New thread</p><button type="button" id="post-dialog">Post</button></div>
 <pre id="out"></pre>
 <script>
 const out = document.getElementById('out');
+for (const id of ['post-page', 'post-dialog']) document.getElementById(id).onclick = () => { out.textContent = 'clicked ' + id; };
 for (const id of ['flat', 'flatmap']) document.getElementById(id).onclick = (e) => { e.preventDefault(); out.textContent = 'clicked ' + id; };
 document.getElementById('bg').onclick = () => { out.textContent = 'clicked backgrounds'; };
 document.getElementById('file').onchange = (e) => { out.textContent = 'file ' + e.target.files[0].name; };

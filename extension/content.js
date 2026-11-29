@@ -736,6 +736,12 @@
   };
   const ORDINALS = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, last: -1 };
 
+  // Inside a dialog that is open now: what a person would mean when one is in front of them.
+  function inOpenDialog(el) {
+    const d = el.closest && el.closest('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
+    return !!(d && isShown(d));
+  }
+
   function find(params) {
     const query = collapse((params && params.query) || '').toLowerCase();
     if (!query) throw new Error('find needs a query.');
@@ -840,6 +846,7 @@
         x: Math.round(at.x + at.w / 2),
         y: Math.round(at.y + at.h / 2),
         visible,
+        inDialog: inOpenDialog(el),
       });
     }
     return { matches: matches.slice(0, 20), total: matches.length, closest, foreignFrames: Array.from(document.querySelectorAll('iframe, frame')).filter(isForeignFrame).length };

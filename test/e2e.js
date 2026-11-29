@@ -1018,6 +1018,8 @@ class Rig {
       check('a dropdown named only by its options is found by its class ("month select")', !month.isError && chosen === 'June', `${month.text} | ${chosen}`);
       const chip = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Backgrounds 43 filter chip' });
       check('words for how a control looks ("filter chip") need not match, and a count joined to its word still does', !chip.isError && (await said()) === 'clicked backgrounds', chip.text);
+      const post = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Post button' });
+      check('when one of two equally good matches is in an open dialog, that one is clicked', !post.isError && (await said()) === 'clicked post-dialog', post.text);
       const none = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Backgrounds sidebar' });
       check('when nothing fits every word, nothing is clicked and the closest are listed by ref', none.isError && /Closest, by ref:\n.*ref_\d+: button "Backgrounds43"/.test(none.text), none.text);
       const up = await mcp.tool('file_upload', { tabId: tab, target: 'file input', files: [{ name: 'hello.txt', data: Buffer.from('hi').toString('base64') }] });
