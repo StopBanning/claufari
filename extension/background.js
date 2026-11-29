@@ -1659,7 +1659,12 @@
       const fresh = await followTab(tab.id, tab.windowId);
       if (!fresh) throw new ToolError('The tab closed during navigation.');
       const lines = [`Now at ${fresh.url}`, `Title: ${fresh.title || ''}`];
-      if (fresh.id !== tab.id) lines.push(`Safari gave this tab a new id: use tabId ${fresh.id} from now on (${tab.id} still works as an alias).`);
+      if (fresh.id !== tab.id) {
+        // Said in full once per session; the old id keeps working, so later it is one short line.
+        if (!client.toldNewIds) lines.push(`Safari gave this tab a new id: use tabId ${fresh.id} from now on (${tab.id} still works as an alias, and so will later ones).`);
+        else lines.push(`(tab id now ${fresh.id})`);
+        client.toldNewIds = true;
+      }
       if (outcome === 'timeout') lines.push('The page is still loading after 45 s; you can keep going or wait.');
       const bounced = takeBounce(fresh.id);
       if (bounced) lines.push(bounced);
