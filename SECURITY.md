@@ -54,9 +54,12 @@ between a web page (or a confused model) and your accounts, and what does not.
   recorded, and replies that stream without end are listed but never read. So that a page's
   first requests are seen, the recorder starts with every page that loads in the few seconds
   while Claude is opening one, before the extension can tell whose tab it is in, except on
-  sites on the never-list, which it leaves out entirely; in a tab that is not Claude's it is
-  never read, and within 2.5 seconds it stops and drops what it kept (the console log works
-  the same way).
+  sites on the never-list, which it leaves out entirely when Safari accepts the list of sites
+  to leave out (Safari 27.2 does; `safari_status` shows it in its trace as `early-registered`
+  with the number left out). A Safari that does not gets the recorder there too, for those few
+  seconds; what it keeps is never read, as for any tab that is not Claude's. In a tab that is
+  not Claude's it is never read, and within 2.5 seconds it stops and drops what it kept (the
+  console log works the same way).
 - **Tabs you share.** When you stop sharing a tab, or press "Close everything Claude has open",
   the hook Claufari put into the page leaves it: dialog answers, the request recorder and what
   it kept, and the layer that keeps pages running. Claufari's page reader stays until the page
@@ -84,7 +87,10 @@ between a web page (or a confused model) and your accounts, and what does not.
   Claufari's settings file (`allowedSites`, `realClicks`) or read the bridge secret. Claufari
   cannot defend against the account it runs under; that is your MCP client's job.
 - **Screenshots and page reads** can contain anything visible on a page Claude opens, and
-  go to the model provider your client uses.
+  go to the model provider your client uses. Whole-page and element screenshots are also saved as files on
+  your Mac, in a private temporary folder (`$TMPDIR/claufari`, readable only by you) or in a
+  folder Claude names, and stay there until macOS clears the temporary folder or you delete
+  them. Screenshots of a tab you share are saved the same way.
 - **After a real click**, a page has a genuine user gesture and may do what that allows:
   play sound, ask for a permission, a passkey or a payment sheet. Those wait for you. A file
   picker opened by script is stopped.
