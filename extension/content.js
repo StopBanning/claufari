@@ -1527,16 +1527,50 @@
     return offered;
   }
 
+  // Safari corrects words as they are typed: "iphone" became "iPhone" and "i" became "I" in X's
+  // post box. Claude types exactly what it means, so correction is off on the field while it
+  // types, and put back as it was afterwards. Returns what puts it back.
+  function holdCorrection(el) {
+    const target = isEditable(el) ? editableRoot(el) : isTextControl(el) ? el : null;
+    if (!target) return () => {};
+    const saved = ['spellcheck', 'autocorrect'].map((name) => [name, target.getAttribute(name)]);
+    try { target.setAttribute('spellcheck', 'false'); target.setAttribute('autocorrect', 'off'); } catch (e) { return () => {}; }
+    return () => {
+      for (const [name, value] of saved) {
+        try { if (value == null) target.removeAttribute(name); else target.setAttribute(name, value); } catch (e) { /* gone from the page */ }
+      }
+    };
+  }
+
+  // The textInput event a browser sends just before typed text goes in. React hands it to editors
+  // as onBeforeInput, and Draft.js (X's post box) inserts a first letter itself on it: without it
+  // the browser's own insertion broke Draft's page and the text came out twice. Safari's default
+  // action for it inserts the text, as the browser's typing does. False: the page cancelled it
+  // and took the text itself.
+  function sendTextInput(el, text) {
+    const doc = el.ownerDocument;
+    let ev;
+    try {
+      ev = doc.createEvent('TextEvent');
+      ev.initTextEvent('textInput', true, true, doc.defaultView, text);
+    } catch (e) { return true; } // no TextEvent here: nothing to tell the page
+    return el.dispatchEvent(ev);
+  }
+
   // Insert text where the caret is, the way the browser's own typing does. 'typed': the browser
-  // offered the page the edit, and whatever the page did with it stands (an editor may cancel it
-  // and make the change itself, now or a moment later, as Slate and Lexical do; a field may
-  // refuse a letter). 'set': the browser could not insert here (no real focus, as in a frame from
-  // another site), so the text went in directly. '': nothing here accepts text.
+  // offered the page the edit, or the page took the text itself on textInput, and whatever the
+  // page did with it stands (an editor may cancel it and make the change itself, now or a moment
+  // later, as Slate and Lexical do; a field may refuse a letter). 'set': the browser could not
+  // insert here (no real focus, as in a frame from another site), so the text went in directly.
+  // '': nothing here accepts text.
   function insertText(el, text) {
     if (!el) return '';
     const doc = el.ownerDocument;
+    if (!(isTextControl(el) ? !(el.readOnly || el.disabled) : isEditable(el))) return '';
+    let taken = false;
+    const before = contentOf(el);
+    if (offeredEdit(doc, () => { taken = !sendTextInput(el, text); }) || taken || contentOf(el) !== before) return 'typed';
     if (isTextControl(el)) {
-      if (el.readOnly || el.disabled) return '';
       if (offeredEdit(doc, () => execCommand(doc, 'insertText', text))) return 'typed';
       const before = el.value;
       spliceControl(el, text);
@@ -1832,21 +1866,28 @@
 
     let inserted = 0;
     let first = true;
-    for (const ch of Array.from(text.replace(/\r\n?/g, '\n'))) {
-      if (!first) await nextTask();
-      first = false;
-      if (ch === '\n') { pressOne('Enter'); inserted++; continue; }
-      if (ch === '\t') { pressOne('Tab'); inserted++; continue; }
-      const el = focusedTarget();
-      const info = keyInfo(ch);
-      const before = contentOf(el);
-      // As in a browser: a page that cancels the key press has handled it, and nothing more is
-      // inserted. ProseMirror and TipTap type over a selection themselves this way.
-      if (keyEvent(el, 'keydown', info, noMods) && keyEvent(el, 'keypress', info, noMods)) insertText(focusedTarget(), ch);
-      keyEvent(el.isConnected ? el : focusedTarget(), 'keyup', info, noMods);
-      // A letter counts once the field holds something new; an editor may take a moment to show it.
-      if (contentOf(el) === before) await nextTask();
-      if (contentOf(el) !== before) inserted++;
+    const held = new Map(); // field -> what puts its correction back
+    const hold = (el) => { const field = isEditable(el) ? editableRoot(el) : el; if (!held.has(field)) held.set(field, holdCorrection(el)); };
+    try {
+      for (const ch of Array.from(text.replace(/\r\n?/g, '\n'))) {
+        if (!first) await nextTask();
+        first = false;
+        hold(focusedTarget());
+        if (ch === '\n') { pressOne('Enter'); inserted++; continue; }
+        if (ch === '\t') { pressOne('Tab'); inserted++; continue; }
+        const el = focusedTarget();
+        const info = keyInfo(ch);
+        const before = contentOf(el);
+        // As in a browser: a page that cancels the key press has handled it, and nothing more is
+        // inserted. ProseMirror and TipTap type over a selection themselves this way.
+        if (keyEvent(el, 'keydown', info, noMods) && keyEvent(el, 'keypress', info, noMods)) insertText(focusedTarget(), ch);
+        keyEvent(el.isConnected ? el : focusedTarget(), 'keyup', info, noMods);
+        // A letter counts once the field holds something new; an editor may take a moment to show it.
+        if (contentOf(el) === before) await nextTask();
+        if (contentOf(el) !== before) inserted++;
+      }
+    } finally {
+      for (const restore of held.values()) restore();
     }
     const target = focusedTarget();
     const accepts = isTextControl(start) || isEditable(start);
@@ -1974,8 +2015,13 @@
       try { el.select(); } catch (e) { /* ignore */ }
       const doc = el.ownerDocument;
       let done = false;
-      if (textValue === '') done = (el.value === '') || (execCommand(doc, 'delete') && el.value === '');
-      else done = execCommand(doc, 'insertText', textValue) && el.value === textValue;
+      const restore = holdCorrection(el);
+      try {
+        if (textValue === '') done = (el.value === '') || (execCommand(doc, 'delete') && el.value === '');
+        else done = execCommand(doc, 'insertText', textValue) && el.value === textValue;
+      } finally {
+        restore();
+      }
       if (!done) {
         const proto = tag === 'textarea' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
         Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, textValue);
@@ -1996,8 +2042,24 @@
       const sel = win.getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
-      const textValue = String(value);
-      const ok = textValue === '' ? execCommand(el.ownerDocument, 'delete') : execCommand(el.ownerDocument, 'insertText', textValue);
+      const textValue = String(value).replace(/\r\n?/g, '\n');
+      const restore = holdCorrection(root);
+      let ok = true;
+      try {
+        if (textValue === '') ok = execCommand(el.ownerDocument, 'delete');
+        else {
+          // Text goes in the way typing puts it in. Line breaks are the Return key, which rich
+          // editors handle themselves: a blank line starts a new paragraph, a single line break a
+          // new line (Shift-Return). Before, every paragraph ended up in one.
+          for (const piece of textValue.split(/(\n+)/)) {
+            if (!piece) continue;
+            if (piece[0] === '\n') pressOne(piece.length > 1 ? 'Enter' : 'shift+Enter');
+            else if (!insertText(focusedTarget(), piece)) ok = false;
+          }
+        }
+      } finally {
+        restore();
+      }
       if (!ok) throw new Error('The editor did not accept the text.');
       return { target: describe(root), now: clip(collapse(root.innerText), 120) };
     }

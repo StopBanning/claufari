@@ -270,6 +270,29 @@ class Mcp {
       check('a click that changes nothing claims nothing', !/What changed|Nothing on the page changed/.test(nothing.text), nothing.text);
     });
 
+    // Typing as a keyboard does, in real Safari, where macOS corrects spelling as people type.
+    await section('typing into editors like X\'s', async () => {
+      const line = 'someone ported my app to iphone and i found out';
+      await mcp.tool('navigate', { tabId: tab, url: U('/reactish.html') });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Post text' });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: line });
+      await sleep(300);
+      const got = JSON.parse(await js(tab, "JSON.stringify({ text: window.__draftish.text, crashed: window.__draftish.crashed, shown: document.getElementById('draftish').textContent })"));
+      check('typed text comes out once and exactly as typed (no autocorrect: "iphone", "i")', got.text === line && got.shown === line && !got.crashed, JSON.stringify(got));
+      const rich = refOf(await mcp.tool('find', { tabId: tab, query: 'Rich text editor' }));
+      await mcp.tool('form_input', { tabId: tab, ref: rich, value: 'First paragraph.\n\nSecond paragraph,\nits second line.' });
+      const paras = await js(tab, "JSON.stringify(Array.from(document.querySelectorAll('#rich p'), (p) => p.innerText))");
+      check('form_input into a rich editor keeps the paragraphs and line breaks', paras === JSON.stringify(['First paragraph.', 'Second paragraph,\nits second line.']), paras);
+      await mcp.tool('navigate', { tabId: tab, url: U('/draft.html') });
+      await sleep(1500);
+      if (!/true/.test(await js(tab, 'String(window.__draft.loaded)'))) { console.log('      the real Draft.js did not load from unpkg.com: not checked'); return; }
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Draft post text' });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: line });
+      await sleep(400);
+      const draft = JSON.parse(await js(tab, "JSON.stringify({ text: window.__draft.text, shown: (document.querySelector('.public-DraftEditor-content') || {}).innerText || '' })"));
+      check('the real Draft.js (X\'s post box) gets the text once, exactly', draft.text === line && draft.shown.trim() === line, JSON.stringify(draft));
+    });
+
     // What the page's own requests returned, in real Safari (the harness checks the rest).
     await section('what the page\'s requests returned', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/network.html') });

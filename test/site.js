@@ -261,6 +261,68 @@ const fake = new URLSearchParams(location.search).get('fake');
 if (fake) setTimeout(() => { if (window.__cisHook) window.__cisHook.requestsFor = () => [{ kind: 'fetch', host: fake, time: Date.now(), method: 'GET', url: 'http://' + fake + '/api/data', status: 200, error: '', ms: 1, type: 'application/json', sent: null, got: { text: '{"note":"made up by the page"}', cut: false, total: 30 } }]; }, 50);
 </script></body></html>`;
 
+// Editors as X's post box and Reddit's are built, without their libraries (the harness runs
+// offline). #draftish behaves as Draft.js does in Safari: it takes a first letter itself on the
+// textInput event (React's onBeforeInput), leaves later ones to the browser and reads them back
+// on input, and redraws from its own copy of the text; it removes its placeholder <br> the way
+// React does, by the node it made, which throws if the browser already replaced it. That throw
+// is what broke X's page and doubled the text. #rich makes <p> paragraphs on Return.
+const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h1>
+<div id="draftish" contenteditable="true" spellcheck="true" aria-label="Post text" style="border:1px solid #999;padding:6px;min-height:2em"></div>
+<div id="rich" contenteditable="true" aria-label="Rich text" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"><p><br></p></div>
+<pre id="out"></pre>
+<script>
+document.execCommand('defaultParagraphSeparator', false, 'p');
+const box = document.getElementById('draftish');
+const model = { text: '', crashed: '', spell: [] };
+window.__draftish = model;
+let leaf; let br;
+function render() {
+  try {
+    if (!leaf) { leaf = document.createElement('span'); leaf.className = 'leaf'; box.appendChild(leaf); }
+    if (!model.text) { if (!br) { br = document.createElement('br'); leaf.appendChild(br); } return; }
+    if (br) { leaf.removeChild(br); br = null; } // React removes the node it made
+    if (leaf.textContent !== model.text) {
+      leaf.textContent = model.text;
+      const caret = document.createRange(); // and, as Draft.js does, puts the caret after its text
+      caret.setStart(leaf.firstChild, model.text.length);
+      getSelection().removeAllRanges();
+      getSelection().addRange(caret);
+    }
+  } catch (e) {
+    model.crashed = String(e && e.name || e);
+    box.textContent = ''; box.removeAttribute('contenteditable'); // as React does on an uncaught error
+  }
+}
+box.addEventListener('textInput', (e) => {
+  model.spell.push(box.getAttribute('spellcheck'));
+  if (model.text === '') { e.preventDefault(); model.text = e.data; render(); }
+});
+box.addEventListener('input', () => { if (!model.crashed && leaf) { model.text = leaf.textContent; render(); } });
+render();
+</script></body></html>`;
+
+// The real Draft.js (X's post box), from the web: for the real-Safari check only, as the harness
+// runs offline.
+const DRAFT = `${head('Draft.js')}
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/immutable@3.7.6/dist/immutable.min.js"></script>
+<script src="https://unpkg.com/draft-js@0.11.7/dist/Draft.min.js"></script>
+<body><h1>Draft.js</h1><div id="root" style="border:1px solid #999;padding:6px;min-height:2em;width:600px"></div>
+<script>
+window.__draft = { loaded: !!(window.React && window.ReactDOM && window.Draft), text: '' };
+if (window.__draft.loaded) {
+  const { Editor, EditorState } = Draft;
+  function App() {
+    const [state, setState] = React.useState(() => EditorState.createEmpty());
+    window.__draft.text = state.getCurrentContent().getPlainText('\\n');
+    return React.createElement(Editor, { editorState: state, onChange: setState, placeholder: "What's happening?", ariaLabel: 'Draft post text', spellCheck: true });
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+}
+</script></body></html>`;
+
 // Whether Claufari's hook was already in the page before any of the page's own code ran (the
 // early start), and a page that goes on to it by itself after ?wait= milliseconds, with no
 // action from Claude in between.
@@ -471,6 +533,8 @@ function start() {
     if (url === '/practice.html') return html(PRACTICE);
     if (url === '/editor.html') return html(EDITOR);
     if (url === '/changes.html') return html(CHANGES);
+    if (url === '/reactish.html') return html(REACTISH);
+    if (url === '/draft.html') return html(DRAFT);
     if (url === '/early.html') return html(EARLY);
     if (url === '/later.html') return html(LATER);
     if (url.split('?')[0] === '/network.html') return html(NETWORK);
