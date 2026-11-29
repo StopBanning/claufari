@@ -1005,11 +1005,18 @@
     if (!kind) return [];
     let lines = [];
     try {
-      const out = await page(tab.id, 'changes', { kind, typing: kind === 'type' }, 1500, 0);
+      const out = await page(tab.id, 'changes', { typing: kind === 'type' }, 1500, 0);
       lines = out && Array.isArray(out.lines) ? out.lines.filter((l) => typeof l === 'string' && l) : [];
     } catch (e) { return []; }
-    if (lines.length === 1 && lines[0] === 'Nothing on the page changed.') return lines;
     return lines.length ? ['What changed on the page:'].concat(lines.map((l) => '- ' + l)) : [];
+  }
+
+  // Stops a watch that no summary has collected (the action failed, or the page was replaced).
+  function stopWatch(tab) {
+    const meta = metaFor(tab.id);
+    if (!meta.watching) return;
+    meta.watching = null;
+    page(tab.id, 'unwatch', {}, 1500, 0).catch(() => {});
   }
 
   async function afterAction(client, tab, seqBefore, lines, opened, point, pointerKind) {
@@ -1031,7 +1038,10 @@
       }
     }
     const moved = await settle(tab.id, seqBefore, tab.url, tab.windowId);
-    if (moved) { notes.push(moved); metaFor(tab.id).watching = null; } else for (const line of await changeLines(tab)) notes.push(line);
+    if (moved) notes.push(moved);
+    // Asked even after a navigation: a single-page app changing its route is the same document
+    // and worth describing, and a page that really loaded anew has no watcher and says nothing.
+    for (const line of await changeLines(tab)) notes.push(line);
     const bounced = takeBounce(tab.id);
     if (bounced) notes.push(bounced);
     const found = await drain(tab.id);
@@ -1058,8 +1068,16 @@
     // Moving the pointer or the page does not navigate: no need to wait and watch for it.
     if (action === 'hover' || action === 'scroll' || action === 'scroll_to') meta.noNavigation = true;
     const watched = { left_click: 'click', right_click: 'click', double_click: 'click', triple_click: 'click', left_click_drag: 'click', hover: 'hover', type: 'type', key: 'type' }[action];
-    if (watched) await watchFor(tab, watched);
+    if (!watched) return runComputer(client, tab, action, args, meta, seq);
+    await watchFor(tab, watched);
+    try {
+      return await runComputer(client, tab, action, args, meta, seq);
+    } finally {
+      stopWatch(tab); // an action that failed leaves no watcher behind
+    }
+  }
 
+  async function runComputer(client, tab, action, args, meta, seq) {
     switch (action) {
       case 'screenshot': return screenshot(tab, args);
       case 'zoom': return zoom(tab, args);
@@ -1473,21 +1491,25 @@
       if (args.value === undefined || args.value === null) throw new ToolError('form_input needs "value".');
       const seq = metaFor(tab.id).nav.seq;
       await watchFor(tab, 'type');
-      if (settings.realClicks && !client.noRealClicks && keyOfRef(String(args.ref))) {
-        // A field inside a frame from another site: Safari refuses focus from script there until
-        // the frame has had a real click. Give it one first, so the text then goes in as
-        // genuine input. Elsewhere script can focus the field itself and nothing is pressed.
-        const begun = await act(tab, 'beginInput', { ref: String(args.ref) }, undefined, 'pointer');
-        if (begun.pending) {
-          const frameId = begun.frame ? (await entryForKey(tab.id, begun.frame)).frameId : 0;
-          await axAct(tab, { marker: begun.pending.marker });
-          await page(tab.id, 'finishInput', { marker: begun.pending.marker }, undefined, frameId);
+      try {
+        if (settings.realClicks && !client.noRealClicks && keyOfRef(String(args.ref))) {
+          // A field inside a frame from another site: Safari refuses focus from script there
+          // until the frame has had a real click. Give it one first, so the text then goes in as
+          // genuine input. Elsewhere script can focus the field itself and nothing is pressed.
+          const begun = await act(tab, 'beginInput', { ref: String(args.ref) }, undefined, 'pointer');
+          if (begun.pending) {
+            const frameId = begun.frame ? (await entryForKey(tab.id, begun.frame)).frameId : 0;
+            await axAct(tab, { marker: begun.pending.marker });
+            await page(tab.id, 'finishInput', { marker: begun.pending.marker }, undefined, frameId);
+          }
         }
+        const r = await act(tab, 'formInput', { ref: String(args.ref), value: args.value });
+        const lines = [`Set ${r.target}` + (r.now !== undefined ? ` to ${JSON.stringify(r.now)}.` : '.')];
+        if (r.note) lines.push(r.note);
+        return await afterAction(client, tab, seq, lines);
+      } finally {
+        stopWatch(tab); // a failed form_input leaves no watcher behind
       }
-      const r = await act(tab, 'formInput', { ref: String(args.ref), value: args.value });
-      const lines = [`Set ${r.target}` + (r.now !== undefined ? ` to ${JSON.stringify(r.now)}.` : '.')];
-      if (r.note) lines.push(r.note);
-      return afterAction(client, tab, seq, lines);
     },
 
     async get_page_text(client, args) {

@@ -2250,60 +2250,74 @@
 
   // ---- what changed after an action (docs/design/change-notes.md)
   // Right before an action the background page asks the top frame to watch; after the page has
-  // settled it asks for a few lines naming what changed, with references for new controls.
-  const NOTED_ATTRIBUTES = ['open', 'hidden', 'aria-hidden', 'aria-expanded', 'aria-invalid', 'class', 'style', 'disabled', 'aria-disabled', 'inert'];
+  // settled it asks for a few lines naming what changed, with references for new controls. It
+  // never claims that nothing changed: field values, shadow roots and frames are not watched.
   const POPUP_SELECTOR = 'dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
   const LIVE_SELECTOR = '[role="alert"], [role="status"], [aria-live]:not([aria-live="off"])';
   let watch = null;
   let actionTarget = null; // WeakRef of the element the action was aimed at
 
   const ownNode = (n) => !!(overlay.host && (n === overlay.host || overlay.host.contains(n)));
+  // On screen as a person sees it. aria-hidden and inert hide things from assistive technology,
+  // not from the eye: a modal sets them on the rest of the page, which stays in view.
   function isShown(el) {
     if (!el || el.nodeType !== 1 || !el.isConnected) return false;
-    if (el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
     if (!el.getClientRects().length) return false;
     return winOf(el).getComputedStyle(el).visibility !== 'hidden';
   }
-  const textOf = (n) => collapse(n.nodeType === 1 ? (n.innerText || n.textContent || '') : (n.textContent || ''));
+  // Text as shown, for quoting; plain text for telling a redraw from new text, since innerText
+  // applies text-transform and line breaks and a removed node has no layout.
+  const shownText = (n) => collapse(n.nodeType === 1 ? (n.innerText || n.textContent || '') : (n.textContent || ''));
+  const plainText = (n) => collapse(n.textContent || '');
+
+  function stopWatching() {
+    if (watch) watch.observer.disconnect();
+    watch = null;
+  }
 
   function watchChanges() {
-    if (watch) watch.observer.disconnect();
+    stopWatching();
     const doc = document;
     const w = {
       popups: new Set(Array.from(doc.querySelectorAll(POPUP_SELECTOR)).filter(isShown)),
-      live: new Map(Array.from(doc.querySelectorAll(LIVE_SELECTOR), (el) => [el, textOf(el)])),
+      live: new Map(Array.from(doc.querySelectorAll(LIVE_SELECTOR), (el) => [el, plainText(el)])),
       expanded: new Map(Array.from(doc.querySelectorAll('[aria-expanded]'), (el) => [el, el.getAttribute('aria-expanded')])),
       invalid: new Set(doc.querySelectorAll('[aria-invalid="true"]')),
       focus: deepActive(doc),
       added: new Set(),
       removed: [],
-      count: 0,
+      edited: new Map(), // text node -> its text before the action
     };
-    // The marker a real click puts on its element for a moment is Claufari's, not the page's.
-    const ownMarker = (m) => m.type === 'attributes' && m.attributeName === 'class' &&
-      String(m.oldValue || '').replace(/\s*\bcfr-[0-9a-f]{16,64}\b/g, '').trim() === String(m.target.getAttribute('class') || '').replace(/\s*\bcfr-[0-9a-f]{16,64}\b/g, '').trim();
+    // Bounded, however busy the page is.
     w.take = (list) => {
       for (const m of list) {
-        if (ownNode(m.target) || ownMarker(m)) continue;
-        w.count++;
-        if (m.type !== 'childList') continue;
-        for (const n of m.addedNodes) w.added.add(n);
-        for (const n of m.removedNodes) w.removed.push(n);
+        if (ownNode(m.target)) continue;
+        if (m.type === 'characterData') {
+          if (!w.edited.has(m.target) && w.edited.size < 2000) w.edited.set(m.target, m.oldValue || '');
+          continue;
+        }
+        for (const n of m.addedNodes) if (w.added.size < 5000) w.added.add(n);
+        for (const n of m.removedNodes) if (w.removed.length < 5000) w.removed.push(n);
       }
     };
     w.observer = new MutationObserver(w.take);
-    w.observer.observe(doc.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true, attributeFilter: NOTED_ATTRIBUTES });
+    w.observer.observe(doc.documentElement, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
     watch = w;
     actionTarget = null;
     return { watching: true };
   }
 
+  // The action failed: stop watching without a summary.
+  function unwatch() {
+    stopWatching();
+    return { stopped: true };
+  }
+
   function changes(p) {
     const w = watch;
-    watch = null;
     if (!w) return { lines: [] };
     w.take(w.observer.takeRecords());
-    w.observer.disconnect();
+    stopWatching();
     const doc = document;
     const lines = [];
     const say = (s) => { if (lines.length < 6) lines.push(clip(s, 220)); };
@@ -2314,12 +2328,22 @@
     const typedInto = p.typing && focusNow && focusNow !== doc.body ? (isEditable(focusNow) ? editableRoot(focusNow) : focusNow) : null;
     const inside = (root, n) => !!root && (root === n || containsComposed(root, n));
 
+    // Only the outermost of the added nodes: one inside another is part of it.
+    const tops = [];
+    for (const n of w.added) {
+      if (tops.length >= 300) break;
+      if (!n.isConnected || ownNode(n)) continue;
+      let nested = false;
+      for (let a = n.parentNode; a; a = a.parentNode) if (w.added.has(a)) { nested = true; break; }
+      if (!nested) tops.push(n);
+    }
+
     const popupsNow = Array.from(doc.querySelectorAll(POPUP_SELECTOR)).filter(isShown);
     const opened = popupsNow.filter((el) => !w.popups.has(el) && !popupsNow.some((o) => o !== el && containsComposed(o, el) && !w.popups.has(o)));
     for (const el of opened) {
       const role = roleOf(el) || (el.localName === 'dialog' ? 'dialog' : '');
       const heading = el.querySelector('h1, h2, h3, legend');
-      const name = ariaName(el) || (heading ? textOf(heading) : '');
+      const name = ariaName(el) || (heading ? shownText(heading) : '');
       const kind = role === 'alertdialog' ? 'An alert dialog' : role === 'menu' ? 'A menu' : role === 'listbox' ? 'A list' : 'A dialog';
       const controls = Array.from(el.querySelectorAll('*')).filter((c) => INTERACTIVE_ROLES.has(roleOf(c)) && isShown(c)).slice(0, role === 'menu' || role === 'listbox' ? 3 : 4);
       const list = controls.map(withRef).join(', ');
@@ -2334,8 +2358,14 @@
       say(`The dialog${name ? ` "${clip(name, 60)}"` : ''} closed.`);
     }
     for (const el of doc.querySelectorAll(LIVE_SELECTOR)) {
-      const now = textOf(el);
-      if (now && now !== (w.live.get(el) || '') && isShown(el) && !inside(typedInto, el)) say(`The page announced: "${clip(now, 140)}"`);
+      if (!isShown(el) || inside(typedInto, el)) continue;
+      const before = w.live.has(el) ? w.live.get(el) : '';
+      const now = plainText(el);
+      if (!now || now === before) continue;
+      // What was added, not the start of a long log.
+      const addedHere = tops.filter((n) => el.contains(n)).map(plainText).filter(Boolean).join(' ');
+      const news = addedHere || (before && now.startsWith(before) ? now.slice(before.length) : now);
+      if (collapse(news)) say(`The page announced: "${clip(collapse(news), 140)}"`);
     }
     if (focusNow && focusNow !== w.focus && focusNow !== doc.body && focusNow !== doc.documentElement && !inside(target, focusNow) && !opened.some((o) => containsComposed(o, focusNow))) {
       say(`Focus moved to ${withRef(focusNow)}`);
@@ -2346,54 +2376,53 @@
     }
     for (const el of doc.querySelectorAll('[aria-invalid="true"]')) if (!w.invalid.has(el) && isShown(el)) say(`Marked invalid: ${describe(el)}`);
 
-    // New text, and controls that are gone. Text removed and added again unchanged is a redraw.
+    // New text, new controls, and controls that are gone. Text removed and added again
+    // unchanged is a redraw.
     const removedText = new Set();
     const removedControls = [];
     let budget = 3000; // a page that redraws thousands of nodes costs no more than this
     for (const n of w.removed) {
       if (budget <= 0) break;
       if (n.isConnected || ownNode(n)) continue;
-      const t = textOf(n);
+      const t = plainText(n);
       if (t) removedText.add(t);
       if (n.nodeType === 1) {
         for (const c of [n].concat(Array.from(n.querySelectorAll('*')))) {
           if (--budget <= 0) break;
           if (INTERACTIVE_ROLES.has(roleOf(c))) removedControls.push(describe(c));
-          const ct = collapse(c.textContent || '');
+          const ct = plainText(c);
           if (ct) removedText.add(ct);
         }
       }
     }
-    // Only the outermost of the added nodes: one inside another is part of it.
-    const tops = [];
-    for (const n of w.added) {
-      if (tops.length >= 300) break;
-      if (!n.isConnected || ownNode(n)) continue;
-      let nested = false;
-      for (let a = n.parentNode; a; a = a.parentNode) if (w.added.has(a)) { nested = true; break; }
-      if (!nested) tops.push(n);
-    }
     const fresh = [];
     const newControls = [];
     const addedControls = new Set();
+    const quiet = (el) => !el || !isShown(el) || inside(typedInto, el) || /^(script|style|noscript|template)$/i.test(el.localName) ||
+      opened.some((o) => o === el || containsComposed(o, el)) || !!el.closest(LIVE_SELECTOR);
     for (const n of tops) {
       const el = n.nodeType === 1 ? n : n.parentElement;
-      if (!el || !isShown(el) || inside(typedInto, el) || /^(script|style|noscript|template)$/i.test(el.localName)) continue;
-      if (opened.some((o) => containsComposed(o, el) || o === el) || el.closest(LIVE_SELECTOR)) continue;
+      if (quiet(el)) continue;
       const controls = n.nodeType === 1 ? [n].concat(Array.from(n.querySelectorAll('*'))).filter((c) => INTERACTIVE_ROLES.has(roleOf(c))) : [];
       for (const c of controls) addedControls.add(describe(c));
-      const t = textOf(n);
-      if (t.length < 2 || removedText.has(t)) continue; // nothing to say, or drawn again unchanged
+      const plain = plainText(n);
+      if (plain.length < 2 || removedText.has(plain)) continue; // nothing to say, or drawn again unchanged
       // New controls come with references; their names are not repeated as new text.
       for (const c of controls) if (newControls.length < 4 && isShown(c)) newControls.push(c);
-      if (t !== collapse(controls.map(textOf).join(' '))) fresh.push(`"${clip(t, 60)}"`);
+      const shown = shownText(n);
+      if (shown && shown !== collapse(controls.map(shownText).join(' '))) fresh.push(`"${clip(shown, 60)}"`);
+    }
+    // Text changed in place, as frameworks do it ("Enter your email" becoming an error message).
+    for (const [node, before] of w.edited) {
+      const el = node.parentElement;
+      if (!node.isConnected || quiet(el) || ownNode(el) || tops.some((t) => t === el || (t.nodeType === 1 && t.contains(el)))) continue;
+      const now = collapse(node.nodeValue || '');
+      if (now.length >= 2 && now !== collapse(before)) fresh.push(`"${clip(now, 60)}"`);
     }
     if (newControls.length) say(`New: ${newControls.map(withRef).join(', ')}`);
     if (fresh.length) say(`New text: ${fresh.slice(0, 3).join(', ')}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ''}`);
     const gone = removedControls.filter((d) => !addedControls.has(d));
     for (const d of Array.from(new Set(gone)).slice(0, 2)) say(`Gone: ${d}`);
-
-    if (!lines.length && w.count === 0 && p.kind === 'click') lines.push('Nothing on the page changed.');
     return { lines };
   }
 
@@ -2424,7 +2453,7 @@
   }
 
   const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor,
-    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput, pointerShow, watchChanges, changes };
+    locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
 
   globalThis.__cis = {
     version: VERSION,

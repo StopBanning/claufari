@@ -82,8 +82,8 @@ uses Chrome. A few things go further:
   button"`) instead of looking it up first. `read_page` can list only what is on screen.
   Actions wait until the page has settled, then say in a few lines what changed: a dialog
   that opened (with references to its controls), what the page announced, where the focus
-  went, new text, or that nothing changed, plus any console error or failed request they
-  caused. Claude rarely needs to read the page again just to find out.
+  went, new controls and text, plus any console error or failed request they caused. Claude
+  rarely needs to read the page again just to find out.
 - **Reads more.** Shadow DOM and frames, including frames embedded from other sites.
 - **Hidden pages keep running.** Safari freezes timers and animations in windows that are
   not on screen; a small in-page layer restores them.

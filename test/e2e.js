@@ -1119,7 +1119,22 @@ class Rig {
       check('... and that reference works straight away', !deleted.isError && /Gone: button "Delete"/.test(deleted.text), deleted.text);
 
       const nothing = await click('Do nothing');
-      check('a click that changes nothing says so', /Nothing on the page changed\./.test(nothing.text), nothing.text);
+      check('a click that changes nothing claims nothing (field values, shadow roots and frames are not watched)', !/What changed|Nothing on the page changed/.test(nothing.text), nothing.text);
+
+      // From the review of this feature.
+      const cards = await click('Redraw cards');
+      check('cards drawn again unchanged are not news, even in upper case', !/New text/.test(cards.text), cards.text);
+      const hint = await click('Check email');
+      check('text changed in place is said', /New text: "That email is already registered"/.test(hint.text), hint.text);
+      const log = await click('Log message');
+      check('a long live log is quoted by what was added, not its start', /The page announced: "New message arrived"/.test(log.text) && !/Old message 0/.test(log.text), log.text);
+      const modal = await click('Open modal');
+      check('a modal that hides the rest of the page from screen readers does not "close" what is still on screen', /A dialog opened: "Confirm"/.test(modal.text) && !/The dialog "Chat" closed/.test(modal.text), modal.text);
+      const failed = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: 'ref_99999' });
+      const after = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "const p = document.createElement('p'); p.textContent = 'Added by a script'; document.body.appendChild(p); 1" });
+      check('a failed action leaves no watcher behind (no stale lines later)', failed.isError && !/What changed/.test(after.text), `${failed.text} | ${after.text}`);
+      const route = await click('Go to route two');
+      check('a single-page app changing its address is still described', /The (page navigated|address changed) to .*route=2/.test(route.text) && /New text: "Route two"/.test(route.text), route.text);
 
       const redrawn = await click('Refresh list');
       check('text drawn again unchanged is not news', !/New text/.test(redrawn.text) && !/Nothing on the page changed/.test(redrawn.text), redrawn.text);

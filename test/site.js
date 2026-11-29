@@ -219,6 +219,16 @@ const CHANGES = `${head('Changes')}<body><h1>Changes</h1>
 <button id="addbtn" type="button">Add a button</button>
 <button id="nothing" type="button">Do nothing</button>
 <button id="redraw" type="button">Refresh list</button>
+<button id="caps" type="button">Redraw cards</button>
+<button id="checkmail" type="button">Check email</button>
+<button id="logmsg" type="button">Log message</button>
+<button id="modal" type="button">Open modal</button>
+<button id="route" type="button">Go to route two</button>
+<p id="hint">Enter your email</p>
+<div id="cards" style="text-transform:uppercase"><div class="card"><b>Invoice 42</b> <i>Paid</i></div><div class="card"><b>Invoice 43</b> <i>Due</i></div></div>
+<div id="log" aria-live="polite" style="height:3em;overflow:auto"></div>
+<div id="app"><div id="chat" role="dialog" aria-label="Chat">Chat is open</div></div>
+<div id="confirm" role="dialog" aria-label="Confirm" hidden>Sure? <button type="button">Yes</button></div>
 <label>Notes <input id="notes" type="text"></label>
 <label>Email address <input id="email" type="email"></label>
 <p role="status" id="status"></p>
@@ -235,6 +245,12 @@ $('gone').onclick = () => { $('gone').remove(); };
 $('tofield').onclick = () => { $('email').focus(); };
 $('add').onclick = () => { for (const n of [1, 2, 3]) { const li = document.createElement('li'); li.textContent = 'Item ' + n; $('items').appendChild(li); } };
 $('addbtn').onclick = () => { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Delete'; b.onclick = () => b.remove(); $('items').after(b); };
+for (let i = 0; i < 200; i++) { const m = document.createElement('p'); m.textContent = 'Old message ' + i; $('log').appendChild(m); }
+$('caps').onclick = () => { $('cards').innerHTML = Array.from($('cards').children, (c) => c.outerHTML).join(''); };
+$('checkmail').onclick = () => { $('hint').firstChild.nodeValue = 'That email is already registered'; };
+$('logmsg').onclick = () => { const m = document.createElement('p'); m.textContent = 'New message arrived'; $('log').appendChild(m); };
+$('modal').onclick = () => { $('confirm').hidden = false; $('app').setAttribute('aria-hidden', 'true'); };
+$('route').onclick = () => { history.pushState({}, '', '/changes.html?route=2'); const h = document.createElement('h2'); h.textContent = 'Route two'; document.body.appendChild(h); };
 $('redraw').onclick = () => { $('items').innerHTML = Array.from($('items').children, (li) => '<li>' + li.textContent + '</li>').join(''); };
 </script></body></html>`;
 
