@@ -2121,10 +2121,24 @@
       await nextFrame();
     }
     await nextFrame();
+    // Asked to hold: keep the button down at the end, moving on the spot each frame as a
+    // resting hand does, so a game that reads the mouse every frame keeps the item held.
+    const heldMs = await holdStill(last, mods, p.holdMs);
     const el = last.el.isConnected ? last.el : (elementAtPoint(last.x, last.y).el || from.el);
     pointerEvent(el, 'pointerup', last.x, last.y, Object.assign({ button: 0, buttons: 0 }, mods));
     pointerEvent(el, 'mouseup', last.x, last.y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
-    return { from: describe(from.el), to: describe(el), htmlDragAndDrop: false, notes };
+    return { from: describe(from.el), to: describe(el), htmlDragAndDrop: false, notes, heldMs };
+  }
+
+  async function holdStill(at, mods, ms) {
+    if (!(ms > 0)) return 0;
+    const start = performance.now();
+    while (performance.now() - start < ms) {
+      const el = at.el.isConnected ? at.el : (elementAtPoint(at.x, at.y).el || at.el);
+      hoverTo(el, at.x, at.y, Object.assign({ buttons: 1 }, mods));
+      await nextFrame();
+    }
+    return Math.round(performance.now() - start);
   }
 
   // ------------------------------------------------------------------ forms

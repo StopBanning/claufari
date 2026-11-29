@@ -199,7 +199,7 @@ const PRACTICE = `${head('Practice')}<body>
 </div>
 <iframe title="Note frame" srcdoc="<p>Words inside the frame</p>" width="300" height="60"></iframe>
 <h3>Physics</h3>
-<canvas id="phys" width="300" height="120" style="border:1px solid #333"></canvas> <span id="physOut">box at 30</span>
+<canvas id="phys" width="300" height="120" style="border:1px solid #333"></canvas> <span id="physOut">box at 30</span> <span id="physHeld">held 0</span>
 <h3>Feed</h3>
 <article aria-label="davida404 comment"><p>davida404: nice reel</p><a href="#p1" id="when"><time datetime="2026-11-29T12:00">5h</time></a> <button type="button" id="reply" onclick="document.getElementById('out').textContent='reply'">Reply</button></article>
 <div id="composer" contenteditable="true" role="textbox" aria-label="Post body" style="min-height:20px;border:1px solid #999"></div><div id="ph">What’s new?</div>
@@ -210,14 +210,14 @@ const PRACTICE = `${head('Practice')}<body>
   // press and release that land between two frames never pick the box up.
   (() => {
     const cv = document.getElementById('phys'); const g = cv.getContext('2d');
-    let mouse = { x: 0, y: 0, button: -1 }; let box = { x: 30, y: 60 }; let held = false;
+    let mouse = { x: 0, y: 0, button: -1 }; let box = { x: 30, y: 60 }; let held = false; let heldSince = 0;
     const at = (e) => { const r = cv.getBoundingClientRect(); mouse.x = e.clientX - r.left; mouse.y = e.clientY - r.top; };
     cv.addEventListener('mousedown', (e) => { at(e); mouse.button = e.button; });
     cv.addEventListener('mousemove', at);
     cv.addEventListener('mouseup', (e) => { at(e); mouse.button = -1; });
     const frame = () => {
-      if (mouse.button === 0 && !held && Math.abs(mouse.x - box.x) < 20 && Math.abs(mouse.y - box.y) < 20) held = true;
-      if (mouse.button !== 0) held = false;
+      if (mouse.button === 0 && !held && Math.abs(mouse.x - box.x) < 20 && Math.abs(mouse.y - box.y) < 20) { held = true; heldSince = performance.now(); }
+      if (mouse.button !== 0 && held) { held = false; document.getElementById('physHeld').textContent = 'held ' + Math.round(performance.now() - heldSince); }
       if (held) { box.x = mouse.x; box.y = mouse.y; }
       g.clearRect(0, 0, 300, 120); g.fillStyle = '#c33'; g.fillRect(box.x - 15, box.y - 15, 30, 30);
       document.getElementById('physOut').textContent = 'box at ' + Math.round(box.x);

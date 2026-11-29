@@ -13,6 +13,7 @@
 - **"Safari gave this tab a new id" is said in full once per session;** after that, one short line. The old ids keep working.
 - **`form_input` over text already in a rich editor reports the new text.** In Threads' Edit post box the result echoed the old post, because the editor draws the edit a moment later; a reader could trust it and put the text in again. The read-back now waits (up to 0.6 s) for the new text, and if the editor still shows the old text it says so instead of quoting it.
 - **Drags reach games and canvas apps that read the mouse once per frame.** A drag sent all its mouse events in one instant, so a physics game (Matter.js, as in WebGames' block stack) never saw the button held and nothing moved; Claude in Chrome passed that task and Claufari did not. A drag that is not HTML drag and drop now moves one drawn frame per step, as a hand does (about a tenth of a second for a whole drag at 60 frames a second).
+- **A drag can hold at the end before letting go:** `left_click_drag` with `hold` (seconds, up to 10) keeps the button pressed on the spot, for pages that must see an item held, such as WebGames' block stack, where a block has to stay above a line. In the benchmark against the other Safari tools, every tool that passed that game held the block with a page script.
 
 ## 0.7.0 (29 Nov 2026)
 

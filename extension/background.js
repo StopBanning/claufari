@@ -1331,8 +1331,10 @@
         if (!startRef && !args.start_coordinate && args.start_target) startRef = (await resolveNamedTarget(tab, { target: String(args.start_target) })).ref;
         if (!endRef && !args.coordinate && args.target) endRef = (await resolveNamedTarget(tab, { target: String(args.target) })).ref;
         if ((!startRef && !args.start_coordinate) || (!endRef && !args.coordinate)) throw new ToolError('left_click_drag needs where it starts ("start_coordinate", "start_ref" or "start_target") and where it ends ("coordinate", "ref" or "target").');
-        const r = await act(tab, 'drag', { from: startRef ? null : toPage(tab.id, args.start_coordinate), fromRef: startRef, to: endRef ? null : toPage(tab.id, args.coordinate), toRef: endRef, modifiers: args.modifiers || '' });
-        const lines = [`Dragged from ${r.from} to ${r.to}` + (r.htmlDragAndDrop ? ' (HTML drag-and-drop).' : ' (mouse events).')];
+        const holdMs = Math.round(Math.max(0, Math.min(10, Number(args.hold) || 0)) * 1000);
+        const r = await act(tab, 'drag', { from: startRef ? null : toPage(tab.id, args.start_coordinate), fromRef: startRef, to: endRef ? null : toPage(tab.id, args.coordinate), toRef: endRef, modifiers: args.modifiers || '', holdMs }, 15000 + holdMs);
+        const held = r.heldMs ? `, held ${(r.heldMs / 1000).toFixed(1)} s before release` : '';
+        const lines = [`Dragged from ${r.from} to ${r.to}` + (r.htmlDragAndDrop ? ` (HTML drag-and-drop${held}).` : ` (mouse events${held}).`)];
         return afterAction(client, tab, seq, lines.concat(r.notes || []));
       }
 
