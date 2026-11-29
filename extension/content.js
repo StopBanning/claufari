@@ -1043,8 +1043,55 @@
     return list;
   }
 
+  // CSS :hover cannot be set from a script, so a menu or caption that shows on :hover stayed hidden
+  // (a benchmark against Claude in Chrome, 2026-11-29). The page's :hover rules are copied with
+  // :hover swapped for an attribute, which is set on the element under the pointer and everything
+  // that holds it, as :hover itself is. Stylesheets from another site cannot be read.
+  const HOVER_ATTR = 'data-claufari-hover';
+  let hoverUnreadable = 0;
+  function hoverRules(doc) {
+    const out = [];
+    let unreadable = 0;
+    const walk = (rules) => {
+      const parts = [];
+      for (const rule of Array.from(rules || [])) {
+        if (rule.selectorText !== undefined && rule.selectorText.includes(':hover')) {
+          parts.push(rule.selectorText.replace(/:hover(?![\w-])/g, `[${HOVER_ATTR}]`) + '{' + rule.style.cssText + '}');
+        } else if (rule.cssRules && rule.conditionText !== undefined) {
+          const inner = walk(rule.cssRules);
+          if (inner) parts.push((rule.constructor.name === 'CSSSupportsRule' ? '@supports ' : '@media ') + rule.conditionText + '{' + inner + '}');
+        } else if (rule.cssRules) {
+          parts.push(walk(rule.cssRules));
+        }
+      }
+      return parts.join('\n');
+    };
+    for (const sheet of Array.from(doc.styleSheets)) {
+      if (sheet.ownerNode && sheet.ownerNode.id === 'claufari-hover-styles') continue;
+      let rules;
+      try { rules = sheet.cssRules; } catch (e) { unreadable++; continue; }
+      const text = walk(rules);
+      if (text) out.push(text);
+    }
+    return { text: out.join('\n'), unreadable };
+  }
+  function applyHover(el) {
+    const doc = el.ownerDocument;
+    try {
+      for (const n of Array.from(doc.querySelectorAll(`[${HOVER_ATTR}]`))) n.removeAttribute(HOVER_ATTR);
+      const { text, unreadable } = hoverRules(doc);
+      hoverUnreadable = unreadable;
+      let style = doc.getElementById('claufari-hover-styles');
+      if (!text) { if (style) style.remove(); return; }
+      if (!style) { style = doc.createElement('style'); style.id = 'claufari-hover-styles'; (doc.head || doc.documentElement).appendChild(style); }
+      if (style.textContent !== text) style.textContent = text;
+      for (const n of ancestorsOf(el)) if (n.ownerDocument === doc) n.setAttribute(HOVER_ATTR, '');
+    } catch (e) { /* the page keeps its own look */ }
+  }
+
   function hoverTo(el, x, y, mods) {
     const previous = hovered && hovered.deref();
+    if (previous !== el) applyHover(el);
     if (previous !== el) {
       const nextChain = ancestorsOf(el);
       if (previous && previous.isConnected) {
@@ -1368,7 +1415,7 @@
     hoverTo(target.el, target.x, target.y, parseModifiers(p.modifiers));
     return {
       target: describe(target.refEl), x: Math.round(target.topX), y: Math.round(target.topY),
-      notes: ['Mouse-over handlers ran. Styles that depend on CSS :hover do not change for a synthetic pointer.'].concat(target.note ? [target.note] : []),
+      notes: ['Mouse-over handlers ran, and the page\'s :hover styles now apply to it.' + (hoverUnreadable ? ` (${hoverUnreadable} stylesheet(s) from other sites could not be read; :hover styles in them do not apply.)` : '')].concat(target.note ? [target.note] : []),
     };
   }
 

@@ -8,6 +8,12 @@
   taller than the window. Fixed headers appear once, sticky bars stay in their place, and the
   page is scrolled back and left as it was. The full-size picture is saved as a file (a private
   temporary folder, or the folder in `path`) and Claude gets a preview that fits.
+- **Hover shows what CSS `:hover` shows.** A caption, menu or tooltip that a page reveals with a
+  CSS `:hover` rule stayed hidden when Claude hovered, because a script cannot put Safari into its
+  hover state (the benchmark's one Claufari miss). Hover now copies the page's `:hover` rules onto
+  the hovered element and its parents, including rules inside media queries, and takes them off
+  when the hover moves on. Stylesheets served from another site cannot be read, and the result
+  says how many were skipped.
 - **Naming elements in words works more often, found by a benchmark against Claude in Chrome**
   ([results](docs/benchmark/results-2026-11-29.md)): a name that only starts another's no longer
   ties with it ("flat()" and "flatMap()"), class names count a little (a date picker's month
