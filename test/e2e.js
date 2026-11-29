@@ -1074,7 +1074,8 @@ class Rig {
       const kept = await mcp.tool('computer', { action: 'screenshot', tabId: tab, target: 'Card', path: folder });
       check('"path" picks the folder the picture is saved in', (savedFile(kept) || '').startsWith(folder), kept.text);
       const normal = await mcp.tool('computer', { action: 'screenshot', tabId: tab });
-      check('a plain screenshot is still just the screen, with no file', /Screenshot ss_\d+: 1280x\d+ of http/.test(normal.text) && !/Saved to/.test(normal.text), normal.text);
+      const innerW = await pageValue('/tall.html', 'window.innerWidth');
+      check('a plain screenshot is still just the screen, with no file', new RegExp(`Screenshot ss_\\d+: ${innerW}x\\d+ of http`).test(normal.text) && !/Saved to/.test(normal.text), normal.text);
       for (const f of [file, cardFile]) { try { fs.unlinkSync(f); } catch (e) { /* already gone */ } }
     });
 
