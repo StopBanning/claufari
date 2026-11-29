@@ -1,0 +1,158 @@
+'use strict';
+// The bridge on its own, with stand-in extension copies and a stand-in Claude session: which
+// Safari profile a session works in. Each test runs its own bridge in a throwaway folder on a
+// free port, so nothing touches the real settings or Safari.
+//
+//   node test/hub.test.js
+
+const test = require('node:test');
+const assert = require('node:assert');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+
+const HUB = path.join(__dirname, '..', 'server', 'hub.js');
+const hmac = (token, message) => crypto.createHmac('sha256', token).update(message).digest('hex');
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const freePort = () => new Promise((resolve) => {
+  const s = net.createServer();
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+
+// A settings folder short enough for a unix socket path, with its own port and secret.
+async function makeHome() {
+  const home = fs.mkdtempSync('/tmp/cis-hub-');
+  const port = await freePort();
+  const token = crypto.randomBytes(32).toString('hex');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port, token }), { mode: 0o600 });
+  return { home, port, token };
+}
+
+async function startHub(h) {
+  try { fs.unlinkSync(path.join(h.home, 'hub.pid')); } catch (e) { /* first start */ }
+  const proc = spawn(process.execPath, [HUB], { env: Object.assign({}, process.env, { CIS_HOME: h.home, CIS_NO_LAUNCH: '1' }), stdio: 'ignore' });
+  for (let i = 0; i < 200; i++) {
+    if (fs.existsSync(path.join(h.home, 'hub.pid'))) return proc;
+    await sleep(25);
+  }
+  proc.kill();
+  throw new Error('the bridge did not start');
+}
+
+async function stopHub(proc) {
+  if (proc.exitCode !== null) return;
+  const exited = new Promise((resolve) => proc.once('exit', resolve));
+  proc.kill('SIGTERM');
+  await exited;
+}
+
+// One copy of the extension, as one Safari profile runs it. Without a name it is a copy from
+// 0.5, which had none. It answers every request with its own label.
+async function connectCopy(h, label, name) {
+  const ws = new WebSocket(`ws://127.0.0.1:${h.port}/bridge`, { headers: { Origin: 'safari-web-extension://stand-in' } });
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const copy = { label, ws, requests: 0 };
+  await new Promise((resolve, reject) => {
+    ws.onerror = () => reject(new Error(`copy ${label} could not connect`));
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'challenge') {
+        ws.send(JSON.stringify({ type: 'hello', proof: hmac(h.token, 'ext|' + msg.nonce), nonce, version: 'test', userAgent: 'stand-in', browser: 'Safari', profile: name, stopped: false, stoppedAt: 0 }));
+      } else if (msg.type === 'welcome') {
+        resolve();
+      } else if (msg.type === 'request') {
+        copy.requests++;
+        ws.send(JSON.stringify({ type: 'response', id: msg.id, ok: true, result: { content: [{ type: 'text', text: `answered by ${label}` }] } }));
+      }
+    };
+  });
+  copy.close = async () => { ws.close(); await sleep(150); };
+  return copy;
+}
+
+// A Claude session's own server, as the bridge sees it.
+async function connectSession(h, clientId) {
+  const socket = net.connect(path.join(h.home, 'hub.sock'));
+  const waiting = new Map();
+  let buffer = '';
+  let helloDone;
+  const hello = new Promise((resolve) => { helloDone = resolve; });
+  socket.setEncoding('utf8');
+  socket.on('data', (chunk) => {
+    buffer += chunk;
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      const msg = JSON.parse(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+      if (msg.type === 'hello-ok') helloDone();
+      else if (msg.type === 'result' && waiting.has(msg.id)) { waiting.get(msg.id)(msg); waiting.delete(msg.id); }
+    }
+  });
+  await new Promise((resolve) => socket.once('connect', resolve));
+  socket.write(JSON.stringify({ type: 'hello', clientId, name: 'test session' }) + '\n');
+  await hello;
+  let next = 1;
+  return {
+    async call(tool) {
+      const id = next++;
+      const began = Date.now();
+      const answer = new Promise((resolve) => waiting.set(id, resolve));
+      socket.write(JSON.stringify({ type: 'call', id, tool, args: {}, waitMs: 3000, timeoutMs: 20000 }) + '\n');
+      const msg = await answer;
+      const text = msg.ok ? msg.result.content[0].text : (msg.error && (msg.error.code + ': ' + msg.error.message));
+      return { ok: msg.ok, text, ms: Date.now() - began };
+    },
+    close() { socket.destroy(); },
+  };
+}
+
+const NAME_A = 'a'.repeat(32);
+const NAME_B = 'b'.repeat(32);
+const NAME_NEW = 'c'.repeat(32);
+
+test('after an upgrade from 0.5, a session follows its profile without a wait or a false "moved" message', async (t) => {
+  const h = await makeHome();
+  const hub = await startHub(h);
+  t.after(async () => { await stopHub(hub); fs.rmSync(h.home, { recursive: true, force: true }); });
+  const old = await connectCopy(h, 'the 0.5 extension');
+  const session = await connectSession(h, 'session-upgrade');
+  assert.match((await session.call('read_page')).text, /answered by the 0\.5 extension/);
+  // Safari reloads the extension with the new version, which now has a name.
+  await old.close();
+  const updated = await connectCopy(h, 'the 0.6 extension', NAME_NEW);
+  const after = await session.call('read_page');
+  assert.ok(after.ok, after.text);
+  assert.match(after.text, /answered by the 0\.6 extension/);
+  assert.ok(after.ms < 3000, `took ${after.ms} ms`);
+  session.close();
+  await updated.close();
+});
+
+test('without "Claude starts here", a new session starts in Profile 1, whichever copy reconnects first', async (t) => {
+  const h = await makeHome();
+  let hub = await startHub(h);
+  t.after(async () => { await stopHub(hub); fs.rmSync(h.home, { recursive: true, force: true }); });
+  // First meeting: A becomes Profile 1, B Profile 2 (kept in profiles.json).
+  const a1 = await connectCopy(h, 'A', NAME_A);
+  await sleep(100);
+  const b1 = await connectCopy(h, 'B', NAME_B);
+  await sleep(100);
+  const numbers = JSON.parse(fs.readFileSync(path.join(h.home, 'profiles.json'), 'utf8')).numbers;
+  assert.deepStrictEqual([numbers[NAME_A], numbers[NAME_B]], [1, 2]);
+  // The bridge restarts (it quits when idle) and this time B happens to reconnect first.
+  await stopHub(hub);
+  await a1.close();
+  await b1.close();
+  hub = await startHub(h);
+  const b2 = await connectCopy(h, 'B', NAME_B);
+  await sleep(100);
+  const a2 = await connectCopy(h, 'A', NAME_A);
+  const session = await connectSession(h, 'session-new');
+  const first = await session.call('read_page');
+  assert.match(first.text, /answered by A/);
+  session.close();
+  await a2.close();
+  await b2.close();
+});

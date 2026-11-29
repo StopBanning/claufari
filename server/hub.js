@@ -152,9 +152,12 @@ function profileName(key) {
 function startingCopy(clientId) {
   const live = liveCopies();
   if (!live.length) return null;
+  // Last, the lowest profile number. The numbers are kept in profiles.json, so the choice does
+  // not depend on which copy happened to reconnect first after a bridge restart.
+  const rank = (c) => numberFor(c.key) || Infinity;
   return live.find((c) => recordNames(records.get(c.key), clientId))
     || live.find((c) => c.key === profiles.default)
-    || live[0];
+    || live.slice().sort((a, b) => rank(a) - rank(b))[0];
 }
 
 // Each session's own server remembers its profile and says so again after a bridge restart,
@@ -608,12 +611,18 @@ async function onClientMessage(client, msg) {
     const answer = (error) => sendClient(client, { type: 'result', id: msg.id, ok: false, error });
     const notConnected = () => answer({ code: 'not-connected', message: 'The Safari extension is not connected to the bridge.' });
     let key = homes.get(client.id);
-    if (key && !isLive(key)) {
+    if (key === 'legacy' && !isLive(key)) {
+      // A copy from before profiles had names (0.5) comes back under its new name once Safari
+      // loads the update. That is the same profile, not another one, so the session follows it
+      // without waiting for a copy that will not return and without being told it moved.
+      if (!(await waitUntil(extensionReady, waitMs))) { notConnected(); return; }
+      if (!isLive(key)) { key = startingCopy(client.id).key; setHome(client.id, key); }
+    } else if (key && !isLive(key)) {
       // This session's copy is away; Safari reloading the extension takes a few seconds. When
       // another profile is connected, wait longer before giving up on this one.
       const back = await waitUntil(() => isLive(key), liveCopies().length ? Math.max(waitMs, HOME_WAIT_MS) : waitMs);
       if (!back) {
-        const other = liveCopies()[0];
+        const other = startingCopy(client.id);
         if (!other) { notConnected(); return; }
         setHome(client.id, other.key);
         log('a session moved to another profile; its own is gone');
@@ -624,7 +633,7 @@ async function onClientMessage(client, msg) {
       if (!(await waitUntil(extensionReady, waitMs))) { notConnected(); return; }
       // A session the bridge does not know yet works in the copy whose record says it has a
       // window there (the bridge restarted under it), otherwise in the profile the person
-      // marked "Claude starts here", otherwise in the one connected longest.
+      // marked "Claude starts here", otherwise in the lowest-numbered one ("Profile 1").
       key = startingCopy(client.id).key;
       setHome(client.id, key);
     }
