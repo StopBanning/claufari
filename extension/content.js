@@ -1650,6 +1650,20 @@
     });
   }
 
+  // The page's next drawn frame, or at most `cap` ms: games and physics engines (Matter.js) read
+  // the mouse once per frame, so a drag whose events all arrive between two frames is never seen.
+  // The wait is counted with message-channel turns, which a hidden window does not hold back.
+  function nextFrame(cap = 250) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      try { requestAnimationFrame(() => finish()); } catch (e) { /* no frames here */ }
+      const until = Date.now() + cap;
+      const tick = () => { if (done) return; if (Date.now() >= until) finish(); else nextTask().then(tick); };
+      tick();
+    });
+  }
+
   // Runs fn and says whether the browser offered the page an edit (a beforeinput event) meanwhile.
   function offeredEdit(doc, fn) {
     const win = doc.defaultView;
@@ -2063,6 +2077,10 @@
       } catch (e) { native = false; }
     }
 
+    // A drag that is not HTML drag and drop is paced a frame per step, as a hand would move:
+    // the press is seen before the pointer moves, and the release after it arrives.
+    if (!native) return pacedDrag({ p, from, mods, steps, notes });
+
     let last = from;
     let accepted = false;
     for (let i = 1; i <= steps; i++) {
@@ -2088,6 +2106,25 @@
     pointerEvent(last.el, 'pointerup', last.x, last.y, Object.assign({ button: 0, buttons: 0 }, mods));
     pointerEvent(last.el, 'mouseup', last.x, last.y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
     return { from: describe(from.el), to: describe(last.el), htmlDragAndDrop: native, notes };
+  }
+
+  async function pacedDrag({ p, from, mods, steps, notes }) {
+    let last = from;
+    await nextFrame();
+    for (let i = 1; i <= steps; i++) {
+      const tx = p.from[0] + ((p.to[0] - p.from[0]) * i) / steps;
+      const ty = p.from[1] + ((p.to[1] - p.from[1]) * i) / steps;
+      const at = elementAtPoint(Math.max(0, Math.min(tx, window.innerWidth - 1)), Math.max(0, Math.min(ty, window.innerHeight - 1)));
+      if (!at.el) continue;
+      hoverTo(at.el, at.x, at.y, Object.assign({ buttons: 1 }, mods));
+      last = at;
+      await nextFrame();
+    }
+    await nextFrame();
+    const el = last.el.isConnected ? last.el : (elementAtPoint(last.x, last.y).el || from.el);
+    pointerEvent(el, 'pointerup', last.x, last.y, Object.assign({ button: 0, buttons: 0 }, mods));
+    pointerEvent(el, 'mouseup', last.x, last.y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
+    return { from: describe(from.el), to: describe(el), htmlDragAndDrop: false, notes };
   }
 
   // ------------------------------------------------------------------ forms

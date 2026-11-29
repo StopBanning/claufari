@@ -1138,6 +1138,12 @@ class Rig {
       const refs = (found.text.match(/ref_\d+/g) || []).slice(0, 2);
       const byRef = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_ref: refs[0], ref: refs[1] });
       check('a drag can name both ends in words, or by ref', !byWords.isError && afterWords === 'BA' && !byRef.isError && (await order()) === 'AB', byWords.text + ' / ' + byRef.text);
+      // WebGames' block stack (round two, 29 Nov): a game that reads the mouse once a frame never saw the drag.
+      const b2 = JSON.parse(await value("document.getElementById('phys').scrollIntoView({ block: 'center' }); JSON.stringify(document.getElementById('phys').getBoundingClientRect())"));
+      const phys = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_coordinate: [Math.round(b2.left + 30), Math.round(b2.top + 60)], coordinate: [Math.round(b2.left + 230), Math.round(b2.top + 60)] });
+      await sleep(200);
+      const moved = await value("document.getElementById('physOut').textContent");
+      check('a drag reaches a game that reads the mouse once per frame', !phys.isError && moved === 'box at 230', `${phys.text} | ${moved}`);
       const noEnd = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_ref: refs[0] });
       check('... and says what is missing when an end is not given', noEnd.isError && /needs where it starts .* and where it ends/.test(noEnd.text), noEnd.text);
 
