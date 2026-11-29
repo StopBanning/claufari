@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Naming elements in words works more often, found by a benchmark against Claude in Chrome**
+  ([results](docs/benchmark/results-2026-11-29.md)): a name that only starts another's no longer
+  ties with it ("flat()" and "flatMap()"), class names count a little (a date picker's month
+  dropdown), words for how a control looks ("filter chip") are optional, and when nothing fits
+  the closest elements are listed by ref. `file_upload` takes a target in words, and an option
+  a tool does not have is reported instead of silently ignored.
 - **A stalled connection heals itself.** On 2026-11-28 the connection between Safari and the
   bridge stalled yet looked open for four hours, and every call timed out until the bridge
   happened to restart. The extension now pings the bridge every 20 seconds and connects afresh

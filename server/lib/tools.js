@@ -190,6 +190,7 @@ const TOOLS = [
       properties: {
         tabId,
         ref: { type: 'string', description: 'The file input, its label or button, or a drop zone.' },
+        target: { type: 'string', description: 'Instead of ref: the file input described in words.' },
         paths: { type: 'array', items: { type: 'string' }, description: 'Absolute file paths.' },
         files: {
           type: 'array',

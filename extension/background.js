@@ -1016,7 +1016,13 @@
     // Filling in a form means a form control: a heading that happens to carry the same
     // words ("Dropdown List" above the dropdown) is not what was meant.
     if (want === 'control' && matches.some(isControl)) matches = matches.filter(isControl);
-    if (!matches.length) throw new ToolError(`Nothing on the page matches "${query}", so nothing was done. Try other words, or use find or read_page to see what is there.`);
+    if (!matches.length) {
+      // Say what came closest, with refs, so the next call can act on one of them at once.
+      let closest = [];
+      try { closest = (await searchPage(tab, query, true)).matches.slice(0, 5); } catch (e) { closest = []; }
+      const listed = closest.length ? ' Closest, by ref:\n' + closest.map((m) => describeMatch(tab, m)).join('\n') : ' Try other words, or use find or read_page to see what is there.';
+      throw new ToolError(`Nothing on the page matches all of "${query}", so nothing was done.${listed}`);
+    }
     const best = matches[0].score || 0;
     let top = matches.filter((m) => (m.score || 0) >= best - 0.25); // names of similar length score within hundredths of each other
     if (top.length > 1 && top.some((m) => m.visible)) top = top.filter((m) => m.visible); // what is on screen wins a tie
@@ -1660,7 +1666,7 @@
       const tab = await scopedTab(client, args.tabId);
       const files = Array.isArray(args.files) ? args.files : [];
       if (!files.length) throw new ToolError('file_upload needs files.');
-      return sendFiles(client, tab, args, files);
+      return sendFiles(client, tab, await resolveNamedTarget(tab, args, 'control'), files);
     },
 
     async upload_image(client, args) {
@@ -1756,7 +1762,7 @@
     let params = {};
     if (args.ref) params.ref = String(args.ref);
     else if (args.coordinate) params.point = toPage(tab.id, args.coordinate);
-    else throw new ToolError('Give "ref" (or "coordinate") for where the files go.');
+    else throw new ToolError('Give "ref", "target" (the file input in words) or "coordinate" for where the files go.');
 
     // Work out which frame the target is in, so the file data is sent to that frame.
     let frameId = 0;

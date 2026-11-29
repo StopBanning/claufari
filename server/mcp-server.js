@@ -264,10 +264,31 @@ async function status() {
   return { content: [text(head), ...probe.content], isError: probe.isError };
 }
 
+// Options a tool does not have were ignored without a word, so a result looked as if they had
+// worked ("fullPage": true gave a plain screenshot). Say so; a typo shows up the same way.
+// action_summary is Claude in Chrome's own field and harmless here.
+const TOLERATED = new Set(['action_summary']);
+function unknownOptions(name, args) {
+  const tool = TOOLS.find((t) => t.name === name);
+  const known = tool && tool.inputSchema && tool.inputSchema.properties;
+  if (!known) return '';
+  const extra = Object.keys(args).filter((k) => !(k in known) && !TOLERATED.has(k));
+  return extra.length ? `Not understood and ignored: ${extra.map((k) => JSON.stringify(k)).join(', ')}. ${name} takes ${Object.keys(known).join(', ')}.` : '';
+}
+
 async function callTool(name, rawArgs, depth = 0) {
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
   if (FROM_CHROME_NAME[name]) name = FROM_CHROME_NAME[name];
   if (!TOOL_NAMES.has(name)) return { content: [text(`Unknown tool "${name}". Available: ${[...TOOL_NAMES].join(', ')}.`)], isError: true };
+  const ignored = name === 'browser_batch' ? '' : unknownOptions(name, args);
+  if (ignored) {
+    const r = await runTool(name, args, depth);
+    return Object.assign({}, r, { content: (r.content || []).concat([text(ignored)]) });
+  }
+  return runTool(name, args, depth);
+}
+
+async function runTool(name, args, depth) {
 
   if (name === 'safari_status') return args.trace ? forward('safari_status', { trace: true }) : status();
 
