@@ -725,8 +725,8 @@
   const FILLER = new Set(['the', 'a', 'an', 'of', 'for', 'in', 'on', 'at', 'to', 'with', 'that', 'this', 'labeled', 'labelled', 'called', 'named', 'element',
     'and', 'or', 'its', 'it', 'is', 'by', 'from', 'my', 'your', 'their', 'his', 'her', 'under', 'below', 'above', 'near', 'next', 'inside', 'which',
     'chip', 'chips', 'pill', 'pills', 'badge', 'tag', 'tile', 'icon', 'item', 'option', 'filter', 'control', 'widget']);
-  // Curly quotes and the like read as the plain ones: Threads writes "What’s new?", Claude types "What's new".
-  const foldQuotes = (s) => String(s).replace(/[‘’‚‛ʼ′`´]/g, "'").replace(/[“”„‟″]/g, '"');
+  // Curly quotes and the like read as the plain ones: Threads writes "What\u2019s new?", Claude types "What's new".
+  const foldQuotes = (s) => String(s).replace(/[\u2018\u2019\u201a\u201b\u02bc\u2032`\u00b4]/g, "'").replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"');
   // "replies" finds "Reply", "buttons" finds "button".
   const stemOf = (tok) => (tok.length > 4 && tok.endsWith('ies') ? tok.slice(0, -3) + 'y' : tok.length > 3 && tok.endsWith('s') && !tok.endsWith('ss') ? tok.slice(0, -1) : '');
   // Words for a time stamp: X and Threads link each post's time, drawn from a <time> element.
