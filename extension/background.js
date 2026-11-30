@@ -2027,6 +2027,7 @@
     settings.approvalWaitMs = Number.isFinite(wait) && wait >= 500 && wait <= 120000 ? wait : 30000;
     const beat = Number(incoming.heartbeatMs);
     settings.heartbeatMs = Number.isFinite(beat) && beat >= 100 && beat <= 120000 ? beat : 20000;
+    settings.testStuckTabs = incoming.testStuckTabs === true;
     // A new heartbeat applies at once on a live connection (the welcome starts the first one).
     if (bridge.pinger && bridge.ws && bridge.every !== settings.heartbeatMs) startPinger(bridge.ws);
     perms.setFileGrants(incoming.allowedSites);
@@ -2574,12 +2575,24 @@
       if (msg.type === 'approval-shown') { const waiter = nativeWaiting.get(msg.id); if (waiter) waiter(msg.ok); return; }
       if (msg.type === 'approval-answer') { nativeAnswer(msg); return; }
       if (msg.type === 'ax-result') { const waiter = axWaiting.get(msg.id); if (waiter) { axWaiting.delete(msg.id); waiter(msg); } return; }
+      if (msg.type === 'probe') { probeTabs().then((r) => { try { ws.send(JSON.stringify(Object.assign({ type: 'probe-result', id: msg.id }, r))); } catch (e) { /* closed */ } }); return; }
       if (msg.type === 'request') handleRequest(ws, msg);
       else if (msg.type === 'client-here') { const c = clientFor(String(msg.client), msg.name); if ('noRealClicks' in msg) c.noRealClicks = !!msg.noRealClicks; }
       else if (msg.type === 'client-gone') releaseClient(String(msg.client));
     };
     ws.onerror = () => { /* onclose follows */ };
     ws.onclose = () => dropped(ws);
+  }
+
+  // A quick check the bridge asks for when a call took too long: does Safari still answer the
+  // extension's tab and window requests? Twice on 30 Nov the connection stayed up while every
+  // tab request hung until Safari was quit and reopened; this tells that apart from a slow page.
+  async function probeTabs() {
+    const began = Date.now();
+    const answer = Promise.all([B.tabs.query({}), B.windows.getAll({})]).then(() => true, () => true);
+    const late = new Promise((resolve) => setTimeout(() => resolve(false), 3000));
+    const tabs = settings.testStuckTabs ? await late : await Promise.race([answer, late]);
+    return { tabs, ms: Date.now() - began };
   }
 
   // After the bridge comes back it announces every session that is still alive. A session
