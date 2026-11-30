@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A target or `find` can name the container around an element:** "Reply button under bob_r's comment". On Reddit every Reply is named just "Reply" and the commenter's name is on the comment around it, so such a target matched nothing. Words that fit the nearest named container (a comment, list item, row, region or dialog) now count a little, and "under", "inside", "within" or "below" may go unmatched only when they do. An action still needs every word to fit, and "insert row below" still needs "below". (Field notes from a session replying on Reddit.)
+
 ## 0.8.0 (29 Nov 2026)
 
 - **A `claufari` command session keeps its Safari window for 30 minutes after its last command** (was 10), and when the window is gone the "no tabs yet" message says why.
