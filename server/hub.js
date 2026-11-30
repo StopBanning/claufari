@@ -42,6 +42,8 @@ function currentSettings() {
   };
   if (Number.isFinite(fresh.approvalWaitMs)) settings.approvalWaitMs = fresh.approvalWaitMs;
   settings.heartbeatMs = heartbeatOf(fresh);
+  // For the harness only: the extension answers the tab check as if Safari had hung.
+  if (fresh.testStuckTabs === true) settings.testStuckTabs = true;
   return settings;
 }
 
@@ -406,6 +408,9 @@ function onExtensionConnection(conn, req) {
       sendAll({ type: 'close-all' }, conn);
     } else if (msg.type === 'event') {
       log('extension event', msg.name, msg.detail || '');
+    } else if (msg.type === 'probe-result') {
+      const waiter = probes.get(msg.id);
+      if (waiter) { probes.delete(msg.id); waiter(msg.tabs ? 'ok' : 'stuck'); }
     } else if (msg.type === 'ping') {
       conn.send(JSON.stringify({ type: 'pong', t: msg.t }));
     }
@@ -635,7 +640,14 @@ async function onClientMessage(client, msg) {
   }
   if (msg.type === 'status') {
     if (msg.waitMs) await waitUntil(extensionReady, Math.min(Number(msg.waitMs) || 0, 30000));
-    sendClient(client, { type: 'result', id: msg.id, ok: true, result: statusSnapshot(client) });
+    const snapshot = statusSnapshot(client);
+    if (msg.probe && snapshot.extensionConnected) {
+      const home = homes.get(client.id);
+      const copy = (home && copies.get(home)) || startingCopy(client.id);
+      snapshot.tabsAnswer = await probeCopy(copy);
+      if (snapshot.tabsAnswer === 'stuck') snapshot.stuckHelp = STUCK_TABS;
+    }
+    sendClient(client, { type: 'result', id: msg.id, ok: true, result: snapshot });
     return;
   }
   if (msg.type === 'call' && PROFILE_TOOLS.has(msg.tool)) { await profileTool(client, msg); return; }
@@ -681,13 +693,37 @@ async function onClientMessage(client, msg) {
     }
     const id = nextRequest++;
     const timeoutMs = Math.min(Math.max(Number(msg.timeoutMs) || 60000, 1000), 10 * 60 * 1000);
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       pending.delete(id);
-      sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'timeout', message: `Safari did not answer within ${Math.round(timeoutMs / 1000)} s.` } });
+      // Say why, and whether to retry: ask the extension whether Safari still answers at all.
+      const health = await probeCopy(copies.get(key));
+      sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'timeout', cause: health, message: timeoutMessage(Math.round(timeoutMs / 1000), health) } });
     }, timeoutMs);
     pending.set(id, { client, clientRequestId: msg.id, timer, copy: key });
     sendTo(copies.get(key), { type: 'request', id, client: client.id, tool: msg.tool, args: msg.args || {} });
   }
+}
+
+// Asks one profile's extension whether Safari still answers its tab and window requests.
+// 'ok', 'stuck' (the extension answers, Safari's tab requests hang) or 'silent' (no answer).
+const probes = new Map();
+let nextProbe = 1;
+function probeCopy(copy, waitMs = 4500) {
+  if (!copy || !copy.conn || !copy.conn.open) return Promise.resolve('silent');
+  const id = nextProbe++;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { probes.delete(id); resolve('silent'); }, waitMs);
+    probes.set(id, (v) => { clearTimeout(timer); resolve(v); });
+    try { copy.conn.send(JSON.stringify({ type: 'probe', id })); } catch (e) { clearTimeout(timer); probes.delete(id); resolve('silent'); }
+  });
+}
+
+const STUCK_TABS = 'Claufari\'s extension is connected, but Safari is not answering its tab and window requests (checked just now). This happens when Safari itself hangs; retrying will not help. Ask the person to quit and reopen Safari, then try again.';
+function timeoutMessage(seconds, health) {
+  const head = `Safari did not answer within ${seconds} s.`;
+  if (health === 'stuck') return `${head} ${STUCK_TABS} The action may or may not have happened: check before repeating it.`;
+  if (health === 'ok') return `${head} Safari still answers other requests, so this page or action was just slow. It may still finish: read the page before repeating the action.`;
+  return `${head} The extension did not answer a quick check either: Safari may be busy (heavy pages, little free memory) or hung. Wait a little and try once more; if it fails again, run claufari doctor.`;
 }
 
 function onClientConnection(socket) {

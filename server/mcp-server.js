@@ -267,7 +267,11 @@ async function status() {
     if (started) { res = await hub.request({ type: 'status', waitMs: 25000 }); snapshot = res.result || {}; }
   }
   if (!snapshot.extensionConnected) return { content: [text(await notConnectedHelp())], isError: true };
-  const probe = await forward('safari_status', {});
+  // Ask first whether Safari answers the extension's tab requests at all, so a hung Safari is
+  // named in seconds instead of after a minute of waiting.
+  const checked = (await hub.request({ type: 'status', probe: true })).result || {};
+  const stuck = checked.tabsAnswer === 'stuck' ? checked.stuckHelp : '';
+  const probe = stuck ? { content: [text(stuck)], isError: true } : await forward('safari_status', {});
   const head = `Connected. Bridge ${snapshot.hubVersion} on 127.0.0.1:${snapshot.port}; extension ${snapshot.extension && snapshot.extension.version}; ${snapshot.clients} Claude session(s) attached.`
     + (snapshot.profiles > 1 ? ` Claufari is on in ${snapshot.profiles} Safari profiles: ${(snapshot.profileNames || []).join(', ')}. ${snapshot.home ? `This session works in "${snapshot.home}"` : 'This session has not used Safari yet'}; each profile has its own sign-ins and tabs (list_connected_browsers, select_browser).` : '');
   return { content: [text(head), ...probe.content], isError: probe.isError };

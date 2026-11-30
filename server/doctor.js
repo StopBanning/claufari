@@ -121,7 +121,7 @@ async function diagnose() {
     // The very first call after the bridge starts can come back with only half the picture.
     if (/Connected\./.test(status.text || '') && !/Website access granted/.test(status.text || '')) status = await askStatus();
     const text = status.text || '';
-    if (/Connected\./.test(text)) {
+    if (/Connected\./.test(text) && !/not answering its tab and window requests/.test(text)) {
       add(true, 'The bridge reaches the extension in Safari');
       const live = (/extension (\d+\.\d+\.\d+)/.exec(text) || [])[1] || '';
       if (appVersion && live && live !== appVersion) add(false, `Safari is running extension ${live}, but ${appVersion} is installed`, 'Quit Safari and open it again so it loads the installed version.');
@@ -132,8 +132,11 @@ async function diagnose() {
       const prof = /Claufari is on in (\d+) Safari profiles(?:: (.*?)\. This session)?/.exec(text) || [];
       if (Number(prof[1]) > 1) add(true, `Claufari is on in ${prof[1]} Safari profiles${prof[2] ? ': ' + prof[2] : ''}`, 'Name each one, and choose where Claude starts, from the Claufari toolbar button in that profile.');
       if (/STOPPED/.test(text)) add('warn', 'Claude is stopped: someone pressed Stop', 'Click the Claufari toolbar button in Safari and choose Resume.');
+    } else if (/not answering its tab and window requests/.test(text)) {
+      add(true, 'The bridge reaches the extension in Safari');
+      add(false, 'Safari is not answering the extension\'s tab and window requests', 'Safari itself has hung for Claufari. Quit Safari and open it again; retrying without that will not help.');
     } else {
-      const why = safariRunning ? 'Safari is running but the extension did not connect.' : 'Safari is not running, and doctor does not start it.';
+      const why = safariRunning ? `Safari is running but the extension did not answer${status.error ? ` (${status.error})` : ''}.` : 'Safari is not running, and doctor does not start it.';
       add(safariRunning ? false : 'warn', 'The bridge cannot reach the extension', `${why} Open Safari; if it still fails, check that the extension is switched on (above), then quit and reopen Safari.`);
     }
   }

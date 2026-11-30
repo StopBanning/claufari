@@ -1774,6 +1774,22 @@ class Rig {
       console.log(`      (answer times: ${times.join(', ')} ms)`);
     });
 
+    await section('a hung Safari is named, not waited on', async () => {
+      // 30 Nov: twice the connection stayed up while every tab request hung until Safari was
+      // quit and reopened, and doctor said only "cannot reach the extension".
+      const push = async () => { const c = new McpClient(env); await c.init(); await c.tool('tabs_context', {}); c.stop(); await sleep(300); };
+      writeConfig({ testStuckTabs: true });
+      await push();
+      const began = Date.now();
+      const stuck = await mcp.tool('safari_status');
+      const took = Date.now() - began;
+      writeConfig({ testStuckTabs: false });
+      await push();
+      const fine = await mcp.tool('safari_status');
+      check('safari_status names a Safari whose tab requests hang, within seconds, and says to reopen Safari', stuck.isError && /not answering its tab and window requests/.test(stuck.text) && /quit and reopen Safari/.test(stuck.text) && took < 10000, `${took} ms: ${stuck.text.slice(0, 200)}`);
+      check('... and is back to normal once Safari answers again', !fine.isError && /Website access granted/.test(fine.text), fine.text.slice(0, 160));
+    });
+
     await section('a stalled connection heals itself', async () => {
       // On 2026-11-28 a connection to Safari stalled yet looked open for four hours. The
       // extension now pings the bridge and connects afresh when nothing comes back for three
