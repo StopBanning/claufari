@@ -207,6 +207,9 @@ const PRACTICE = `${head('Practice')}<body>
     b.addEventListener('mousedown', () => { down = performance.now(); });
     b.addEventListener('mouseup', () => { document.getElementById('holdOut').textContent = 'held ' + Math.round(performance.now() - down); }); })();
 </script>
+<button type="button" id="prevPage" onclick="document.getElementById('out').textContent='previous'">Previous page</button> <button type="button" id="mins" onclick="document.getElementById('out').textContent='minutes'">Minutes</button>
+<button type="button" onclick="document.getElementById('out').textContent='prefs page'">Preferences</button>
+<div role="dialog" aria-label="Side drawer" style="position:fixed;left:-600px;top:0;width:300px"><button type="button" onclick="document.getElementById('out').textContent='prefs drawer'">Preferences</button></div>
 <h3>Feed</h3>
 <article aria-label="davida404 comment"><p>davida404: nice reel</p><a href="#p1" id="when"><time datetime="2026-11-29T12:00">5h</time></a> <button type="button" id="reply" onclick="document.getElementById('out').textContent='reply'">Reply</button></article>
 <div id="composer" contenteditable="true" role="textbox" aria-label="Post body" style="min-height:20px;border:1px solid #999"></div><div id="ph">What’s new?</div>

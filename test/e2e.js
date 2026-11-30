@@ -1149,6 +1149,13 @@ class Rig {
       await sleep(200);
       const heldFor = Number((await value("document.getElementById('physHeld').textContent")).replace('held ', ''));
       check('a drag can hold at the end before letting go', !holdDrag.isError && heldFor >= 700 && /held \d+\.\d s before release/.test(holdDrag.text), `${holdDrag.text} | held ${heldFor} ms`);
+      // 0.8.0 review: direction words and singulars must match before an action is taken.
+      await value("document.getElementById('out').textContent = ''");
+      const nextPage = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'next page' });
+      const minus = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'minus button' });
+      check('an action named in words does not take "next page" for "Previous page", or "minus" for "Minutes"', nextPage.isError && /nothing was done/.test(nextPage.text) && minus.isError && /nothing was done/.test(minus.text) && (await value("document.getElementById('out').textContent")) === '', nextPage.text.slice(0, 120) + ' / ' + minus.text.slice(0, 120));
+      const prefs = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Preferences button' });
+      check('... and a dialog parked off screen does not win a tie over the visible element', !prefs.isError && (await value("document.getElementById('out').textContent")) === 'prefs page', prefs.text.slice(0, 160));
       // Safari tools benchmark (29 Nov): "hold the button for 1 second" needed a page script with every tool.
       const holdClick = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Hold me button', hold: 1.1 });
       const pressFor = Number((await value("document.getElementById('holdOut').textContent")).replace('held ', ''));

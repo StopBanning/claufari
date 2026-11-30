@@ -51,8 +51,8 @@ for each of its disputed misses.
 
 - **Block Stack (1): a real gap in Claufari.** A physics game where the block has to be held above a line. Since PR
   54, Claufari's drag moves a frame at a time, but it still lets go as soon as it arrives, so the block drops at
-  once. The rerun passed by holding the block with a page script for about 3 seconds, the same way the other tools
-  passed. Next fix: a hold at the end of a drag.
+  once. The rerun passed by holding the block with a page script for about 3 seconds. The other tools that passed
+  also used page scripts (safaridriver's rerun dropped blocks from above one column instead of holding them). Next fix: a hold at the end of a drag.
 - **Brick Buster (22): the driver gave up.** On the first try the driver stopped after one screenshot. The other
   three drivers each wrote a page script that steered the paddle. On the rerun Claufari's driver did the same and
   cleared all 70 bricks in about 2 minutes.
