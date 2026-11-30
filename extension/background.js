@@ -1251,9 +1251,11 @@
         params.button = action === 'right_click' ? 'right' : 'left';
         params.count = action === 'double_click' ? 2 : action === 'triple_click' ? 3 : 1;
         params.modifiers = args.modifiers || '';
-        if (settings.realClicks && !client.noRealClicks && action === 'left_click' && !params.modifiers) params.real = true;
-        let r = await act(tab, 'click', params, undefined, 'pointer');
-        let how = '';
+        const holdMs = (action === 'left_click' || action === 'right_click') ? Math.round(Math.max(0, Math.min(10, Number(args.hold) || 0)) * 1000) : 0;
+        if (holdMs) params.holdMs = holdMs;
+        if (settings.realClicks && !client.noRealClicks && action === 'left_click' && !params.modifiers && !holdMs) params.real = true;
+        let r = await act(tab, 'click', params, holdMs ? 15000 + holdMs : undefined, 'pointer');
+        let how = r.heldMs ? ` (pressed and held ${(r.heldMs / 1000).toFixed(1)} s)` : '';
         if (r.pending) {
           // The element is marked: have it pressed for real, then let the page-side script finish.
           const frameId = r.frame ? (await entryForKey(tab.id, r.frame)).frameId : 0;

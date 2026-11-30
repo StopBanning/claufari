@@ -1149,6 +1149,10 @@ class Rig {
       await sleep(200);
       const heldFor = Number((await value("document.getElementById('physHeld').textContent")).replace('held ', ''));
       check('a drag can hold at the end before letting go', !holdDrag.isError && heldFor >= 700 && /held \d+\.\d s before release/.test(holdDrag.text), `${holdDrag.text} | held ${heldFor} ms`);
+      // Safari tools benchmark (29 Nov): "hold the button for 1 second" needed a page script with every tool.
+      const holdClick = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Hold me button', hold: 1.1 });
+      const pressFor = Number((await value("document.getElementById('holdOut').textContent")).replace('held ', ''));
+      check('a click can press and hold', !holdClick.isError && pressFor >= 1000 && pressFor < 2500 && /pressed and held \d+\.\d s/.test(holdClick.text), `${holdClick.text} | held ${pressFor} ms`);
       const noEnd = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_ref: refs[0] });
       check('... and says what is missing when an end is not given', noEnd.isError && /needs where it starts .* and where it ends/.test(noEnd.text), noEnd.text);
 
