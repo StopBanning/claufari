@@ -1397,6 +1397,7 @@
 
     const focusBefore = deepActive(el.ownerDocument);
     hoverTo(el, x, y, mods);
+    if (p.holdMs > 0) return heldClick({ target, el, x, y, mods, button, buttons, notes, where, ms: p.holdMs });
     const plain = button === 0 && count === 1 && !mods.ctrlKey && !mods.shiftKey && !mods.altKey && !mods.metaKey;
     const press = p.real && plain ? pressableFor(target, el, !!p.ref) : null;
     if (press) {
@@ -1409,6 +1410,24 @@
     const out = simulateClicks({ target, el, x, y, mods, button, buttons, count });
     if (p.ref) focusIfMissed(target.refEl, focusBefore);
     return Object.assign({ opened: out.opened, prevented: out.prevented, notes: notes.concat(controlNotes(target, button, true)) }, where);
+  }
+
+  // Press, keep the button down for `ms`, then release: a long press, or "hold for 1 second".
+  // The helper's real click cannot be held, so this one is always simulated.
+  async function heldClick({ target, el, x, y, mods, button, buttons, notes, where, ms }) {
+    pointerEvent(el, 'pointerdown', x, y, Object.assign({ button, buttons }, mods));
+    const downAllowed = pointerEvent(el, 'mousedown', x, y, Object.assign({ button, buttons, detail: 1 }, mods));
+    if (downAllowed) focusFromPointer(el, x, y);
+    const start = performance.now();
+    while (performance.now() - start < ms) await nextFrame();
+    const heldMs = Math.round(performance.now() - start);
+    if (!el.isConnected) el = elementAtPoint(target.topX, target.topY).el || el;
+    pointerEvent(el, 'pointerup', x, y, Object.assign({ button, buttons: 0 }, mods));
+    pointerEvent(el, 'mouseup', x, y, Object.assign({ button, buttons: 0, detail: 1 }, mods));
+    let prevented = false;
+    if (button === 2) pointerEvent(el, 'contextmenu', x, y, Object.assign({ button: 2, buttons: 0 }, mods));
+    else if (button === 0) prevented = !pointerEvent(el, 'click', x, y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
+    return Object.assign({ prevented, heldMs, notes: notes.concat(controlNotes(target, button, true)) }, where);
   }
 
   // A click on a text field that left the focus where it was, or nowhere, gives the field the

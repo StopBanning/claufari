@@ -200,6 +200,13 @@ const PRACTICE = `${head('Practice')}<body>
 <iframe title="Note frame" srcdoc="<p>Words inside the frame</p>" width="300" height="60"></iframe>
 <h3>Physics</h3>
 <canvas id="phys" width="300" height="120" style="border:1px solid #333"></canvas> <span id="physOut">box at 30</span> <span id="physHeld">held 0</span>
+<button type="button" id="holdBtn">Hold me</button> <span id="holdOut">not held</span>
+<script>
+  // Like WebGames' button hold: the time between press and release is what counts.
+  (() => { let down = 0; const b = document.getElementById('holdBtn');
+    b.addEventListener('mousedown', () => { down = performance.now(); });
+    b.addEventListener('mouseup', () => { document.getElementById('holdOut').textContent = 'held ' + Math.round(performance.now() - down); }); })();
+</script>
 <h3>Feed</h3>
 <article aria-label="davida404 comment"><p>davida404: nice reel</p><a href="#p1" id="when"><time datetime="2026-11-29T12:00">5h</time></a> <button type="button" id="reply" onclick="document.getElementById('out').textContent='reply'">Reply</button></article>
 <div id="composer" contenteditable="true" role="textbox" aria-label="Post body" style="min-height:20px;border:1px solid #999"></div><div id="ph">What’s new?</div>

@@ -4,9 +4,6 @@ What Claufari means to do later, roughly in order. Fixes found by benchmarks and
 
 ## Next
 
-- **Press and hold on a click.** A "hold the button for 1 second" task needed a page script with every Safari tool in
-  the [Safari tools benchmark](docs/benchmark/results-2026-11-29-safari-tools.md). Drags can hold since PR 58
-  (WebGames Block Stack now passes with Claufari's own drag); a click cannot yet.
 - **Come back after Safari crashes.** In that benchmark the extension reconnected only after Safari was restarted.
 - **More benchmark rounds.** Done so far: two blind rounds against Claude in Chrome
   ([round one](docs/benchmark/results-2026-11-29-blind.md), [round two](docs/benchmark/results-2026-11-29-round2.md))
