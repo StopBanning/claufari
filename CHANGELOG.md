@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (29 Nov 2026)
 
 - **A `claufari` command session keeps its Safari window for 30 minutes after its last command** (was 10), and when the window is gone the "no tabs yet" message says why.
 - **The note that a script ran in the isolated world is said in full once per site in a tab;** after that, "(isolated world, as before)". Reading back several fields repeated the three-line note each time.
