@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "Claufari",
   "short_name": "Claufari",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Lets Claude work in Safari tabs you hand to it, through a bridge that only runs on this Mac. Unofficial: not made by Anthropic or Apple.",
   "icons": {
     "48": "icons/icon-48.png",
