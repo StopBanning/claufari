@@ -727,6 +727,8 @@
     // element is meant, so they must match ("next page" must not click "Previous page").
     'and', 'or', 'its', 'it', 'is', 'by', 'from', 'which',
     'chip', 'chips', 'pill', 'pills', 'badge', 'tag', 'tile', 'icon', 'item', 'option', 'filter', 'control', 'widget']);
+  const CONTAINER_ROLES = new Set(['article', 'listitem', 'row', 'region', 'dialog', 'alertdialog', 'group', 'form', 'tabpanel', 'treeitem']);
+  const RELATION_WORDS = new Set(['under', 'inside', 'within', 'below', 'beneath']);
   // Curly quotes and the like read as the plain ones: Threads writes "What\u2019s new?", Claude types "What's new".
   const foldQuotes = (s) => String(s).replace(/[\u2018\u2019\u201a\u201b\u02bc\u2032`\u00b4]/g, "'").replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"');
   // "replies" finds "Reply", "buttons" finds "button".
@@ -756,16 +758,24 @@
     if (!query) throw new Error('find needs a query.');
     let phrased = query;
     for (const [pattern, word] of ROLE_PHRASES) phrased = phrased.replace(pattern, word);
-    const tokens = phrased.split(/[^\p{L}\p{N}_@.#/-]+/u).filter(Boolean);
+    // "bob_r's comment": the possessive is not a word of its own.
+    const tokens = phrased.replace(/(\S)'s\b/g, '$1').split(/[^\p{L}\p{N}_@.#/-]+/u).filter(Boolean);
     const { items, ctx } = outline({ filter: 'all', wantBoxes: true });
     const flat = [];
-    const walk = (list) => {
+    // Each element remembers the name of the nearest named container around it (a comment, a
+    // list item, a row, a dialog), so "Reply button under davida404's comment" can tell one
+    // comment's Reply from another's: on Reddit every Reply is named just "Reply".
+    const walk = (list, around) => {
       for (const it of list) {
-        if (it.t !== undefined) flat.push({ role: 'text', name: it.t, el: it.el, textNode: it.node, interactive: false, attrs: [] });
-        else { flat.push(it); walk(it.kids); }
+        if (it.t !== undefined) flat.push({ role: 'text', name: it.t, el: it.el, textNode: it.node, interactive: false, attrs: [], around });
+        else {
+          it.around = around;
+          flat.push(it);
+          walk(it.kids, CONTAINER_ROLES.has(it.role) && it.name ? foldQuotes(it.name.toLowerCase()) : around);
+        }
       }
     };
-    walk(items);
+    walk(items, '');
     flat.forEach((node, i) => { node.order = i; });
 
     // Scores every element against a list of words. With `misses` > 0, that many words may
@@ -787,6 +797,8 @@
         let score = 0;
         let missed = 0;
         let hits = 0;
+        let around = 0;
+        let related = 0;
         for (const tok of words) {
           const roles = ROLE_WORDS[tok];
           if (roles && roles.includes(node.role)) { score += 2; hits++; continue; }
@@ -800,9 +812,15 @@
             if (timed) { score += 2; hits++; continue; }
           }
           if (FILLER.has(tok) && words.length > 1) continue;
+          // A word that fits the container around it, not the element itself, counts a little.
+          if (node.around && (wholeIn(node.around, tok) || (stem && wholeIn(node.around, stem)))) { score += 0.5; around++; continue; }
+          if (RELATION_WORDS.has(tok) && words.length > 1) { related++; continue; }
           missed++;
           score -= 3;
         }
+        // "under", "inside", "within" join an element to its container: they may go unmatched
+        // only when some word did fit the container ("insert row below" still needs "below").
+        if (related && !around) { missed += related; score -= 3 * related; }
         if (missed > misses || !hits) continue;
         if (name === query) score += 10;
         else if (name.includes(query)) score += 5;
