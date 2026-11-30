@@ -2546,7 +2546,7 @@
       if (msg.type === 'challenge') {
         ws.send(JSON.stringify({
           type: 'hello', proof: await hmac(CFG.token, 'ext|' + msg.nonce), nonce, version: MANIFEST.version, userAgent: navigator.userAgent, browser: 'Safari',
-          profile: await profileName, stopped: state.paused, stoppedAt: state.pausedAt, heartbeat: true,
+          profile: await profileName, stopped: state.paused, stoppedAt: state.pausedAt, heartbeat: true, probe: true,
         }));
         return;
       }
