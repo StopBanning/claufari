@@ -799,17 +799,18 @@
         let hits = 0;
         let around = 0;
         let related = 0;
+        let ownWords = 0; // hits on the element itself other than its role ("button")
         for (const tok of words) {
           const roles = ROLE_WORDS[tok];
           if (roles && roles.includes(node.role)) { score += 2; hits++; continue; }
-          if (name.includes(tok)) { score += wholeIn(name, tok) ? 3.5 : 3; hits++; continue; }
+          if (name.includes(tok)) { score += wholeIn(name, tok) ? 3.5 : 3; hits++; ownWords++; continue; }
           const stem = stemOf(tok);
           // A singular counts only standing whole: "news" must not find "New post", "minus" not "Minutes".
-          if (stem && wholeIn(name, stem)) { score += 2.5; hits++; continue; }
-          if (hay.includes(tok) || (stem && wholeIn(hay, stem))) { score += 1; hits++; continue; }
+          if (stem && wholeIn(name, stem)) { score += 2.5; hits++; ownWords++; continue; }
+          if (hay.includes(tok) || (stem && wholeIn(hay, stem))) { score += 1; hits++; ownWords++; continue; }
           if (TIME_WORDS.has(tok) && isEl && node.interactive) {
             if (timed === null) timed = el.localName === 'time' || !!el.querySelector('time');
-            if (timed) { score += 2; hits++; continue; }
+            if (timed) { score += 2; hits++; ownWords++; continue; }
           }
           if (FILLER.has(tok) && words.length > 1) continue;
           // A word that fits the container around it, not the element itself, counts a little.
@@ -821,6 +822,9 @@
         // "under", "inside", "within" join an element to its container: they may go unmatched
         // only when some word did fit the container ("insert row below" still needs "below").
         if (related && !around) { missed += related; score -= 3 * related; }
+        // Words that fit only the container never pick an element by its role alone: "Delete
+        // account button" in a dialog named "Delete account?" must not take its Cancel button.
+        if (around && !ownWords) continue;
         if (missed > misses || !hits) continue;
         if (name === query) score += 10;
         else if (name.includes(query)) score += 5;

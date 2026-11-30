@@ -327,7 +327,7 @@ function onExtensionConnection(conn, req) {
       }
       const info = { version: msg.version, userAgent: msg.userAgent, browser: msg.browser };
       // heard: when this copy last sent anything. pings: it says it pings, so silence means trouble.
-      copies.set(key, { key, conn, origin, since: Date.now(), info, heard: Date.now(), pings: msg.heartbeat === true });
+      copies.set(key, { key, conn, origin, since: Date.now(), info, heard: Date.now(), pings: msg.heartbeat === true, probe: msg.probe === true });
       log('extension connected', Object.assign({ profile: key.slice(0, 6), profiles: liveCopies().length }, info));
       if (newerStop) sendAll({ type: 'stop', stop }, conn);
       // Every copy hears about every session, so each can tidy up when one ends.
@@ -710,6 +710,9 @@ const probes = new Map();
 let nextProbe = 1;
 function probeCopy(copy, waitMs = 4500) {
   if (!copy || !copy.conn || !copy.conn.open) return Promise.resolve('silent');
+  // An extension from before 0.8.1 does not know the check: do not wait for an answer that
+  // will never come, and say so instead of blaming Safari.
+  if (!knowsProbe(copy)) return Promise.resolve('old');
   const id = nextProbe++;
   return new Promise((resolve) => {
     const timer = setTimeout(() => { probes.delete(id); resolve('silent'); }, waitMs);
@@ -718,11 +721,15 @@ function probeCopy(copy, waitMs = 4500) {
   });
 }
 
+// An extension from before 0.8.1 does not answer the check; it says so when it connects.
+function knowsProbe(copy) { return copy.probe === true; }
+
 const STUCK_TABS = 'Claufari\'s extension is connected, but Safari is not answering its tab and window requests (checked just now). This happens when Safari itself hangs; retrying will not help. Ask the person to quit and reopen Safari, then try again.';
 function timeoutMessage(seconds, health) {
   const head = `Safari did not answer within ${seconds} s.`;
   if (health === 'stuck') return `${head} ${STUCK_TABS} The action may or may not have happened: check before repeating it.`;
   if (health === 'ok') return `${head} Safari still answers other requests, so this page or action was just slow. It may still finish: read the page before repeating the action.`;
+  if (health === 'old') return `${head} Safari is still running an older Claufari extension, which cannot say why. Quit and reopen Safari to load the new one; until then, read the page before repeating the action.`;
   return `${head} The extension did not answer a quick check either: Safari may be busy (heavy pages, little free memory) or hung. Wait a little and try once more; if it fails again, run claufari doctor.`;
 }
 

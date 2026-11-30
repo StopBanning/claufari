@@ -29,7 +29,9 @@ function noRealClicks() {
   for (let dir = process.cwd(), i = 0; i < 30; i++) {
     try {
       const cfg = JSON.parse(fs.readFileSync(path.join(dir, '.claufari.json'), 'utf8'));
-      if (cfg && typeof cfg.realClicks === 'boolean') return cfg.realClicks === false;
+      // Only an off switch counts: a file can keep real clicks off, never turn them back on
+      // under a folder that switched them off.
+      if (cfg && cfg.realClicks === false) return true;
     } catch (e) { /* none here, or not readable: look further up */ }
     const up = path.dirname(dir);
     if (up === dir) break;

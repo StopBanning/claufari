@@ -1157,6 +1157,10 @@ class Rig {
       // Field notes (Toaster, 30 Nov): on Reddit every Reply is named just "Reply"; the comment around it says whose it is.
       const bobReply = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: "Reply button under bob_r's comment" });
       check('a target can name the container around it ("Reply under bob_r\'s comment")', !bobReply.isError && (await value("document.getElementById('out').textContent")) === 'reply bob', bobReply.text.slice(0, 160));
+      await value("document.getElementById('out').textContent = ''");
+      const carol = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: "Reply button under carol_x's comment" });
+      const drawerOnly = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Side drawer button' });
+      check('... but not for a container that is not there, or with only the container and a role ("Side drawer button")', carol.isError && /nothing was done/.test(carol.text) && drawerOnly.isError && /nothing was done/.test(drawerOnly.text) && (await value("document.getElementById('out').textContent")) === '', carol.text.slice(0, 100) + ' / ' + drawerOnly.text.slice(0, 100));
       const prefs = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Preferences button' });
       check('... and a dialog parked off screen does not win a tie over the visible element', !prefs.isError && (await value("document.getElementById('out').textContent")) === 'prefs page', prefs.text.slice(0, 160));
       // Safari tools benchmark (29 Nov): "hold the button for 1 second" needed a page script with every tool.
