@@ -1737,6 +1737,8 @@
         }
         const r = await act(tab, 'formInput', { ref: String(args.ref), value: args.value });
         const lines = [`Set ${r.target}` + (r.now !== undefined ? ` to ${JSON.stringify(r.now)}.` : '.')];
+        if (r.exact === true && /\u2026$/.test(r.now || '')) lines.push(`It shows all ${r.length} characters given, exactly (spacing aside).`);
+        else if (r.exact === false && r.now) lines.push('What the editor shows is not exactly the text given (beyond spacing): read the field back to see the difference.');
         if (r.note) lines.push(r.note);
         return await afterAction(client, tab, seq, lines);
       } finally {

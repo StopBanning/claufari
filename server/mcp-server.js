@@ -21,6 +21,23 @@ const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 const FROM_CHROME_NAME = Object.fromEntries(Object.entries(CHROME_NAMES).map(([ours, theirs]) => [theirs, ours]));
 const USE_CHROME_NAMES = !!process.env.CIS_CHROME_NAMES;
 // Tools that never change a page or the browser. Clients may use this to ask less often.
+// Real clicks off for this session: CIS_NO_REAL_CLICKS=1, or a .claufari.json saying
+// {"realClicks": false} in the folder the session runs in or any folder above it, so a project
+// can keep them off without every command remembering the variable.
+function noRealClicks() {
+  if (process.env.CIS_NO_REAL_CLICKS) return process.env.CIS_NO_REAL_CLICKS !== '0';
+  for (let dir = process.cwd(), i = 0; i < 30; i++) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(path.join(dir, '.claufari.json'), 'utf8'));
+      if (cfg && typeof cfg.realClicks === 'boolean') return cfg.realClicks === false;
+    } catch (e) { /* none here, or not readable: look further up */ }
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return false;
+}
+
 const ONLY_READS = new Set(['tabs_context', 'read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'wait_for', 'safari_status', 'list_connected_browsers']);
 const LISTED_TOOLS = USE_CHROME_NAMES ? TOOLS.map((t) => (CHROME_NAMES[t.name] ? { ...t, name: CHROME_NAMES[t.name] } : t)) : TOOLS;
 
@@ -73,7 +90,7 @@ class Hub {
       socket.on('connect', () => {
         // `home` is the Safari profile this session works in, as the bridge last said: after a
         // bridge restart it brings the session back to the same profile.
-        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid, lingerMs: this.lingerMs, noRealClicks: !!process.env.CIS_NO_REAL_CLICKS, home: this.home || '' }) + '\n');
+        socket.write(JSON.stringify({ type: 'hello', clientId: this.clientId, name: this.clientName, pid: process.pid, lingerMs: this.lingerMs, noRealClicks: noRealClicks(), home: this.home || '' }) + '\n');
       });
       socket.on('data', (chunk) => {
         buffer += chunk;
