@@ -282,7 +282,8 @@ class Mcp {
       const rich = refOf(await mcp.tool('find', { tabId: tab, query: 'Rich text editor' }));
       await mcp.tool('form_input', { tabId: tab, ref: rich, value: 'First paragraph.\n\nSecond paragraph,\nits second line.' });
       const paras = await js(tab, "JSON.stringify(Array.from(document.querySelectorAll('#rich p'), (p) => p.innerText))");
-      check('form_input into a rich editor keeps the paragraphs and line breaks', paras === JSON.stringify(['First paragraph.', 'Second paragraph,\nits second line.']), paras);
+      // A blank line is one more Return, an empty paragraph, as a keyboard makes it (since PR 41: Threads lost the gap).
+      check('form_input into a rich editor keeps the paragraphs, the blank line and line breaks', paras === JSON.stringify(['First paragraph.', '\n', 'Second paragraph,\nits second line.']), paras);
       await mcp.tool('navigate', { tabId: tab, url: U('/draft.html') });
       await sleep(1500);
       if (!/true/.test(await js(tab, 'String(window.__draft.loaded)'))) { console.log('      the real Draft.js did not load from unpkg.com: not checked'); return; }
