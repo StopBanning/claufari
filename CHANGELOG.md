@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 (30 Nov 2026)
 
 - **`form_input` into a rich editor says when a long text went in whole:** "It shows all 214 characters given, exactly (spacing aside)". The read-back is cut at 120 characters, so a reader had to read the field again to be sure (Reddit's reply box); when the editor shows something else, it says so.
 - **`claufari --value <tool> ...` prints only the page content a tool returned,** without the wrapper or notes, for a shell variable (other tools print their text as usual). The text is then plain data in your script: it no longer carries the marker that tells a model it came from a web page. The value used to move down a line when a note came first.
