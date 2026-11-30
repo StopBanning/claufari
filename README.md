@@ -215,6 +215,10 @@ claufari real-clicks status
 claufari real-clicks off
 ```
 
+To keep real clicks off for one project only, put a `.claufari.json` file containing
+`{"realClicks": false}` in its folder (sessions working there, or in any folder below it, then
+simulate every click), or set `CIS_NO_REAL_CLICKS=1` for one command.
+
 - **Real:** a left click on a link, button, checkbox, radio or text field. A click on a text
   field gives it real focus, also inside frames from other sites. The result says "(real
   click)" or "(simulated click)".

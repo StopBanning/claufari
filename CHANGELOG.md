@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`form_input` into a rich editor says when a long text went in whole:** "It shows all 214 characters given, exactly". The read-back is cut at 120 characters, so a reader had to read the field again to be sure (Reddit's reply box); when the editor shows something else, it says so.
+- **`claufari --value <tool> ...` prints only the result itself,** without the page-content wrapper or notes, for a shell variable. The value used to move down a line when a note came first.
+- **Real clicks can be kept off for one project:** a `.claufari.json` with `{"realClicks": false}` in the folder a session works in, or any folder above it. `CIS_NO_REAL_CLICKS=1` still works for one command.
+- **Claufari's instructions say when to pick it:** sites that need the person's own sign-in, anything that must happen in Safari, and clicking or typing there, which screen-reading tools cannot do. A session reached for a read-only screen tool instead.
 - **A hung Safari is named, not waited on.** Twice on 30 Nov the connection to Safari stayed up while every tab request hung until Safari was quit and reopened, and `claufari doctor` said only "cannot reach the extension". Now a call that times out asks the extension whether Safari still answers its tab and window requests, and the error says which it is: Safari has hung (quit and reopen it; retrying will not help), the page or action was only slow (it may still finish: read before repeating), or the extension did not answer at all. `safari_status` checks first and answers in seconds, and doctor names the cause.
 - **A target or `find` can name the container around an element:** "Reply button under bob_r's comment". On Reddit every Reply is named just "Reply" and the commenter's name is on the comment around it, so such a target matched nothing. Words that fit the nearest named container (a comment, list item, row, region or dialog) now count a little, and "under", "inside", "within" or "below" may go unmatched only when they do. An action still needs every word to fit, and "insert row below" still needs "below". (Field notes from a session replying on Reddit.)
 

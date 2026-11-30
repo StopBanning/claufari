@@ -2314,7 +2314,9 @@
         if (textValue !== '' && !shown.includes(wanted) && (!shown || (shown === before && before !== collapse(textValue)))) {
           return { target: describe(root), note: `The text was put in, but the editor still shows ${shown ? 'what it held before' : 'nothing'}: it may draw it a moment later. Read the field back before trying again, so the text does not go in twice.` };
         }
-        return { target: describe(root), now: clip(shown, 120) };
+        // Say plainly whether the whole text is there: a long post is shown cut, and a reader
+        // should not need another call to be sure (Reddit's reply box, 30 Nov).
+        return { target: describe(root), now: clip(shown, 120), exact: shown === collapse(textValue), length: textValue.length };
       })();
     }
 

@@ -38,6 +38,7 @@ function usage() {
     '  claufari <tool> \'<json>\'             for example: claufari computer \'{"action":"left_click","ref":"ref_3"}\'',
     '  claufari tools [name]                list the tools, or show one tool\'s arguments',
     '  claufari --session NAME <tool> ...   a separate Safari window for another task',
+    '  claufari --value <tool> ...          print only the result itself (for shell scripts)',
     '  claufari done                        finished: close this session\'s Safari window now',
     '  claufari setup                       first-time setup: a few questions, asked once',
     '  claufari doctor                      check the whole setup and say how to fix what is wrong',
@@ -197,8 +198,10 @@ async function update() {
 
 async function main(argv) {
   let session = 'default';
+  let valueOnly = false;
   const args = argv.slice();
-  while (args[0] === '--session' || (args[0] || '').startsWith('--session=')) {
+  while (args[0] === '--session' || (args[0] || '').startsWith('--session=') || args[0] === '--value') {
+    if (args[0] === '--value') { args.shift(); valueOnly = true; continue; }
     const value = args[0].includes('=') ? args.shift().split('=').slice(1).join('=') : (args.shift(), args.shift());
     if (!/^[\w.-]{1,60}$/.test(value || '')) throw new Error('--session needs a short name made of letters, digits, dot, dash or underscore.');
     session = value;
@@ -256,6 +259,17 @@ async function main(argv) {
     return 0;
   }
   const result = await call(session, name, parseArgs(args));
+  // --value: only what came back, unwrapped and without notes, for a shell variable
+  // (VALUE=$(claufari --value javascript_tool text=...)). The caller asked for the page's text
+  // as plain data, so it is printed bare.
+  if (valueOnly && !result.isError) {
+    const { OPEN, CLOSE, unwrap } = require('./lib/untrusted.js');
+    const all = (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+    const start = all.indexOf(OPEN);
+    const end = all.lastIndexOf(CLOSE);
+    console.log(start >= 0 && end > start ? unwrap(all.slice(start + OPEN.length + 1, end - 1)) : all);
+    return 0;
+  }
   for (const item of result.content || []) {
     if (item.type === 'text') console.log(item.text);
     else if (item.type === 'image') console.log(`[image saved: ${saveImage(item)}]`);

@@ -1260,6 +1260,10 @@ class Rig {
       await sleep(300);
       const editShown = await draftish("document.getElementById('edited').textContent");
       check('form_input over existing text reports the new text, not the old', !editFill.isError && editShown === 'New words now' && /to "New words now"/.test(editFill.text) && !/Old words/.test(editFill.text), `${editFill.text} | ${editShown}`);
+      // Field notes (Toaster, 30 Nov): a long reply was shown cut with "\u2026", so it was read back again to be sure.
+      const long = 'This is a long reply that goes on for a while, so the read-back has to cut it short before the end, ' + 'and the reader still wants to know the whole text went in. '.repeat(2);
+      const longFill = await mcp.tool('form_input', { tabId: tab, ref: edited, value: long });
+      check('form_input into an editor says when all of a long text is there, exactly', !longFill.isError && new RegExp('shows all ' + long.length + ' characters given, exactly').test(longFill.text), longFill.text.slice(0, 300));
     });
 
     await section('what the page\'s requests returned', async () => {
@@ -1267,6 +1271,8 @@ class Rig {
       const out = () => pageValue('/network.html', "document.getElementById('out').textContent");
       await mcp.tool('navigate', { tabId: tab, url: U('/network.html') });
       await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Fetch data' });
+      // The page's fetch answers a moment after the click; on a busy run it can still be on its way.
+      for (let i = 0; i < 30 && (await out()) !== 'fetched Ada'; i++) await sleep(100);
       check('the page\'s own request still works with Claufari listening', (await out()) === 'fetched Ada');
       const data = await net({ bodies: true, urlPattern: '/api/data' });
       check('bodies: what a request returned is shown, on a site the person allowed', !data.isError && /GET .*\/api\/data/.test(data.text) && /got: .*"name":"Ada"/.test(data.text), data.text);
@@ -1572,6 +1578,8 @@ class Rig {
       await sleep(8000); // longer than the 6 s after which an ended session's window is closed
       const later = await cli(['--session', 'e2e', 'get_page_text']);
       check('the window is kept between commands', later.code === 0 && /Test form/.test(later.out), later.out.slice(0, 300));
+      const bare = await cli(['--session', 'e2e', '--value', 'get_page_text']);
+      check('--value prints only the result itself, without the page-content wrapper', bare.code === 0 && /^Title: Test form/.test(bare.out) && !/untrusted-page-content|came from a web page/.test(bare.out), bare.out.slice(0, 200));
       const stranger = await cli(['--session', 'someone-else', 'tabs_context']);
       check('another session name does not see those tabs', stranger.code === 0 && /"tabs": \[\]/.test(stranger.out), stranger.out);
       // doctor, pointed at an app that is not there (the harness has no installed app).
