@@ -4,6 +4,9 @@ What Claufari means to do later, roughly in order. Fixes found by benchmarks and
 
 ## Next
 
+- **Toasts in a busy notification area.** `wait_for` notes what live regions announce, but only the start of each
+  region, so a toast added to an area that already holds text is missed. Note only what was added, stop listening when
+  a tab is no longer shared, and count announcements from the top frame only. Found in the 0.8.0 review.
 - **Come back after Safari crashes.** In that benchmark the extension reconnected only after Safari was restarted.
 - **More benchmark rounds.** Done so far: two blind rounds against Claude in Chrome
   ([round one](docs/benchmark/results-2026-11-29-blind.md), [round two](docs/benchmark/results-2026-11-29-round2.md))

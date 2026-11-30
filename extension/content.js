@@ -723,7 +723,9 @@
   // Words that say nothing about the element, or only how it looks ("the Backgrounds filter chip"
   // for a button named "Backgrounds43"). They may match, but need not.
   const FILLER = new Set(['the', 'a', 'an', 'of', 'for', 'in', 'on', 'at', 'to', 'with', 'that', 'this', 'labeled', 'labelled', 'called', 'named', 'element',
-    'and', 'or', 'its', 'it', 'is', 'by', 'from', 'my', 'your', 'their', 'his', 'her', 'under', 'below', 'above', 'near', 'next', 'inside', 'which',
+    // Joining words only: direction and position words ("next", "below") and possessives change which
+    // element is meant, so they must match ("next page" must not click "Previous page").
+    'and', 'or', 'its', 'it', 'is', 'by', 'from', 'which',
     'chip', 'chips', 'pill', 'pills', 'badge', 'tag', 'tile', 'icon', 'item', 'option', 'filter', 'control', 'widget']);
   // Curly quotes and the like read as the plain ones: Threads writes "What\u2019s new?", Claude types "What's new".
   const foldQuotes = (s) => String(s).replace(/[\u2018\u2019\u201a\u201b\u02bc\u2032`\u00b4]/g, "'").replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"');
@@ -790,8 +792,9 @@
           if (roles && roles.includes(node.role)) { score += 2; hits++; continue; }
           if (name.includes(tok)) { score += wholeIn(name, tok) ? 3.5 : 3; hits++; continue; }
           const stem = stemOf(tok);
-          if (stem && name.includes(stem)) { score += 2.5; hits++; continue; }
-          if (hay.includes(tok) || (stem && hay.includes(stem))) { score += 1; hits++; continue; }
+          // A singular counts only standing whole: "news" must not find "New post", "minus" not "Minutes".
+          if (stem && wholeIn(name, stem)) { score += 2.5; hits++; continue; }
+          if (hay.includes(tok) || (stem && wholeIn(hay, stem))) { score += 1; hits++; continue; }
           if (TIME_WORDS.has(tok) && isEl && node.interactive) {
             if (timed === null) timed = el.localName === 'time' || !!el.querySelector('time');
             if (timed) { score += 2; hits++; continue; }
@@ -1419,11 +1422,15 @@
     const downAllowed = pointerEvent(el, 'mousedown', x, y, Object.assign({ button, buttons, detail: 1 }, mods));
     if (downAllowed) focusFromPointer(el, x, y);
     const start = performance.now();
-    while (performance.now() - start < ms) await nextFrame();
+    try {
+      while (performance.now() - start < ms) await nextFrame();
+    } finally {
+      // Always let go, so the page never thinks the button is still down.
+      if (!el.isConnected) el = elementAtPoint(target.topX, target.topY).el || el;
+      pointerEvent(el, 'pointerup', x, y, Object.assign({ button, buttons: 0 }, mods));
+      pointerEvent(el, 'mouseup', x, y, Object.assign({ button, buttons: 0, detail: 1 }, mods));
+    }
     const heldMs = Math.round(performance.now() - start);
-    if (!el.isConnected) el = elementAtPoint(target.topX, target.topY).el || el;
-    pointerEvent(el, 'pointerup', x, y, Object.assign({ button, buttons: 0 }, mods));
-    pointerEvent(el, 'mouseup', x, y, Object.assign({ button, buttons: 0, detail: 1 }, mods));
     let prevented = false;
     if (button === 2) pointerEvent(el, 'contextmenu', x, y, Object.assign({ button: 2, buttons: 0 }, mods));
     else if (button === 0) prevented = !pointerEvent(el, 'click', x, y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
@@ -2142,10 +2149,16 @@
     await nextFrame();
     // Asked to hold: keep the button down at the end, moving on the spot each frame as a
     // resting hand does, so a game that reads the mouse every frame keeps the item held.
-    const heldMs = await holdStill(last, mods, p.holdMs);
-    const el = last.el.isConnected ? last.el : (elementAtPoint(last.x, last.y).el || from.el);
-    pointerEvent(el, 'pointerup', last.x, last.y, Object.assign({ button: 0, buttons: 0 }, mods));
-    pointerEvent(el, 'mouseup', last.x, last.y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
+    let heldMs = 0;
+    let el = last.el;
+    try {
+      heldMs = await holdStill(last, mods, p.holdMs);
+    } finally {
+      // Always let go, so the page never thinks the button is still down.
+      el = last.el.isConnected ? last.el : (elementAtPoint(last.x, last.y).el || from.el);
+      pointerEvent(el, 'pointerup', last.x, last.y, Object.assign({ button: 0, buttons: 0 }, mods));
+      pointerEvent(el, 'mouseup', last.x, last.y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
+    }
     return { from: describe(from.el), to: describe(el), htmlDragAndDrop: false, notes, heldMs };
   }
 
