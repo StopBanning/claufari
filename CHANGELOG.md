@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.3 (1 Dec 2026)
 
 - **"first" and "last" count through a series, whatever the length of its numbers.** On Hacker News, `target: "first comments link"` would have clicked the lone "comments" in the top menu, not the first story's "324 comments": an ordinal counted only among names of exactly the same length, so "9 comments" and "324 comments" were not counted together. Names that differ only in their numbers are now one series, and the biggest series is counted through.
 - **Each chat's `claufari` commands get their own Safari window.** Without `--session`, every caller shared one window named "default", so one chat saw another's tabs ("Your tabs: 4296 (Reddit…)") and `claufari done` could close them. A Claude Code chat is now told apart by its session id, anything else by the program that runs its shell (a plain Terminal or iTerm tab gets its own; panes of tmux or VS Code's terminal share one). `--session NAME` still picks a window by name, and the new `CLAUFARI_SESSION=NAME` does the same. `claufari done` now closes only the window of the chat or terminal it runs in.
