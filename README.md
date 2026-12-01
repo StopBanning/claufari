@@ -199,6 +199,9 @@ claufari done                              # close this session's window
 claufari help
 ```
 
+Each chat (or terminal tab) gets its own Safari window, so one never sees or closes another's
+tabs; `--session NAME` picks a window by name instead.
+
 Tell the session: "use the `claufari` command; run `claufari help` first".
 
 ## Real clicks (optional)

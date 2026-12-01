@@ -10,7 +10,7 @@
 //   claufari tools [name]                 list the tools, or show one tool's arguments
 //   claufari <tool> [key=value ...]       call a tool
 //   claufari <tool> '<json arguments>'    call a tool with JSON arguments
-//   claufari --session NAME <tool> ...    use a separate Safari window (default session: "default")
+//   claufari --session NAME <tool> ...    use a separate Safari window (default: one per caller)
 //   claufari done                         finished: close this session's Safari window now
 //   claufari setup                        first-time setup: a few questions, asked once
 //   claufari doctor                       check the whole setup and say how to fix what is wrong
@@ -20,7 +20,7 @@
 // Each command is a separate process, so the bridge keeps the session's Safari window for 30
 // minutes after the last command. Screenshots are saved to a file and the path is printed.
 
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -37,7 +37,8 @@ function usage() {
     '  claufari <tool> [key=value ...]      for example: claufari navigate url=https://example.com',
     '  claufari <tool> \'<json>\'             for example: claufari computer \'{"action":"left_click","ref":"ref_3"}\'',
     '  claufari tools [name]                list the tools, or show one tool\'s arguments',
-    '  claufari --session NAME <tool> ...   a separate Safari window for another task',
+    '  claufari --session NAME <tool> ...   a separate Safari window for another task (each chat or terminal',
+    '                                       already gets its own; CLAUFARI_SESSION=NAME sets it too)',
     '  claufari --value <tool> ...          print only the result itself (for shell scripts)',
     '  claufari done                        finished: close this session\'s Safari window now',
     '  claufari setup                       first-time setup: a few questions, asked once',
@@ -196,8 +197,34 @@ async function update() {
   return 0;
 }
 
+// Each caller gets its own Safari window, so one chat never sees, uses or closes another's tabs:
+// a Claude Code chat by its session id, anything else by the program that runs its shell (a
+// terminal tab, another agent). CLAUFARI_SESSION names one outright; --session wins over all.
+function defaultSession(env) {
+  const named = env.CLAUFARI_SESSION || '';
+  if (/^[\w.-]{1,60}$/.test(named)) return named;
+  const id = String(env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || '').replace(/[^\w.-]/g, '');
+  if (id) return 'chat-' + id.slice(0, 40);
+  return 'proc-' + callerPid();
+}
+
+// The first program above this one that is not a shell: an agent starts a new shell for every
+// command, while the program behind those shells stays the same.
+function callerPid() {
+  let pid = process.ppid;
+  for (let i = 0; i < 8 && pid > 1; i++) {
+    let out = '';
+    try { out = execFileSync('ps', ['-o', 'ppid=,comm=', '-p', String(pid)], { encoding: 'utf8' }).trim(); } catch (e) { break; }
+    const m = /^(\d+)\s+(.*)$/.exec(out);
+    if (!m) break;
+    if (!/^-?(sh|bash|zsh|fish|dash|ksh|tcsh|csh|env|timeout|xargs)$/.test(path.basename(m[2]))) return pid;
+    pid = Number(m[1]);
+  }
+  return process.ppid;
+}
+
 async function main(argv) {
-  let session = 'default';
+  let session = null;
   let valueOnly = false;
   const args = argv.slice();
   while (args[0] === '--session' || (args[0] || '').startsWith('--session=') || args[0] === '--value') {
@@ -207,6 +234,7 @@ async function main(argv) {
     session = value;
   }
   const name = args.shift();
+  if (!session) session = defaultSession(process.env);
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(usage()); return 0; }
   if (name === 'tools') { console.log(describe(args[0])); return 0; }
   if (name === 'setup') return require('./setup.js').main();
