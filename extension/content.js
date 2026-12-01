@@ -838,7 +838,9 @@
         let ownWords = 0; // hits on the element itself other than its role ("button")
         for (const tok of words) {
           const roles = ROLE_WORDS[tok];
-          if (roles && roles.includes(node.role)) { score += 2; hits++; continue; }
+          // A query that is only a kind of control ("editor", "checkbox") means that kind, ahead of
+          // buttons whose names contain the word (Lexical's "Clear editor contents").
+          if (roles && roles.includes(node.role)) { score += words.length === 1 ? 4 : 2; hits++; continue; }
           if (name.includes(tok)) { score += wholeIn(name, tok) ? 3.5 : 3; hits++; ownWords++; continue; }
           const stem = stemOf(tok);
           // A singular counts only standing whole: "news" must not find "New post", "minus" not "Minutes".
@@ -862,8 +864,10 @@
         // account button" in a dialog named "Delete account?" must not take its Cancel button.
         if (around && !ownWords) continue;
         if (missed > misses || !hits) continue;
-        if (name === query) score += 10;
-        else if (name.includes(query)) score += 5;
+        // The whole-query bonus is for names; a query that is only a kind of control is not one.
+        const kindOnly = words.length === 1 && !!ROLE_WORDS[words[0]];
+        if (!kindOnly && name === query) score += 10;
+        else if (!kindOnly && name.includes(query)) score += 5;
         if (node.interactive) score += 2;
         if (node.role === 'text') score -= 1;
         // Parked off the page's left or top edge (Amazon's keyboard-shortcut panel at left -9800px):

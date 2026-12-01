@@ -427,6 +427,7 @@ const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <ul role="group" aria-label="Make a Color selection"><li><input type="submit" role="radio" aria-checked="false" aria-labelledby="sw0" value="" style="width:20px;height:20px"><div id="sw0"><style>.sw { color: var(--x); }</style><img alt="Agave Green" src="/pixel.png" width="10" height="10"><span style="display:none">$36.99</span><div>$36.99</div><div>In Stock</div></div></li></ul>
 <div style="position:absolute;left:-9999px;top:0"><a href="#k">Cart, shift, option, c</a> <button type="button">Add to cart, shift, option, K</button></div>
 <button type="button" id="moreColors">More options</button>
+<div><button type="button">Clear editor contents</button> <button type="button">Export editor state</button><div contenteditable="true" id="lex" style="border:1px solid #999;min-height:20px">Rich text here</div></div>
 <textarea id="code" aria-label="File code" style="width:300px;height:40px">${'// line of code\n'.repeat(20)}const MARKER_IN_CODE = 1;</textarea>
 <pre id="out"></pre>
 <script>
