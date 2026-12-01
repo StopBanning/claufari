@@ -360,6 +360,31 @@
     return /passw|pwd|secret|otp|one.?time|cvv|cvc|card.?num|ccnum|ssn|social.?sec|routing|iban|api.?key|token/.test(hint);
   }
 
+  // The words an element is named by, as a screen reader reads them: without what <style>, <script>
+  // and hidden parts hold, with pictures' alt text and descendants' own labels, and with a space
+  // between blocks. Amazon names each colour swatch by an element holding a block of CSS, a hidden
+  // copy of the price and a picture whose alt is the colour ("Agave Green").
+  function readableText(node) {
+    if (node.nodeType === 3) return collapse(node.nodeValue);
+    let out = '';
+    const walk = (n) => {
+      for (const child of n.childNodes) {
+        if (child.nodeType === 3) { out += child.nodeValue; continue; }
+        if (child.nodeType !== 1 || /^(script|style|noscript|template)$/.test(child.localName)) continue;
+        if (child.getAttribute('aria-hidden') === 'true') continue;
+        const cs = winOf(child).getComputedStyle(child);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const gap = /^(inline|contents)$/.test(cs.display) ? '' : ' ';
+        const label = child.getAttribute('aria-label');
+        if (label && label.trim()) { out += ' ' + label + ' '; continue; }
+        if (child.localName === 'img') { out += ' ' + (child.getAttribute('alt') || '') + ' '; continue; }
+        out += gap; walk(child); out += gap;
+      }
+    };
+    walk(node);
+    return collapse(out);
+  }
+
   function ariaName(el) {
     const label = el.getAttribute('aria-label');
     if (label && label.trim()) return collapse(label);
@@ -367,7 +392,7 @@
     if (ids) {
       const root = el.getRootNode();
       const text = ids.split(/\s+/).map((id) => (root.getElementById ? root.getElementById(id) : null) || el.ownerDocument.getElementById(id))
-        .filter(Boolean).map((n) => collapse(n.textContent)).join(' ');
+        .filter(Boolean).map((n) => readableText(n)).join(' ');
       if (text.trim()) return collapse(text);
     }
     return '';
@@ -841,6 +866,10 @@
         else if (name.includes(query)) score += 5;
         if (node.interactive) score += 2;
         if (node.role === 'text') score -= 1;
+        // Parked off the page's left or top edge (Amazon's keyboard-shortcut panel at left -9800px):
+        // nobody sees it, so it comes after everything that is on the page.
+        const b = node.box;
+        if (b && (b.x + b.w + window.scrollX < -500 || b.y + b.h + window.scrollY < -500)) score -= 6;
         const base = score; // before the length tiebreak, for ordinals
         score -= Math.min(name.length, 400) / 200; // prefer the tightest match
         scored.push({ node, score, base });
@@ -2833,7 +2862,8 @@
     const walker = n.ownerDocument.createTreeWalker(n, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     // Words in separate blocks get a space between them; inline pieces ("$38<sup>.99</sup>") do not.
     const blockOf = (el) => {
-      while (el && el !== n && /^inline/.test(winOf(el).getComputedStyle(el).display)) el = el.parentElement;
+      // Only plain inline pieces join up; an inline-block is a box of its own ("Buy it again" "View All").
+      while (el && el !== n && /^(inline|contents)$/.test(winOf(el).getComputedStyle(el).display)) el = el.parentElement;
       return el || n;
     };
     let out = '';

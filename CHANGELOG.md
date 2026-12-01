@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Names taken from `aria-labelledby` read as a screen reader reads them.** Amazon's colour swatches were named with a block of CSS ("/* Temporary CSS overrides for savings… */"), because the element that names them holds a `<style>`. Such names now leave out style, script and hidden parts, and take in pictures' alt text and descendants' own labels, with spaces between blocks: the swatch is "Agave Green $36.99 In Stock".
+- **`find` puts elements parked off the page after everything on it.** On Amazon, "color options" listed nine keyboard-shortcut links first ("Cart, shift, option, c"), which sit 9,800 px off the left edge.
+- **Words in inline-block pieces are no longer run together** in what changed after an action ("Buy it againView All").
+
 ## 0.8.3 (1 Dec 2026)
 
 - **"first" and "last" count through a series, whatever the length of its numbers.** On Hacker News, `target: "first comments link"` would have clicked the lone "comments" in the top menu, not the first story's "324 comments": an ordinal counted only among names of exactly the same length, so "9 comments" and "324 comments" were not counted together. Names that differ only in their numbers are now one series, and the biggest series is counted through.
