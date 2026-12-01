@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`get_page_text` leaves out text parked off the page.** Amazon's pages ended with a run of invisible labels ("Test: amzn-nv-flyout-healthy-choiceTest: nav-rufus-disc-txt…"), kept 9999 px off the left edge. Text placed off the page's left or top edge is now skipped. Screen-reader text clipped in place stays, because it often carries the meaning: Amazon's full price "$998.00" is only there.
 - **What changed after an action leaves out text a person cannot see.** After a filter click on Amazon, the "New text" line quoted its invisible test labels ("Test: amzn-nv-flyout-healthy-choice"): text parked off the page edge, or clipped or shrunk to a pixel, as sites do for screen readers. Such text is now skipped, and a quote no longer runs a hidden label into the visible text beside it. What the page announces to screen readers is still reported. (Field notes from a session shopping Amazon's Cyber Monday deals.)
 
 ## 0.8.1 (30 Nov 2026)

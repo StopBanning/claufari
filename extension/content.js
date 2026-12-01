@@ -924,6 +924,35 @@
     return out;
   }
   const collapseLines = (t) => String(t).replace(/[ \t\f\v]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  // Text parked off the page's left or top edge (left: -9999px), which a person never sees:
+  // Amazon's "Test: ..." labels, skip links. Screen-reader text clipped in place is kept, since it
+  // often carries the meaning (Amazon's full prices, icon buttons' names).
+  function parkedTexts(root) {
+    const win = winOf(root);
+    const all = root.getElementsByTagName('*');
+    const taken = [];
+    for (let i = 0; i < all.length && i < 30000; i++) {
+      const el = all[i];
+      if (taken.length && taken[taken.length - 1].contains(el)) continue;
+      const r = el.getBoundingClientRect();
+      // Window coordinates first, which is cheap: off the page means off the window too.
+      if (!(r.right < -500 || r.bottom < -500)) continue;
+      const cs = win.getComputedStyle(el);
+      if (cs.position === 'absolute') {
+        if (r.right + win.scrollX >= -500 && r.bottom + win.scrollY >= -500) continue; // only scrolled past
+      } else if (cs.position !== 'fixed') continue;
+      taken.push(el);
+    }
+    return taken.map((el) => collapseLines(el.innerText || '')).filter((t) => t.length >= 2);
+  }
+  // Takes each parked text out once, from the end, where pages usually put them.
+  function withoutParked(text, root) {
+    for (const t of parkedTexts(root)) {
+      const at = text.lastIndexOf(t);
+      if (at >= 0) text = text.slice(0, at) + text.slice(at + t.length);
+    }
+    return text;
+  }
 
   function pageText(params) {
     const maxChars = Math.max(500, Math.min(Number(params && params.maxChars) || 50000, 1000000));
@@ -939,6 +968,7 @@
       if (length > bestLength) { best = candidate; bestLength = length; }
     }
     if (best && bestLength > 600 && bestLength > bodyText.length * 0.35) { source = best.localName; text = best.innerText; }
+    text = withoutParked(text, source === 'body' ? body : best);
     if (text.trim().length < 200) {
       // Pages built from web components keep their text in shadow roots, which innerText skips.
       const deep = composedText(body, []).join('\n');

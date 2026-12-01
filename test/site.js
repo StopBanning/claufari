@@ -12,6 +12,8 @@ const head = (title, extra = '') => `<!doctype html><html lang="en"><head><meta 
 const FORM = `${head('Test form')}<body>
 <h1>Test form</h1>
 <nav aria-label="Primary"><a href="/long.html">Long page</a> · <a id="blank" href="/long.html?from=blank" target="_blank">Opens elsewhere</a></nav>
+<p>Sale price <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)">Price: $9.99</span><span aria-hidden="true">$9<sup>99</sup></span></p>
+<div style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px">Test: parked-label</div>
 <form id="f" action="/submitted.html" method="get">
   <label>Email address <input id="email" name="email" type="email" placeholder="you@example.com"></label>
   <label>Full name <input id="name" name="name" type="text"></label>
