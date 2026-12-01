@@ -414,9 +414,17 @@ const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <input type="file" id="file">
 <button type="button" id="post-page">Post</button>
 <div role="dialog" aria-label="New thread" style="border:1px solid #999;padding:6px"><p>New thread</p><button type="button" id="post-dialog">Post</button></div>
+<div jsaction="click:a" style="cursor:pointer"><div jsaction="click:b"><div jsaction="click:c"><input id="where" aria-label="Where to?"></div></div></div>
+<div jsaction="click:d" style="cursor:pointer"><button type="button" id="done">Done</button></div>
+<div role="grid" aria-label="January 2027"><div role="row"><div role="gridcell" jsaction="click:e" tabindex="-1" aria-label="Thursday, January 14, 2027"><button type="button" id="jan14" aria-label="Thursday, January 14, 2027">14</button></div></div></div>
+<button type="button" class="headerSort unsortable" id="sortme">Sort me</button>
+<textarea id="code" aria-label="File code" style="width:300px;height:40px">${'// line of code\n'.repeat(20)}const MARKER_IN_CODE = 1;</textarea>
 <pre id="out"></pre>
 <script>
 const out = document.getElementById('out');
+document.getElementById('done').onclick = () => { out.textContent = 'clicked done'; };
+document.getElementById('jan14').onclick = () => { out.textContent = 'clicked jan14'; };
+document.getElementById('where').onfocus = () => { out.textContent = 'focused where'; };
 for (const id of ['post-page', 'post-dialog']) document.getElementById(id).onclick = () => { out.textContent = 'clicked ' + id; };
 for (const id of ['flat', 'flatmap']) document.getElementById(id).onclick = (e) => { e.preventDefault(); out.textContent = 'clicked ' + id; };
 document.getElementById('bg').onclick = () => { out.textContent = 'clicked backgrounds'; };

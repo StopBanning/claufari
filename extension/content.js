@@ -516,6 +516,8 @@
   }
 
   const hasInteractive = (items) => items.some((it) => it.t === undefined && (it.interactive || hasInteractive(it.kids || [])));
+  // Only controls (and pictures, which say nothing more): no text of its own around them.
+  const controlsOnly = (items) => items.every((it) => it.t === undefined && (it.interactive || ((!it.name || it.role === 'img') && controlsOnly(it.kids || []))));
 
   function build(el, ctx, pointerParent) {
     if (ctx.count >= ctx.maxNodes) { ctx.overflow = true; return []; }
@@ -604,6 +606,10 @@
       return kids;
     }
 
+    // A box made clickable by a script around a real control, with no words of its own: Google wraps
+    // one field in three of them. Listed, it is the same control again (and a tie when it is named in
+    // words), so what is inside stands for it.
+    if (shownRole === 'clickable' && !explicit && hasInteractive(kids) && controlsOnly(kids)) return kids;
     const allText = kids.every((k) => k.t !== undefined);
     if (allText) return [makeNode([], explicit || namesIn(kids) || fallbackName(el))];
     if (interactive && !hasInteractive(kids)) return [makeNode([], explicit || namesIn(kids) || fallbackName(el))];
@@ -788,10 +794,11 @@
         const isEl = el && el.nodeType === 1 && node.role !== 'text';
         const extra = isEl
           ? [el.id, el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('aria-description'), el.getAttribute('data-testid'), el.getAttribute('alt'),
-            el.getAttribute('aria-placeholder'), el.getAttribute('data-placeholder'),
-            // class names count too, a little: a date picker's month dropdown is named only by its months
-            typeof el.className === 'string' ? el.className.replace(/[_-]+/g, ' ') : ''].filter(Boolean).join(' ')
+            el.getAttribute('aria-placeholder'), el.getAttribute('data-placeholder')].filter(Boolean).join(' ')
           : '';
+        // Class names count too, a little, but only as whole words: a date picker's month dropdown is
+        // named only by its months, while "table" must not fit Wikipedia's "unsortable" headers.
+        const classes = isEl && typeof el.className === 'string' ? foldQuotes(el.className.replace(/[_-]+/g, ' ').toLowerCase()) : '';
         const hay = foldQuotes((node.role + ' ' + name + ' ' + (node.attrs || []).join(' ') + ' ' + extra).toLowerCase());
         let timed = null; // whether a link or button shows a time stamp, looked up only when asked
         let score = 0;
@@ -807,7 +814,7 @@
           const stem = stemOf(tok);
           // A singular counts only standing whole: "news" must not find "New post", "minus" not "Minutes".
           if (stem && wholeIn(name, stem)) { score += 2.5; hits++; ownWords++; continue; }
-          if (hay.includes(tok) || (stem && wholeIn(hay, stem))) { score += 1; hits++; ownWords++; continue; }
+          if (hay.includes(tok) || (stem && wholeIn(hay, stem)) || (classes && (wholeIn(classes, tok) || (stem && wholeIn(classes, stem))))) { score += 1; hits++; ownWords++; continue; }
           if (TIME_WORDS.has(tok) && isEl && node.interactive) {
             if (timed === null) timed = el.localName === 'time' || !!el.querySelector('time');
             if (timed) { score += 2; hits++; ownWords++; continue; }
@@ -863,13 +870,23 @@
       closest = scored.length > 0;
     }
     const scoreOf = new Map(scored.map((entry) => [entry.node, entry.score]));
+    // The same thing found twice, a wrapper and the control inside it with the same name (Google's
+    // calendar cell and its button): only the inner one is listed, so naming it is not a tie.
+    const sameName = new Map();
+    for (const { node } of scored) {
+      if (!node.el || node.role === 'text' || !node.name) continue;
+      if (!sameName.has(node.name)) sameName.set(node.name, []);
+      sameName.get(node.name).push(node);
+    }
+    const wrapsTwin = (node) => node.role !== 'text' && !!node.name &&
+      (sameName.get(node.name) || []).some((o) => o.el !== node.el && o.interactive && node.el.contains(o.el));
 
     const seen = new Set();
     const named = new Set();
     const matches = [];
     for (const { node } of scored) {
       const el = node.el;
-      if (!el || seen.has(el)) continue;
+      if (!el || seen.has(el) || wrapsTwin(node)) continue;
       // A label's text names its control; listing both would be the same thing twice.
       if (node.role === 'text' && named.has(node.name)) continue;
       seen.add(el);
@@ -985,6 +1002,13 @@
     }
     if (best && bestLength > 600 && bestLength > bodyText.length * 0.35) { source = best.localName; text = best.innerText; }
     text = withoutParked(text, source === 'body' ? body : best);
+    // innerText leaves out what a text box holds. A long one is often the page's content itself:
+    // GitHub shows a file's code through one, its drawn lines being hidden from reading.
+    const boxes = Array.from((source === 'body' ? body : best).querySelectorAll('textarea')).filter((t) => t.value.length >= 200 && isShown(t)).slice(0, 5);
+    for (const t of boxes) {
+      const label = collapse(ariaName(t) || controlName(t) || '');
+      text += `\n\n[text box${label ? ' ' + JSON.stringify(clip(label, 60)) : ''}]\n${t.value}`;
+    }
     if (text.trim().length < 200) {
       // Pages built from web components keep their text in shadow roots, which innerText skips.
       const deep = composedText(body, []).join('\n');

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A control wrapped in clickable boxes is listed once, and naming it is no longer a tie.** Google wraps one field in up to three boxes made clickable by its scripts, each carrying the field's name: `read_page` listed "Where to?" four times, and `target: "Done button"` or `"Search button"` was refused as a tie between the box and the button. A clickable box with no words of its own around a control is now left out, and when a wrapper and the control inside it share a name (a calendar cell and its day button), the inner one is the match.
+- **A word fits a class name only whole.** `find "tallest buildings table"` on Wikipedia listed three column headers, because their class "unsortable" contains "table".
+- **`get_page_text` includes what a long text box holds.** On GitHub a file's code is read through a text box, its drawn lines hidden from reading, so the page text held only the line numbers. Text boxes of 200 characters or more now follow the page text, labelled.
+- (Found by a session exploring Wikipedia, Google Flights, GitHub, YouTube and Google Maps with Claufari.)
+
 ## 0.8.2 (30 Nov 2026)
 
 - **`get_page_text` leaves out text parked off the page.** Amazon's pages ended with a run of invisible labels ("Test: amzn-nv-flyout-healthy-choiceTest: nav-rufus-disc-txt…"), kept 9999 px off the left edge. Text in an element placed (absolute or fixed) off the page's left or top edge is now skipped; when the same words also show on the page, the copy nearest the parked element is the one taken out. Screen-reader text clipped in place stays, because it often carries the meaning: Amazon's full price "$998.00" is only there.

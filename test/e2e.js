@@ -1029,6 +1029,17 @@ class Rig {
       check('when nothing fits every word, nothing is clicked and the closest are listed by ref', none.isError && /Closest, by ref:\n.*ref_\d+: button "Backgrounds43"/.test(none.text), none.text);
       const up = await mcp.tool('file_upload', { tabId: tab, target: 'file input', files: [{ name: 'hello.txt', data: Buffer.from('hi').toString('base64') }] });
       check('file_upload takes the file input named in words', !up.isError && (await said()) === 'file hello.txt', up.text);
+      // Found exploring Google Flights, Wikipedia and GitHub (2026-12-01).
+      const listed = await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
+      check('boxes made clickable around a control, with no words of their own, are not listed again', (listed.text.match(/Where to\?/g) || []).length === 1 && (listed.text.match(/"Done"/g) || []).length === 1, listed.text);
+      const done = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Done button' });
+      check('... so naming the control is not a tie with its wrapper', !done.isError && (await said()) === 'clicked done', done.text);
+      const day = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'January 14' });
+      check('a calendar cell and the button inside it with the same name are not a tie: the button is clicked', !day.isError && (await said()) === 'clicked jan14', day.text);
+      const tables = await mcp.tool('find', { tabId: tab, query: 'table' });
+      check('a word fits a class name only whole ("table" is not in "unsortable")', !/Sort me/.test(tables.text), tables.text);
+      const code = await mcp.tool('get_page_text', { tabId: tab });
+      check('get_page_text includes what a long text box holds (GitHub shows code through one)', /\[text box "File code"\][\s\S]*MARKER_IN_CODE/.test(code.text), code.text.slice(-300));
       const odd = await mcp.tool('computer', { action: 'screenshot', tabId: tab, fullPage: true });
       check('an option a tool does not have is reported, not silently ignored', !odd.isError && /Not understood and ignored: "fullPage"/.test(odd.text), odd.text.slice(-200));
     });
