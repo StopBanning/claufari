@@ -267,6 +267,7 @@ class Rig {
       check('find: no match is a plain answer, not an error', !none.isError && /Nothing on the page matches/.test(none.text), none.text);
       const txt = await mcp.tool('get_page_text', { tabId: tab });
       check('get_page_text: title, url and body', /Title: Test form/.test(txt.text) && /I agree to the terms/.test(txt.text), txt.text);
+      check('get_page_text leaves out text parked off the page, keeps screen-reader text in place', !/parked-label/.test(txt.text) && /Price: \$9\.99/.test(txt.text), txt.text);
     });
 
     await section('typing and forms', async () => {
