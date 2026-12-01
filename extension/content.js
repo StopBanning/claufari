@@ -840,7 +840,8 @@
           const roles = ROLE_WORDS[tok];
           // A query that is only a kind of control ("editor", "checkbox") means that kind, ahead of
           // buttons whose names contain the word (Lexical's "Clear editor contents").
-          if (roles && roles.includes(node.role)) { score += words.length === 1 ? 4 : 2; hits++; continue; }
+          // "editor" is a rich editing area (contenteditable) before a plain field.
+          if (roles && roles.includes(node.role)) { score += (words.length === 1 ? 4 : 2) + (tok === 'editor' && (node.attrs || []).includes('editable') ? 1 : 0); hits++; continue; }
           if (name.includes(tok)) { score += wholeIn(name, tok) ? 3.5 : 3; hits++; ownWords++; continue; }
           const stem = stemOf(tok);
           // A singular counts only standing whole: "news" must not find "New post", "minus" not "Minutes".
@@ -875,7 +876,10 @@
         const b = node.box;
         if (b && (b.x + b.w + window.scrollX < -500 || b.y + b.h + window.scrollY < -500)) score -= 6;
         const base = score; // before the length tiebreak, for ordinals
-        score -= Math.min(name.length, 400) / 200; // prefer the tightest match
+        // Prefer the tightest match, except when the element was picked by its kind alone ("editor"):
+        // an editor's name is all its text, however long.
+        const byKind = words.length === 1 && !!ROLE_WORDS[words[0]] && ROLE_WORDS[words[0]].includes(node.role);
+        if (!byKind) score -= Math.min(name.length, 400) / 200;
         scored.push({ node, score, base });
       }
       scored.sort((x, y) => y.score - x.score);
