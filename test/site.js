@@ -424,6 +424,9 @@ const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <textarea id="draft" aria-label="Your draft" style="width:300px;height:40px"></textarea>
 <div jsaction="click:f" id="cardbox" style="cursor:pointer"><button type="button" disabled>Sold out</button></div>
 <button type="button" class="searchButton" id="camel">Go</button>
+<ul role="group" aria-label="Make a Color selection"><li><input type="submit" role="radio" aria-checked="false" aria-labelledby="sw0" value="" style="width:20px;height:20px"><div id="sw0"><style>.sw { color: var(--x); }</style><img alt="Agave Green" src="/pixel.png" width="10" height="10"><span style="display:none">$36.99</span><div>$36.99</div><div>In Stock</div></div></li></ul>
+<div style="position:absolute;left:-9999px;top:0"><a href="#k">Cart, shift, option, c</a> <button type="button">Add to cart, shift, option, K</button></div>
+<button type="button" id="moreColors">More options</button>
 <textarea id="code" aria-label="File code" style="width:300px;height:40px">${'// line of code\n'.repeat(20)}const MARKER_IN_CODE = 1;</textarea>
 <pre id="out"></pre>
 <script>
@@ -532,7 +535,8 @@ $('addHidden').onclick = () => {
     '<span style="position:absolute;left:-10000px;top:0">Test: offscreen-left</span>' +
     '<span style="position:absolute;clip-path:inset(50%);width:40px;height:20px;overflow:hidden">Test: clip-path</span>' +
     // A popover's anchor: an empty box its content spills out of, which a person does see.
-    '<div style="position:absolute;width:0;height:0"><div style="white-space:nowrap">Popover tip</div></div>';
+    '<div style="position:absolute;width:0;height:0"><div style="white-space:nowrap">Popover tip</div></div>' +
+    '<p><span style="display:inline-block">Buy it again</span><span style="display:inline-block">View All</span></p>';
 };
 $('add').onclick = () => { for (const n of [1, 2, 3]) { const li = document.createElement('li'); li.textContent = 'Item ' + n; $('items').appendChild(li); } };
 $('addbtn').onclick = () => { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Delete'; b.onclick = () => b.remove(); $('items').after(b); };

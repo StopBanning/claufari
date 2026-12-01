@@ -1060,6 +1060,11 @@ class Rig {
       await mcp.tool('form_input', { tabId: tab, target: 'Your draft', value: 'PRIVATE_DRAFT_TEXT '.repeat(20) });
       const listed2 = await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
       check('a clickable box around a disabled control stays listed (the control would not pass a click on)', /clickable "Sold out" \[ref_\d+\]/.test(listed2.text), listed2.text);
+      // Found on an Amazon product page (2026-12-01).
+      const swatch = await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
+      check('a name taken from aria-labelledby leaves out <style> text and hidden parts and keeps a picture\'s alt ("Agave Green")', /radio "Agave Green \$36\.99 In Stock"/.test(swatch.text) && !/color: var/.test(swatch.text), swatch.text);
+      const colors = await mcp.tool('find', { tabId: tab, query: 'option button' });
+      check('elements parked off the page (a keyboard-shortcut panel at left -9999px) come after what is on it', /^ref_\d+: button "More options"/.test(colors.text.split('\n').find((l) => /^ref_/.test(l)) || ''), colors.text);
       const camel = await mcp.tool('find', { tabId: tab, query: 'search button' });
       check('a camelCase class name is split into words ("searchButton")', !/Nothing on the page matches/.test(camel.text) && /button "Go"/.test(camel.text), camel.text);
       const code = await mcp.tool('get_page_text', { tabId: tab });
@@ -1477,6 +1482,7 @@ class Rig {
       const deal = await click('Add a deal');
       check('new text leaves out screen-reader-only text', /New text: "Deal Price: \$38\.99 Tomorrow"/.test(deal.text) && !/Test:/.test(deal.text), deal.text);
       check('... but keeps a popover drawn out of an empty box', /"Popover tip"/.test(deal.text), deal.text);
+      check('... and puts a space between inline-block pieces ("Buy it again" "View All")', /"Buy it again View All"/.test(deal.text), deal.text);
 
       const newButton = await click('Add a button');
       check('a new control is named with its reference, not as text', /New: button "Delete" \[ref_\d+\]/.test(newButton.text) && !/New text: "Delete"/.test(newButton.text), newButton.text);
