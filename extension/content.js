@@ -610,6 +610,9 @@
     // one field in three of them. Listed, it is the same control again (and a tie when it is named in
     // words), so what is inside stands for it.
     if (shownRole === 'clickable' && !explicit && hasInteractive(kids) && controlsOnly(kids)) return kids;
+    // An empty element a script listens on, with nothing in it and no width (Google's ripple effects
+    // inside every button): nothing anyone could click.
+    if (shownRole === 'clickable' && !explicit && !kids.length && !fallbackName(el) && el.getBoundingClientRect().width < 1) return [];
     const allText = kids.every((k) => k.t !== undefined);
     if (allText) return [makeNode([], explicit || namesIn(kids) || fallbackName(el))];
     if (interactive && !hasInteractive(kids)) return [makeNode([], explicit || namesIn(kids) || fallbackName(el))];

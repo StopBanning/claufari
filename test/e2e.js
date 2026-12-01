@@ -1032,6 +1032,7 @@ class Rig {
       // Found exploring Google Flights, Wikipedia and GitHub (2026-12-01).
       const listed = await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
       check('boxes made clickable around a control, with no words of their own, are not listed again', (listed.text.match(/Where to\?/g) || []).length === 1 && (listed.text.match(/"Done"/g) || []).length === 1, listed.text);
+      check('an empty element a script listens on, with no size, is not listed as clickable', !/clickable \[ref_\d+\]( no-box)?\n/.test(listed.text + '\n'), listed.text);
       const done = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Done button' });
       check('... so naming the control is not a tie with its wrapper', !done.isError && (await said()) === 'clicked done', done.text);
       const day = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'January 14' });
