@@ -943,13 +943,29 @@
       } else if (cs.position !== 'fixed') continue;
       taken.push(el);
     }
-    return taken.map((el) => collapseLines(el.innerText || '')).filter((t) => t.length >= 2);
+    // Where each one sits in the page, as a share of all elements: used to tell a parked "Cart"
+    // from the visible "Cart" with the same text.
+    const total = Math.min(all.length, 30000) || 1;
+    const index = new Map();
+    if (taken.length) for (let i = 0; i < total; i++) if (taken.includes(all[i])) index.set(all[i], i);
+    return taken.map((el) => ({ text: collapseLines(el.innerText || ''), at: (index.get(el) || 0) / total })).filter((p) => p.text.length >= 2);
   }
-  // Takes each parked text out once, from the end, where pages usually put them.
+  // Takes each parked text out once. Only a copy standing on its own counts (after a line break,
+  // a space or the text taken out just before it; not inside "Wholesale"), and of those the one
+  // nearest to where the element sits in the page.
   function withoutParked(text, root) {
-    for (const t of parkedTexts(root)) {
-      const at = text.lastIndexOf(t);
-      if (at >= 0) text = text.slice(0, at) + text.slice(at + t.length);
+    const parked = parkedTexts(root);
+    let lastCut = -1;
+    for (const { text: t, at } of parked) {
+      const want = at * text.length;
+      let best = -1;
+      for (let i = text.indexOf(t); i >= 0; i = text.indexOf(t, i + 1)) {
+        const before = i === 0 || i === lastCut || /\s/.test(text[i - 1]);
+        const end = i + t.length;
+        const after = end === text.length || /\s/.test(text[end]) || parked.some((o) => o.text !== t && text.startsWith(o.text, end));
+        if (before && after && (best < 0 || Math.abs(i - want) < Math.abs(best - want))) best = i;
+      }
+      if (best >= 0) { text = text.slice(0, best) + text.slice(best + t.length); lastCut = best; }
     }
     return text;
   }
@@ -2728,7 +2744,9 @@
       else if (cs.position === 'absolute' || cs.position === 'fixed') {
         const r = el.getBoundingClientRect();
         const clip = /rect\(\s*(-?[\d.]+)px[ ,]+(-?[\d.]+)px[ ,]+(-?[\d.]+)px[ ,]+(-?[\d.]+)px/.exec(cs.clip || '');
-        if (r.width <= 1 || r.height <= 1) hid = true;
+        // Shrunk to a pixel and cut there (sr-only). A small box whose content spills out of it,
+        // as anchors for popovers are, still shows that content.
+        if ((r.width <= 1 || r.height <= 1) && cs.overflow !== 'visible') hid = true;
         else if (clip && (+clip[2] - +clip[4] <= 1 || +clip[3] - +clip[1] <= 1)) hid = true;
         else if (/inset\(\s*50%/.test(cs.clipPath || '')) hid = true;
         else {
@@ -2748,10 +2766,10 @@
 
   // The text of `n` a person can see: text nodes under hidden elements are left out. Stops once
   // it has `max` characters, which is all a quote needs.
-  function seenText(n, cache, max = 200) {
+  function seenText(n, cache, max = 1000) {
     if (n.nodeType !== 1) return unseen(n.parentElement, cache) ? '' : collapse(n.textContent || '');
     if (unseen(n, cache)) return '';
-    const walker = n.ownerDocument.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    const walker = n.ownerDocument.createTreeWalker(n, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     // Words in separate blocks get a space between them; inline pieces ("$38<sup>.99</sup>") do not.
     const blockOf = (el) => {
       while (el && el !== n && /^inline/.test(winOf(el).getComputedStyle(el).display)) el = el.parentElement;
@@ -2760,6 +2778,7 @@
     let out = '';
     let last = null;
     for (let t = walker.nextNode(); t && out.length < max; t = walker.nextNode()) {
+      if (t.nodeType === 1) { if (t.localName === 'br') out += ' '; continue; }
       const p = t.parentElement;
       if (!p || /^(script|style|noscript|template)$/i.test(p.localName) || unseen(p, cache)) continue;
       const block = blockOf(p);

@@ -13,7 +13,10 @@ const FORM = `${head('Test form')}<body>
 <h1>Test form</h1>
 <nav aria-label="Primary"><a href="/long.html">Long page</a> · <a id="blank" href="/long.html?from=blank" target="_blank">Opens elsewhere</a></nav>
 <p>Sale price <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)">Price: $9.99</span><span aria-hidden="true">$9<sup>99</sup></span></p>
+<div style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px">Cart</div>
 <div style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px">Test: parked-label</div>
+<div style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px">Sale</div>
+<p>Bulk Sales <a href="#cart">Cart</a></p>
 <form id="f" action="/submitted.html" method="get">
   <label>Email address <input id="email" name="email" type="email" placeholder="you@example.com"></label>
   <label>Full name <input id="name" name="name" type="text"></label>
@@ -509,10 +512,12 @@ $('tofield').onclick = () => { $('email').focus(); };
 $('addHidden').onclick = () => {
   // Visible text, with screen-reader-only labels of the kinds sites use (Amazon's a-offscreen,
   // sr-only, off-screen left) beside it and inside it.
-  $('deals').innerHTML = '<div class="deal">Deal Price: $38<sup>.99</sup>' +
+  $('deals').innerHTML = '<div class="deal">Deal Price: $38<sup>.99</sup><br>Tomorrow' +
     '<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)">Test: deal-flyout-label</span></div>' +
     '<span style="position:absolute;left:-10000px;top:0">Test: offscreen-left</span>' +
-    '<span style="position:absolute;clip-path:inset(50%);width:40px;height:20px;overflow:hidden">Test: clip-path</span>';
+    '<span style="position:absolute;clip-path:inset(50%);width:40px;height:20px;overflow:hidden">Test: clip-path</span>' +
+    // A popover's anchor: an empty box its content spills out of, which a person does see.
+    '<div style="position:absolute;width:0;height:0"><div style="white-space:nowrap">Popover tip</div></div>';
 };
 $('add').onclick = () => { for (const n of [1, 2, 3]) { const li = document.createElement('li'); li.textContent = 'Item ' + n; $('items').appendChild(li); } };
 $('addbtn').onclick = () => { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Delete'; b.onclick = () => b.remove(); $('items').after(b); };
