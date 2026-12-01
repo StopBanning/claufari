@@ -268,6 +268,7 @@ class Rig {
       const txt = await mcp.tool('get_page_text', { tabId: tab });
       check('get_page_text: title, url and body', /Title: Test form/.test(txt.text) && /I agree to the terms/.test(txt.text), txt.text);
       check('get_page_text leaves out text parked off the page, keeps screen-reader text in place', !/parked-label/.test(txt.text) && /Price: \$9\.99/.test(txt.text), txt.text);
+      check('... and takes the parked copy, not a visible one with the same text, or a piece of a longer word', (txt.text.match(/\bCart\b/g) || []).length === 1 && /Bulk Sales\s+Cart/.test(txt.text) && !/\bSale\b/.test(txt.text.replace('Sale price', '')), txt.text);
     });
 
     await section('typing and forms', async () => {
@@ -1438,7 +1439,8 @@ class Rig {
       check('new text is said', /New text: "Item 1", "Item 2", "Item 3"/.test(added.text), added.text);
 
       const deal = await click('Add a deal');
-      check('new text leaves out screen-reader-only text', /New text: "Deal Price: \$38\.99"/.test(deal.text) && !/Test:/.test(deal.text), deal.text);
+      check('new text leaves out screen-reader-only text', /New text: "Deal Price: \$38\.99 Tomorrow"/.test(deal.text) && !/Test:/.test(deal.text), deal.text);
+      check('... but keeps a popover drawn out of an empty box', /"Popover tip"/.test(deal.text), deal.text);
 
       const newButton = await click('Add a button');
       check('a new control is named with its reference, not as text', /New: button "Delete" \[ref_\d+\]/.test(newButton.text) && !/New text: "Delete"/.test(newButton.text), newButton.text);
