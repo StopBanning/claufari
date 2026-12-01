@@ -7,9 +7,6 @@ What Claufari means to do later, roughly in order. Fixes found by benchmarks and
 - **Toasts in a busy notification area.** `wait_for` notes what live regions announce, but only the start of each
   region, so a toast added to an area that already holds text is missed. Note only what was added, stop listening when
   a tab is no longer shared, and count announcements from the top frame only. Found in the 0.8.0 review.
-- **Read a long page from the middle.** `get_page_text` always starts at the top, so reaching a table halfway down
-  Wikipedia's "List of tallest buildings" means raising `max_chars` and reading everything above it again. Let it
-  start at a ref or a heading, or continue from where the last read stopped.
 - **Tables, compact and named.** `read_page` spends about 800 characters per table row (one line per cell, "offscreen"
   after every link), so 2,500 characters held three rows. A table could read as one line per row. Tables also have
   no names: take the caption or the heading above, so "tallest buildings table" finds it. A sortable column header

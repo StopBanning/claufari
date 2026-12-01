@@ -991,28 +991,34 @@
   }
 
   function pageText(params) {
-    const maxChars = Math.max(500, Math.min(Number(params && params.maxChars) || 50000, 1000000));
+    const p = params || {};
+    const maxChars = Math.max(500, Math.min(Number(p.maxChars) || 50000, 1000000));
     const body = document.body;
     if (!body) return { title: document.title, url: location.href, source: 'none', text: '', truncated: false };
-    const bodyText = body.innerText || '';
-    let source = 'body';
-    let text = bodyText;
-    let best = null;
-    let bestLength = 0;
-    for (const candidate of document.querySelectorAll('article, main, [role="main"]')) {
-      const length = (candidate.innerText || '').length;
-      if (length > bestLength) { best = candidate; bestLength = length; }
+    // One part of the page (ref_id), or the article or main region when there is one, else the body.
+    const scoped = p.refId ? elementFor(p.refId) : null;
+    const bodyText = scoped ? '' : body.innerText || '';
+    let source = scoped ? `${p.refId}` : 'body';
+    let text = scoped ? scoped.innerText || scoped.textContent || '' : bodyText;
+    let best = scoped;
+    if (!scoped) {
+      let bestLength = 0;
+      for (const candidate of document.querySelectorAll('article, main, [role="main"]')) {
+        const length = (candidate.innerText || '').length;
+        if (length > bestLength) { best = candidate; bestLength = length; }
+      }
+      if (best && bestLength > 600 && bestLength > bodyText.length * 0.35) { source = best.localName; text = best.innerText; }
     }
-    if (best && bestLength > 600 && bestLength > bodyText.length * 0.35) { source = best.localName; text = best.innerText; }
-    text = withoutParked(text, source === 'body' ? body : best);
+    const within = source === 'body' ? body : best;
+    text = withoutParked(text, within);
     // innerText leaves out what a text box holds. A long one is often the page's content itself:
     // GitHub shows a file's code through one, its drawn lines being hidden from reading.
-    const boxes = Array.from((source === 'body' ? body : best).querySelectorAll('textarea')).filter((t) => t.value.length >= 200 && isShown(t)).slice(0, 5);
+    const boxes = Array.from(within.querySelectorAll('textarea')).filter((t) => t.value.length >= 200 && isShown(t)).slice(0, 5);
     for (const t of boxes) {
       const label = collapse(ariaName(t) || controlName(t) || '');
       text += `\n\n[text box${label ? ' ' + JSON.stringify(clip(label, 60)) : ''}]\n${t.value}`;
     }
-    if (text.trim().length < 200) {
+    if (!scoped && text.trim().length < 200) {
       // Pages built from web components keep their text in shadow roots, which innerText skips.
       const deep = composedText(body, []).join('\n');
       if (deep.length > text.trim().length * 1.5) { text = deep; source = 'body (including shadow roots)'; }
@@ -1023,9 +1029,21 @@
     const framed = frameTexts(root, 0);
     if (framed.length) { text = (text.trim() ? text + '\n\n' : '') + framed.join('\n\n'); if (source === 'body') source = 'body (including frames)'; }
     text = text.replace(/[ \t\f\v]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    // Reading a long page from the middle: from a heading or phrase, or on from where a cut answer stopped.
+    const total = text.length;
+    let start = 0;
+    if (p.from != null && String(p.from).trim()) {
+      const words = foldQuotes(collapse(String(p.from))).split(' ').map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      const m = new RegExp(words.join('\\s+'), 'i').exec(foldQuotes(text));
+      if (!m) return { title: document.title, url: location.href, source, text: '', truncated: false, total, notFound: String(p.from) };
+      start = m.index;
+    } else if (Number(p.offset) > 0) {
+      start = Math.min(Math.floor(Number(p.offset)), total);
+    }
+    text = text.slice(start);
     const truncated = text.length > maxChars;
     if (truncated) text = text.slice(0, maxChars);
-    return { title: document.title, url: location.href, source, text, truncated };
+    return { title: document.title, url: location.href, source, text, truncated, start, end: start + text.length, total };
   }
 
   // ------------------------------------------------------------------ hit testing

@@ -487,6 +487,18 @@ class Rig {
       check('cmd+ArrowUp scrolls to the top', !pd.isError && await pageValue('from=blank', 'Math.round(window.scrollY)') === 0, pd.text);
       const txt = await mcp.tool('get_page_text', { tabId: longTab, max_chars: 600 });
       check('get_page_text honours max_chars', /cut at the character limit/.test(txt.text) && txt.text.length < 900, String(txt.text.length));
+      // Reading a long page from the middle (Wikipedia's tables, found exploring on 2026-12-01).
+      const from = await mcp.tool('get_page_text', { tabId: longTab, from: 'paragraph   40:', max_chars: 600 });
+      check('get_page_text can start at a phrase (ignoring case and spacing)', /From character \d+ of \d+/.test(from.text) && /\n\nParagraph 40: the quick/.test(from.text) && !/Paragraph 39:/.test(from.text), from.text);
+      const next = Number((from.text.match(/continue with offset (\d+)/) || [])[1]);
+      const on = next ? await mcp.tool('get_page_text', { tabId: longTab, offset: next, max_chars: 600 }) : { text: 'no offset given' };
+      const seam = (from.text.split('\n\n[cut at')[0].slice(-12) + on.text.split('\n\n').slice(1).join('\n\n').replace(/^From character[^\n]*\n\n?/, '').slice(0, 12));
+      check('... and a cut answer says which offset continues it, with nothing lost at the seam', next > 0 && /From character \d+/.test(on.text) && !/Paragraph 40:/.test(on.text) && /Paragraph \d+/.test(on.text), `${next} | ${seam} | ${on.text.slice(0, 300)}`);
+      const missing = await mcp.tool('get_page_text', { tabId: longTab, from: 'zebra unicorn' });
+      check('... and says plainly when the phrase is not there', !missing.isError && /"zebra unicorn" is not in the page's readable text/.test(missing.text), missing.text);
+      const lastRef = ((await mcp.tool('find', { tabId: longTab, query: 'Paragraph 59' })).text.match(/(ref_\d+)/) || [])[1];
+      const part = lastRef ? await mcp.tool('get_page_text', { tabId: longTab, ref_id: lastRef }) : { text: 'no ref' };
+      check('... and can read just one part of the page with ref_id', /Paragraph 59: the quick/.test(part.text) && !/Paragraph 58/.test(part.text), part.text);
     });
 
     await section('strict CSP page', async () => {

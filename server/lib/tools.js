@@ -127,10 +127,16 @@ const TOOLS = [
   },
   {
     name: 'get_page_text',
-    description: 'Return the readable text of the page (the article or main region when there is one, otherwise the whole body), with its title and URL.',
+    description: 'Return the readable text of the page (the article or main region when there is one, otherwise the whole body), with its title and URL. On a long page, start at a heading or phrase with from, read one part with ref_id, or go on from where a cut answer stopped with offset.',
     inputSchema: {
       type: 'object',
-      properties: { tabId, max_chars: { type: 'number', description: 'Output limit (default 50000).' } },
+      properties: {
+        tabId,
+        max_chars: { type: 'number', description: 'Output limit (default 50000).' },
+        from: { type: 'string', description: 'Start at the first place this text appears, ignoring case and spacing (a heading such as "Tallest completed buildings").' },
+        offset: { type: 'number', description: 'Start this many characters in. A cut answer says which offset continues it.' },
+        ref_id: { type: 'string', description: 'Only the text inside this element (a ref from read_page or find).' },
+      },
       required: ['tabId'],
     },
   },

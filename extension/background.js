@@ -1748,9 +1748,12 @@
 
     async get_page_text(client, args) {
       const tab = await scopedTab(client, args.tabId);
-      const r = await page(tab.id, 'pageText', { maxChars: args.max_chars }, 30000);
-      const head = `Title: ${r.title}\nURL: ${r.url}\nSource: <${r.source}>\n\n`;
-      return done(head + (r.text || '(no readable text)') + (r.truncated ? '\n\n[cut at the character limit: raise max_chars, or use read_page with ref_id for one part]' : ''));
+      const r = await page(tab.id, 'pageText', { maxChars: args.max_chars, from: args.from, offset: args.offset, refId: args.ref_id }, 30000);
+      const where = r.start > 0 ? `From character ${r.start} of ${r.total}\n` : '';
+      const head = `Title: ${r.title}\nURL: ${r.url}\nSource: <${r.source}>\n${where}\n`;
+      if (r.notFound) return done(head + `"${r.notFound}" is not in the page's readable text (${r.total} characters). Try a shorter phrase, or find to look for it.`);
+      const cut = r.truncated ? `\n\n[cut at the character limit, at character ${r.end} of ${r.total}: continue with offset ${r.end}, raise max_chars, or start elsewhere with from]` : '';
+      return done(head + (r.text || '(no readable text)') + cut);
     },
 
     javascript_tool: javascriptTool,
