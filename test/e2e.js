@@ -1436,6 +1436,9 @@ class Rig {
       const added = await click('Add items');
       check('new text is said', /New text: "Item 1", "Item 2", "Item 3"/.test(added.text), added.text);
 
+      const deal = await click('Add a deal');
+      check('new text leaves out screen-reader-only text', /New text: "Deal Price: \$38\.99"/.test(deal.text) && !/Test:/.test(deal.text), deal.text);
+
       const newButton = await click('Add a button');
       check('a new control is named with its reference, not as text', /New: button "Delete" \[ref_\d+\]/.test(newButton.text) && !/New text: "Delete"/.test(newButton.text), newButton.text);
       const delRef = refIn(newButton.text, /New: button "Delete" \[(ref_\d+)\]/);

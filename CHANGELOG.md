@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **What changed after an action leaves out text a person cannot see.** After a filter click on Amazon, the "New text" line quoted its invisible test labels ("Test: amzn-nv-flyout-healthy-choice"): text parked off the page edge, or clipped or shrunk to a pixel, as sites do for screen readers. Such text is now skipped, and a quote no longer runs a hidden label into the visible text beside it. What the page announces to screen readers is still reported. (Field notes from a session shopping Amazon's Cyber Monday deals.)
+
 ## 0.8.1 (30 Nov 2026)
 
 - **`form_input` into a rich editor says when a long text went in whole:** "It shows all 214 characters given, exactly (spacing aside)". The read-back is cut at 120 characters, so a reader had to read the field again to be sure (Reddit's reply box); when the editor shows something else, it says so.

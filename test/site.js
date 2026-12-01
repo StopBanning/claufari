@@ -476,6 +476,7 @@ const CHANGES = `${head('Changes')}<body><h1>Changes</h1>
 <button id="gone" type="button">Remove me</button>
 <button id="tofield" type="button">Focus email</button>
 <button id="add" type="button">Add items</button>
+<button id="addHidden" type="button">Add a deal</button><div id="deals"></div>
 <button id="addbtn" type="button">Add a button</button>
 <button id="nothing" type="button">Do nothing</button>
 <button id="redraw" type="button">Refresh list</button>
@@ -503,6 +504,14 @@ $('save').onclick = () => { setTimeout(() => { $('status').textContent = 'Saved'
 $('menu').onclick = () => { const open = $('menu').getAttribute('aria-expanded') !== 'true'; $('menu').setAttribute('aria-expanded', String(open)); $('menulist').hidden = !open; };
 $('gone').onclick = () => { $('gone').remove(); };
 $('tofield').onclick = () => { $('email').focus(); };
+$('addHidden').onclick = () => {
+  // Visible text, with screen-reader-only labels of the kinds sites use (Amazon's a-offscreen,
+  // sr-only, off-screen left) beside it and inside it.
+  $('deals').innerHTML = '<div class="deal">Deal Price: $38<sup>.99</sup>' +
+    '<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)">Test: deal-flyout-label</span></div>' +
+    '<span style="position:absolute;left:-10000px;top:0">Test: offscreen-left</span>' +
+    '<span style="position:absolute;clip-path:inset(50%);width:40px;height:20px;overflow:hidden">Test: clip-path</span>';
+};
 $('add').onclick = () => { for (const n of [1, 2, 3]) { const li = document.createElement('li'); li.textContent = 'Item ' + n; $('items').appendChild(li); } };
 $('addbtn').onclick = () => { const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Delete'; b.onclick = () => b.remove(); $('items').after(b); };
 for (let i = 0; i < 200; i++) { const m = document.createElement('p'); m.textContent = 'Old message ' + i; $('log').appendChild(m); }
