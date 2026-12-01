@@ -421,6 +421,9 @@ const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <span jsaction="transitionend:q" id="ripple"></span>
 <div role="grid" aria-label="January 2027"><div role="row"><div role="gridcell" jsaction="click:e" tabindex="-1" aria-label="Thursday, January 14, 2027"><button type="button" id="jan14" aria-label="Thursday, January 14, 2027">14</button></div></div></div>
 <button type="button" class="headerSort unsortable" id="sortme">Sort me</button>
+<textarea id="draft" aria-label="Your draft" style="width:300px;height:40px"></textarea>
+<div jsaction="click:f" id="cardbox" style="cursor:pointer"><button type="button" disabled>Sold out</button></div>
+<button type="button" class="searchButton" id="camel">Go</button>
 <textarea id="code" aria-label="File code" style="width:300px;height:40px">${'// line of code\n'.repeat(20)}const MARKER_IN_CODE = 1;</textarea>
 <pre id="out"></pre>
 <script>

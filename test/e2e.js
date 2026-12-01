@@ -1057,8 +1057,14 @@ class Rig {
       check('... and "last" is the last story\'s, whatever the length of its number', !lastStory.isError && (await said()) === 'clicked story 3', lastStory.text);
       const tables = await mcp.tool('find', { tabId: tab, query: 'table' });
       check('a word fits a class name only whole ("table" is not in "unsortable")', !/Sort me/.test(tables.text), tables.text);
+      await mcp.tool('form_input', { tabId: tab, target: 'Your draft', value: 'PRIVATE_DRAFT_TEXT '.repeat(20) });
+      const listed2 = await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
+      check('a clickable box around a disabled control stays listed (the control would not pass a click on)', /clickable "Sold out" \[ref_\d+\]/.test(listed2.text), listed2.text);
+      const camel = await mcp.tool('find', { tabId: tab, query: 'search button' });
+      check('a camelCase class name is split into words ("searchButton")', !/Nothing on the page matches/.test(camel.text) && /button "Go"/.test(camel.text), camel.text);
       const code = await mcp.tool('get_page_text', { tabId: tab });
       check('get_page_text includes what a long text box holds (GitHub shows code through one)', /\[text box "File code"\][\s\S]*MARKER_IN_CODE/.test(code.text), code.text.slice(-300));
+      check('... but not what a person typed into one (a draft)', !/PRIVATE_DRAFT_TEXT/.test(code.text), code.text.slice(-300));
       const odd = await mcp.tool('computer', { action: 'screenshot', tabId: tab, fullPage: true });
       check('an option a tool does not have is reported, not silently ignored', !odd.isError && /Not understood and ignored: "fullPage"/.test(odd.text), odd.text.slice(-200));
     });
@@ -1636,6 +1642,24 @@ class Rig {
       const chatAagain = await asChat('chat-a-1111', ['tabs_context']);
       check('two chats without --session get separate windows', chatA.code === 0 && /"tabId"/.test(chatA.out) && /"tabs": \[\]/.test(chatB.out) && /"tabId"/.test(chatAagain.out), `${chatA.out.slice(0, 120)} | ${chatB.out.slice(0, 120)} | ${chatAagain.out.slice(0, 120)}`);
       await asChat('chat-a-1111', ['done']);
+      // No chat id and no ps (a locked-down shell): one shared window, not a new one per command.
+      const noPs = await new Promise((resolve) => {
+        const bare = { ...env, PATH: '/nonexistent', CLAUDE_CODE_SESSION_ID: '', CODEX_THREAD_ID: '', CLAUFARI_SESSION: '' };
+        const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'done'], { env: bare });
+        let out = '';
+        proc.stdout.on('data', (d) => { out += d; });
+        proc.stderr.on('data', (d) => { out += d; });
+        proc.on('exit', (code) => resolve({ code, out }));
+      });
+      check('without a chat id or ps, commands share one window ("default") instead of one each', /session "default"/.test(noPs.out), noPs.out);
+      const helpBad = await new Promise((resolve) => {
+        const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'tabs_context'], { env: { ...env, CLAUFARI_SESSION: 'has spaces' } });
+        let out = '';
+        proc.stdout.on('data', (d) => { out += d; });
+        proc.stderr.on('data', (d) => { out += d; });
+        proc.on('exit', (code) => resolve({ code, out }));
+      });
+      check('a CLAUFARI_SESSION that is not a short name is refused, as --session is', helpBad.code !== 0 && /CLAUFARI_SESSION needs a short name/.test(helpBad.out), helpBad.out);
       // doctor, pointed at an app that is not there (the harness has no installed app).
       const doctorRun = await new Promise((resolve) => {
         const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'doctor'], { env: { ...env, CIS_APP: path.join(home, 'Nowhere.app'), CIS_DOCTOR_SKIP_CLAUDE: '1' } });

@@ -37,8 +37,8 @@ function usage() {
     '  claufari <tool> [key=value ...]      for example: claufari navigate url=https://example.com',
     '  claufari <tool> \'<json>\'             for example: claufari computer \'{"action":"left_click","ref":"ref_3"}\'',
     '  claufari tools [name]                list the tools, or show one tool\'s arguments',
-    '  claufari --session NAME <tool> ...   a separate Safari window for another task (each chat or terminal',
-    '                                       already gets its own; CLAUFARI_SESSION=NAME sets it too)',
+    '  claufari --session NAME <tool> ...   a separate Safari window for another task (each chat already',
+    '                                       gets its own; CLAUFARI_SESSION=NAME names it too)',
     '  claufari --value <tool> ...          print only the result itself (for shell scripts)',
     '  claufari done                        finished: close this session\'s Safari window now',
     '  claufari setup                       first-time setup: a few questions, asked once',
@@ -202,10 +202,16 @@ async function update() {
 // terminal tab, another agent). CLAUFARI_SESSION names one outright; --session wins over all.
 function defaultSession(env) {
   const named = env.CLAUFARI_SESSION || '';
-  if (/^[\w.-]{1,60}$/.test(named)) return named;
+  if (named) {
+    if (!/^[\w.-]{1,60}$/.test(named)) throw new Error('CLAUFARI_SESSION needs a short name made of letters, digits, dot, dash or underscore.');
+    return named;
+  }
   const id = String(env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID || '').replace(/[^\w.-]/g, '');
   if (id) return 'chat-' + id.slice(0, 40);
-  return 'proc-' + callerPid();
+  const pid = callerPid();
+  // Without ps there is no telling callers apart: one shared window, as before 0.8.3, beats a new
+  // window for every command.
+  return pid ? 'proc-' + pid : 'default';
 }
 
 // The first program above this one that is not a shell: an agent starts a new shell for every
@@ -214,13 +220,13 @@ function callerPid() {
   let pid = process.ppid;
   for (let i = 0; i < 8 && pid > 1; i++) {
     let out = '';
-    try { out = execFileSync('ps', ['-o', 'ppid=,comm=', '-p', String(pid)], { encoding: 'utf8' }).trim(); } catch (e) { break; }
+    try { out = execFileSync('ps', ['-o', 'ppid=,comm=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch (e) { return 0; }
     const m = /^(\d+)\s+(.*)$/.exec(out);
-    if (!m) break;
-    if (!/^-?(sh|bash|zsh|fish|dash|ksh|tcsh|csh|env|timeout|xargs)$/.test(path.basename(m[2]))) return pid;
+    if (!m) return 0;
+    if (!/^-?(sh|bash|zsh|fish|dash|ksh|tcsh|csh|env|timeout|xargs|nohup|sudo)$/.test(path.basename(m[2]))) return pid;
     pid = Number(m[1]);
   }
-  return process.ppid;
+  return 0;
 }
 
 async function main(argv) {
@@ -234,7 +240,6 @@ async function main(argv) {
     session = value;
   }
   const name = args.shift();
-  if (!session) session = defaultSession(process.env);
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(usage()); return 0; }
   if (name === 'tools') { console.log(describe(args[0])); return 0; }
   if (name === 'setup') return require('./setup.js').main();
@@ -279,6 +284,7 @@ async function main(argv) {
     return report.failed ? 1 : 0;
   }
   pruneImages();
+  if (!session) session = defaultSession(process.env); // only for commands that open a window
   if (name === 'done') {
     // Connecting once more without asking to be kept tells the bridge this session is over:
     // its Safari window is closed a few seconds later.
