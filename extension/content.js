@@ -2684,6 +2684,62 @@
   const shownText = (n) => collapse(n.nodeType === 1 ? (n.innerText || n.textContent || '') : (n.textContent || ''));
   const plainText = (n) => collapse(n.textContent || '');
 
+  // Screen-reader-only text: laid out, so isShown passes and innerText includes it, but a person
+  // never sees it (moved far off screen, clipped or shrunk to a pixel, as Amazon's a-offscreen
+  // and the usual sr-only classes do). `cache` is a Map shared across one look at the page.
+  function unseen(el, cache) {
+    if (!el || el.nodeType !== 1) return false;
+    if (cache.has(el)) return cache.get(el);
+    let hid = false;
+    if (!el.isConnected || !el.getClientRects().length) hid = true;
+    else {
+      const cs = winOf(el).getComputedStyle(el);
+      if (cs.visibility === 'hidden') hid = true;
+      else if (cs.position === 'absolute' || cs.position === 'fixed') {
+        const r = el.getBoundingClientRect();
+        const clip = /rect\(\s*(-?[\d.]+)px[ ,]+(-?[\d.]+)px[ ,]+(-?[\d.]+)px[ ,]+(-?[\d.]+)px/.exec(cs.clip || '');
+        if (r.width <= 1 || r.height <= 1) hid = true;
+        else if (clip && (+clip[2] - +clip[4] <= 1 || +clip[3] - +clip[1] <= 1)) hid = true;
+        else if (/inset\(\s*50%/.test(cs.clipPath || '')) hid = true;
+        else {
+          // Off the page's left or top edge (left: -10000px). Text merely scrolled past is not hidden,
+          // so absolute boxes are measured from the page, not the window.
+          const win = winOf(el);
+          const dx = cs.position === 'fixed' ? 0 : win.scrollX;
+          const dy = cs.position === 'fixed' ? 0 : win.scrollY;
+          if (r.right + dx < -500 || r.bottom + dy < -500) hid = true;
+        }
+      }
+    }
+    if (!hid && el.parentElement && el !== el.ownerDocument.body) hid = unseen(el.parentElement, cache);
+    cache.set(el, hid);
+    return hid;
+  }
+
+  // The text of `n` a person can see: text nodes under hidden elements are left out. Stops once
+  // it has `max` characters, which is all a quote needs.
+  function seenText(n, cache, max = 200) {
+    if (n.nodeType !== 1) return unseen(n.parentElement, cache) ? '' : collapse(n.textContent || '');
+    if (unseen(n, cache)) return '';
+    const walker = n.ownerDocument.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    // Words in separate blocks get a space between them; inline pieces ("$38<sup>.99</sup>") do not.
+    const blockOf = (el) => {
+      while (el && el !== n && /^inline/.test(winOf(el).getComputedStyle(el).display)) el = el.parentElement;
+      return el || n;
+    };
+    let out = '';
+    let last = null;
+    for (let t = walker.nextNode(); t && out.length < max; t = walker.nextNode()) {
+      const p = t.parentElement;
+      if (!p || /^(script|style|noscript|template)$/i.test(p.localName) || unseen(p, cache)) continue;
+      const block = blockOf(p);
+      if (last && block !== last) out += ' ';
+      out += t.nodeValue;
+      last = block;
+    }
+    return collapse(out);
+  }
+
   function stopWatching() {
     if (watch) watch.observer.disconnect();
     watch = null;
@@ -2823,7 +2879,8 @@
     const fresh = [];
     const newControls = [];
     const addedControls = new Set();
-    const quiet = (el) => !el || !isShown(el) || inside(typedInto, el) || /^(script|style|noscript|template)$/i.test(el.localName) ||
+    const hiddenCache = new Map();
+    const quiet = (el) => !el || !isShown(el) || unseen(el, hiddenCache) || inside(typedInto, el) || /^(script|style|noscript|template)$/i.test(el.localName) ||
       opened.some((o) => o === el || containsComposed(o, el)) || !!el.closest(LIVE_SELECTOR);
     for (const n of tops) {
       const el = n.nodeType === 1 ? n : n.parentElement;
@@ -2834,8 +2891,8 @@
       if (plain.length < 2 || removedText.has(plain)) continue; // nothing to say, or drawn again unchanged
       // New controls come with references; their names are not repeated as new text.
       for (const c of controls) if (newControls.length < 4 && isShown(c)) newControls.push(c);
-      const shown = shownText(n);
-      if (shown && shown !== collapse(controls.map(shownText).join(' '))) fresh.push(`"${clip(shown, 60)}"`);
+      const shown = seenText(n, hiddenCache);
+      if (shown && shown !== collapse(controls.map((c) => seenText(c, hiddenCache)).join(' '))) fresh.push(`"${clip(shown, 60)}"`);
     }
     // Text changed in place, as frameworks do it ("Enter your email" becoming an error message).
     for (const [node, before] of w.edited) {
