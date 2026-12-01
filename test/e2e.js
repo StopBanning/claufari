@@ -1066,7 +1066,7 @@ class Rig {
       const colors = await mcp.tool('find', { tabId: tab, query: 'option button' });
       check('elements parked off the page (a keyboard-shortcut panel at left -9999px) come after what is on it', /^ref_\d+: button "More options"/.test(colors.text.split('\n').find((l) => /^ref_/.test(l)) || ''), colors.text);
       const editorFound = await mcp.tool('find', { tabId: tab, query: 'editor' });
-      check('"editor" alone finds the editing area before buttons named "… editor …" (Lexical)', /^ref_\d+: textbox/.test(editorFound.text.split('\n').find((l) => /^ref_/.test(l)) || ''), editorFound.text);
+      check('"editor" alone finds the editing area before buttons named "… editor …" (Lexical)', /^ref_\d+: textbox "Welcome to the playground/.test(editorFound.text.split('\n').find((l) => /^ref_/.test(l)) || ''), editorFound.text);
       const camel = await mcp.tool('find', { tabId: tab, query: 'search button' });
       check('a camelCase class name is split into words ("searchButton")', !/Nothing on the page matches/.test(camel.text) && /button "Go"/.test(camel.text), camel.text);
       const code = await mcp.tool('get_page_text', { tabId: tab });
