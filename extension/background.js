@@ -1752,7 +1752,8 @@
       const where = r.start > 0 ? `From character ${r.start} of ${r.total}\n` : '';
       const head = `Title: ${r.title}\nURL: ${r.url}\nSource: <${r.source}>\n${where}\n`;
       if (r.notFound) return done(head + `"${r.notFound}" is not in the page's readable text (${r.total} characters). Try a shorter phrase, or find to look for it.`);
-      const cut = r.truncated ? `\n\n[cut at the character limit, at character ${r.end} of ${r.total}: continue with offset ${r.end}, raise max_chars, or start elsewhere with from]` : '';
+      const cont = args.ref_id ? `ref_id ${args.ref_id} and offset ${r.end}` : `offset ${r.end}`;
+      const cut = r.truncated ? `\n\n[cut at the character limit, at character ${r.end} of ${r.total}: continue with ${cont}, raise max_chars, or start elsewhere with from]` : '';
       return done(head + (r.text || '(no readable text)') + cut);
     },
 

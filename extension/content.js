@@ -517,7 +517,8 @@
 
   const hasInteractive = (items) => items.some((it) => it.t === undefined && (it.interactive || hasInteractive(it.kids || [])));
   // Only controls (and pictures, which say nothing more): no text of its own around them.
-  const controlsOnly = (items) => items.every((it) => it.t === undefined && (it.interactive || ((!it.name || it.role === 'img') && controlsOnly(it.kids || []))));
+  // A disabled control does not pass a click on to the box around it, so that box stays.
+  const controlsOnly = (items) => items.every((it) => it.t === undefined && (it.interactive ? !(it.attrs || []).includes('disabled') : ((!it.name || it.role === 'img') && controlsOnly(it.kids || []))));
 
   function build(el, ctx, pointerParent) {
     if (ctx.count >= ctx.maxNodes) { ctx.overflow = true; return []; }
@@ -799,9 +800,9 @@
           ? [el.id, el.getAttribute('name'), el.getAttribute('title'), el.getAttribute('aria-description'), el.getAttribute('data-testid'), el.getAttribute('alt'),
             el.getAttribute('aria-placeholder'), el.getAttribute('data-placeholder')].filter(Boolean).join(' ')
           : '';
-        // Class names count too, a little, but only as whole words: a date picker's month dropdown is
+        // Class names count too, a little, but only as whole words (split at - _ and camelCase): a date picker's month dropdown is
         // named only by its months, while "table" must not fit Wikipedia's "unsortable" headers.
-        const classes = isEl && typeof el.className === 'string' ? foldQuotes(el.className.replace(/[_-]+/g, ' ').toLowerCase()) : '';
+        const classes = isEl && typeof el.className === 'string' ? foldQuotes(el.className.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase()) : '';
         const hay = foldQuotes((node.role + ' ' + name + ' ' + (node.attrs || []).join(' ') + ' ' + extra).toLowerCase());
         let timed = null; // whether a link or button shows a time stamp, looked up only when asked
         let score = 0;
@@ -1025,7 +1026,10 @@
     text = withoutParked(text, within);
     // innerText leaves out what a text box holds. A long one is often the page's content itself:
     // GitHub shows a file's code through one, its drawn lines being hidden from reading.
-    const boxes = Array.from(within.querySelectorAll('textarea')).filter((t) => t.value.length >= 200 && isShown(t)).slice(0, 5);
+    // Only boxes that show the page's own text (read-only, or still holding what the page loaded with):
+    // what a person typed, a draft message say, stays out.
+    const pagesOwn = (t) => t.readOnly || t.getAttribute('aria-readonly') === 'true' || t.value === t.defaultValue;
+    const boxes = Array.from(within.querySelectorAll('textarea')).filter((t) => t.value.length >= 200 && isShown(t) && pagesOwn(t)).slice(0, 5);
     for (const t of boxes) {
       const label = collapse(ariaName(t) || controlName(t) || '');
       text += `\n\n[text box${label ? ' ' + JSON.stringify(clip(label, 60)) : ''}]\n${t.value}`;

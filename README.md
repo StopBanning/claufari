@@ -199,8 +199,11 @@ claufari done                              # close this session's window
 claufari help
 ```
 
-Each chat (or terminal tab) gets its own Safari window, so one never sees or closes another's
-tabs; `--session NAME` picks a window by name instead.
+Each chat gets its own Safari window, so one never sees or closes another's tabs. A Claude Code
+chat is told apart by its session id; anything else by the program that runs its shell (a plain
+Terminal or iTerm tab gets its own; panes of tmux or VS Code's terminal share one). `--session NAME`
+or `CLAUFARI_SESSION=NAME` pick a window by name instead. `claufari done` closes only the window of
+the chat or terminal it runs in.
 
 Tell the session: "use the `claufari` command; run `claufari help` first".
 
