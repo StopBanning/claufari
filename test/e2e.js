@@ -1003,9 +1003,11 @@ class Rig {
           .on('error', (e) => resolve({ status: 0, ms: 0, error: String(e) }));
       });
       const tickKey = crypto.createHmac('sha256', token).update('tick').digest('hex');
-      const noKey = await askBridge('/tick?ms=40');
-      const wrongKey = await askBridge('/tick?ms=40&k=' + crypto.createHmac('sha256', 'not the secret').update('tick').digest('hex'));
-      check('the bridge\'s wait answer is a plain 404 without the key from the secret', noKey.status === 404 && wrongKey.status === 404 && noKey.ms < 30 && wrongKey.ms < 30, JSON.stringify([noKey, wrongKey]));
+      // It asks for a long wait (400 ms) and must answer well before it: a first connection on a
+      // busy Mac took up to 48 ms, which a 30 ms limit counted as waiting.
+      const noKey = await askBridge('/tick?ms=400');
+      const wrongKey = await askBridge('/tick?ms=400&k=' + crypto.createHmac('sha256', 'not the secret').update('tick').digest('hex'));
+      check('the bridge\'s wait answer is a plain 404 without the key from the secret', noKey.status === 404 && wrongKey.status === 404 && noKey.ms < 200 && wrongKey.ms < 200, JSON.stringify([noKey, wrongKey]));
       const withKey = await askBridge('/tick?ms=40&k=' + tickKey);
       check('... and with it, the bridge answers after the time asked', withKey.status === 204 && withKey.ms >= 38 && withKey.ms < 400, JSON.stringify(withKey));
 
