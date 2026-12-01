@@ -1051,6 +1051,10 @@ class Rig {
       check('... so naming the control is not a tie with its wrapper', !done.isError && (await said()) === 'clicked done', done.text);
       const day = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'January 14' });
       check('a calendar cell and the button inside it with the same name are not a tie: the button is clicked', !day.isError && (await said()) === 'clicked jan14', day.text);
+      const firstStory = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'first comments link' });
+      check('"first comments link" counts through the stories\' "N comments", not the menu\'s lone "comments" (Hacker News)', !firstStory.isError && (await said()) === 'clicked story 1', firstStory.text);
+      const lastStory = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'last comments link' });
+      check('... and "last" is the last story\'s, whatever the length of its number', !lastStory.isError && (await said()) === 'clicked story 3', lastStory.text);
       const tables = await mcp.tool('find', { tabId: tab, query: 'table' });
       check('a word fits a class name only whole ("table" is not in "unsortable")', !/Sort me/.test(tables.text), tables.text);
       const code = await mcp.tool('get_page_text', { tabId: tab });

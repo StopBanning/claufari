@@ -414,6 +414,8 @@ const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <input type="file" id="file">
 <button type="button" id="post-page">Post</button>
 <div role="dialog" aria-label="New thread" style="border:1px solid #999;padding:6px"><p>New thread</p><button type="button" id="post-dialog">Post</button></div>
+<nav><a href="#c" class="cm" data-say="menu comments">comments</a></nav>
+<ol><li>Story one <a href="#c" class="cm" data-say="story 1">324 comments</a></li><li>Story two <a href="#c" class="cm" data-say="story 2">9 comments</a></li><li>Story three <a href="#c" class="cm" data-say="story 3">57 comments</a></li></ol>
 <div jsaction="click:a" style="cursor:pointer"><div jsaction="click:b"><div jsaction="click:c"><input id="where" aria-label="Where to?"></div></div></div>
 <div jsaction="click:d" style="cursor:pointer"><button type="button" id="done">Done<span jsaction="transitionend:r"></span></button></div>
 <span jsaction="transitionend:q" id="ripple"></span>
@@ -423,6 +425,7 @@ const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <pre id="out"></pre>
 <script>
 const out = document.getElementById('out');
+for (const a of document.querySelectorAll('.cm')) a.onclick = (e) => { e.preventDefault(); out.textContent = 'clicked ' + a.dataset.say; };
 document.getElementById('done').onclick = () => { out.textContent = 'clicked done'; };
 document.getElementById('jan14').onclick = () => { out.textContent = 'clicked jan14'; };
 document.getElementById('where').onfocus = () => { out.textContent = 'focused where'; };
