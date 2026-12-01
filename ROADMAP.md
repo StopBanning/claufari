@@ -11,8 +11,6 @@ What Claufari means to do later, roughly in order. Fixes found by benchmarks and
   after every link), so 2,500 characters held three rows. A table could read as one line per row. Tables also have
   no names: take the caption or the heading above, so "tallest buildings table" finds it. A sortable column header
   is named "Sort ascending" after its sort button.
-- **`claufari` commands from different chats share one window.** Every command-line session sees the others' tabs
-  (a "Glass Earth setup" tab from another chat appeared in this one's `tabs_context`). Give each caller its own.
 - **Small things from exploring (1 Dec 2026):** quotes keep zero-width characters ("Tokyo\u200c, Japan"); removed
   controls are quoted with their words run together ("AnywhereSearch for trips…world.EuropeCon"); `navigate` on
   YouTube reports the URL as the title, because the page sets its title a moment later; `find` lists the 21st of

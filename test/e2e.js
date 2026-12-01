@@ -1616,6 +1616,20 @@ class Rig {
       check('--value prints only the result itself, without the page-content wrapper', bare.code === 0 && /^Title: Test form/.test(bare.out) && !/untrusted-page-content|came from a web page/.test(bare.out), bare.out.slice(0, 200));
       const stranger = await cli(['--session', 'someone-else', 'tabs_context']);
       check('another session name does not see those tabs', stranger.code === 0 && /"tabs": \[\]/.test(stranger.out), stranger.out);
+      // Two chats with no --session used to share one "default" window, and each saw (and could
+      // close) the other's tabs. Found 2026-12-01: another chat's Reddit tab listed as "Your tabs".
+      const asChat = (id, extra) => new Promise((resolve) => {
+        const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), ...extra], { env: { ...env, CLAUDE_CODE_SESSION_ID: id, CLAUFARI_SESSION: '' } });
+        let out = '';
+        proc.stdout.on('data', (d) => { out += d; });
+        proc.stderr.on('data', (d) => { out += d; });
+        proc.on('exit', (code) => resolve({ code, out: unwrap(out) }));
+      });
+      const chatA = await asChat('chat-a-1111', ['tabs_context', 'createIfEmpty=true']);
+      const chatB = await asChat('chat-b-2222', ['tabs_context']);
+      const chatAagain = await asChat('chat-a-1111', ['tabs_context']);
+      check('two chats without --session get separate windows', chatA.code === 0 && /"tabId"/.test(chatA.out) && /"tabs": \[\]/.test(chatB.out) && /"tabId"/.test(chatAagain.out), `${chatA.out.slice(0, 120)} | ${chatB.out.slice(0, 120)} | ${chatAagain.out.slice(0, 120)}`);
+      await asChat('chat-a-1111', ['done']);
       // doctor, pointed at an app that is not there (the harness has no installed app).
       const doctorRun = await new Promise((resolve) => {
         const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'doctor'], { env: { ...env, CIS_APP: path.join(home, 'Nowhere.app'), CIS_DOCTOR_SKIP_CLAUDE: '1' } });
