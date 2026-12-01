@@ -840,8 +840,9 @@
         else if (name.includes(query)) score += 5;
         if (node.interactive) score += 2;
         if (node.role === 'text') score -= 1;
+        const base = score; // before the length tiebreak, for ordinals
         score -= Math.min(name.length, 400) / 200; // prefer the tightest match
-        scored.push({ node, score });
+        scored.push({ node, score, base });
       }
       scored.sort((x, y) => y.score - x.score);
       return scored;
@@ -858,7 +859,18 @@
       if (said && rest.length) {
         const without = rank(rest, 0);
         if (without.length) {
-          const band = without.filter((entry) => entry.score >= without[0].score - 0.25).sort((x, y) => x.node.order - y.node.order);
+          // "first comments link" on Hacker News: every story's "N comments" fits equally well, whatever
+          // the length of its number, and means the series, not the lone "comments" in the top menu.
+          // So the band ignores the length tiebreak, and of names that differ only in their numbers,
+          // the biggest series is the one counted through.
+          const topBase = Math.max(...without.map((entry) => entry.base));
+          let band = without.filter((entry) => entry.base >= topBase - 0.25);
+          const shapeOf = (entry) => foldQuotes((entry.node.name || '').toLowerCase()).replace(/\d[\d,.]*/g, '#');
+          const series = new Map();
+          for (const entry of band) series.set(shapeOf(entry), (series.get(shapeOf(entry)) || 0) + 1);
+          const biggest = Math.max(...series.values());
+          if (biggest > 1) band = band.filter((entry) => series.get(shapeOf(entry)) === biggest);
+          band.sort((x, y) => x.node.order - y.node.order);
           nth = ORDINALS[said];
           const pick = nth === -1 ? band[band.length - 1] : band[nth - 1];
           if (pick) { pick.score += 5; scored = without.sort((x, y) => y.score - x.score); } else nth = 0;
