@@ -11,6 +11,9 @@ What Claufari means to do later, roughly in order. Fixes found by benchmarks and
   after every link), so 2,500 characters held three rows. A table could read as one line per row. Tables also have
   no names: take the caption or the heading above, so "tallest buildings table" finds it. A sortable column header
   is named "Sort ascending" after its sort button.
+- **Suggestions that arrive after typing.** On weather.gov, typing "Gainesville, FL" brought ten suggestions a moment
+  later (the page waits, then asks a geocoding service), after the typing report was written, so it said nothing about
+  them. Wait briefly for requests the page starts just after the last key, as clicks wait for theirs.
 - **Small things from exploring (1 Dec 2026):** quotes keep zero-width characters ("Tokyo\u200c, Japan"); removed
   controls are quoted with their words run together ("AnywhereSearch for trips…world.EuropeCon"); `navigate` on
   YouTube reports the URL as the title, because the page sets its title a moment later; `find` lists the 21st of
