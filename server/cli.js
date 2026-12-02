@@ -174,6 +174,10 @@ async function update() {
     return 1;
   }
   const U = require('./lib/updates.js');
+  if (!U.toolsReady()) {
+    console.log(`${U.NO_TOOLS}, so nothing was changed. Get them with: xcode-select --install`);
+    return 1;
+  }
   if ((await U.git(src, ['rev-parse', '--is-inside-work-tree'])).code !== 0) {
     console.log(`${src} is not a git download, so it cannot be updated from here. Install again with the line in the README.`);
     return 1;

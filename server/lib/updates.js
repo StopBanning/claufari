@@ -7,15 +7,26 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const { VERSION, paths } = require('./config.js');
 
 // The version this copy runs. CIS_VERSION_OVERRIDE is for tests only.
 const installedVersion = () => process.env.CIS_VERSION_OVERRIDE || VERSION;
 
+// Without Apple's command line tools, /usr/bin/git is a shim that pops up Apple's install
+// dialog. Updating by itself must never cause a dialog, so it checks first.
+const NO_TOOLS = "Apple's command line tools are missing";
+function toolsReady() {
+  try {
+    const dir = execFileSync('/usr/bin/xcode-select', ['-p'], { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    return !!dir && fs.existsSync(path.join(dir, 'usr', 'bin', 'git'));
+  } catch (e) { return false; }
+}
+
 function git(src, args, timeoutMs = 60000) {
   return new Promise((resolve) => {
-    execFile('git', ['-C', src, ...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+    // GIT_TERMINAL_PROMPT=0: a repository that asks for a login fails instead of waiting.
+    execFile('git', ['-C', src, ...args], { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, out: String(stdout || ''), err: String(stderr || '') });
     });
   });
@@ -90,4 +101,4 @@ function writeState(patch) {
   return next;
 }
 
-module.exports = { installedVersion, newestRelease, releaseTags, folderState, moveTo, readState, writeState, git };
+module.exports = { NO_TOOLS, toolsReady, installedVersion, newestRelease, releaseTags, folderState, moveTo, readState, writeState, git };
