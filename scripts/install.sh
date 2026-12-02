@@ -24,6 +24,8 @@ if LC_ALL=C grep -n '[^[:print:][:space:]]' "$ROOT"/extension/*.js >/dev/null 2>
 fi
 
 node "$ROOT/scripts/setup.js"
+# Signing asks for the keychain once; updates later sign with no one at the Mac.
+if [ -t 1 ]; then echo "If macOS asks to use your keychain, choose Always Allow, so updates can sign by themselves later."; fi
 "$ROOT/scripts/build-app.sh" "$BUILD_DIR"
 
 mkdir -p "$DEST"
