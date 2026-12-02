@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **An option wrapping a link is listed once in what changed.** MDN's search suggestions are options that each hold a link of the same name, so every suggestion showed twice under "New:" and once more as new text. The inner one is listed, as `find` already does.
 - **What changed after an action includes what appears inside web components.** The report watched the page but not its shadow roots, so on MDN typing in the search box brought suggestions and no mention of them. Open shadow roots are now watched too, and dialogs, menus and announcements inside them are noticed.
 - **Suggestions rebuilt at each key are reported after typing.** A search box that redraws its list of suggestions on every key press (most do) got no mention in what changed: the list typed into being with the first key and drawn again with the next was taken for text that was there all along. What appeared during the action now always counts as new.
 - **`get_page_text` includes text kept in web components' shadow roots, where it stands.** On MDN every code example, and the syntax lines, sit in shadow roots, which the page's own text skips: "Array.prototype.flat()" read as headings and prose with no code at all. An element whose text lives only in its shadow root now has that text put back after the words just before it, line breaks kept (styles, hidden parts and a code editor's column of line numbers left out).
