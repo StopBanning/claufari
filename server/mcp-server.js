@@ -226,6 +226,8 @@ function resolveUpload(args) {
 
 async function forward(name, args) {
   const msg = { type: 'call', tool: name, args, waitMs: 3500, timeoutMs: toolTimeout(name, args) };
+  // `claufari doctor` (also run by the updater) is a check, not Claude at work.
+  if (process.env.CIS_CHECK === '1') msg.check = true;
   let res = await hub.request(msg);
   if (!res.ok && res.error && res.error.code === 'not-connected') {
     const started = await startSafariInBackground();

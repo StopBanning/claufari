@@ -2135,6 +2135,13 @@ class Rig {
         fs.writeFileSync(path.join(home, 'update.json'), JSON.stringify({ justUpdated: { from: '9.9.8', to: '9.9.9', at: Date.now(), safariOk } }));
         try { process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM'); } catch (err) { /* gone */ }
         await sleep(400);
+        // The updater checks Safari answers with the doctor's own call: that must not use up the line.
+        if (safariOk) {
+          await new Promise((resolve) => {
+            const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'doctor'], { env: { ...env, CIS_APP: path.join(home, 'Nowhere.app'), CIS_DOCTOR_SKIP_CLAUDE: '1' }, stdio: 'ignore' });
+            proc.on('exit', resolve);
+          });
+        }
         const first = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
         const noteNow = (await rig.eval('/form.html', "(document.querySelector('claufari-marker') || {getAttribute(){return null}}).getAttribute('data-note')")).value;
         return { first, noteNow };
@@ -2150,6 +2157,14 @@ class Rig {
       check('... once only: gone from the pill after a few seconds and from later results', noteLater == null && !/Claufari was updated/.test(second.text) && stateAfter.justUpdated == null, `${noteLater} ${JSON.stringify(stateAfter)} ${second.text.slice(0, 80)}`);
       const n2 = await noteAfterUpdate(false);
       check('... and when Safari did not answer after the update, the pill says to reopen it', n2.noteNow === 'updated-reopen', String(n2.noteNow));
+      await sleep(5000);
+      // The installer stops the old bridge and open sessions start the new one at once, often
+      // before the updater has recorded the update: the bridge already running must pick it up.
+      fs.writeFileSync(path.join(home, 'update.json'), JSON.stringify({ justUpdated: { from: '9.9.6', to: '9.9.7', at: Date.now(), safariOk: true } }));
+      await sleep(3500);
+      const late = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+      const noteLate = (await rig.eval('/form.html', "(document.querySelector('claufari-marker') || {getAttribute(){return null}}).getAttribute('data-note')")).value;
+      check('... and a bridge that started before the update was recorded still says so, in the pill and the result', noteLate === 'updated' && /^Claufari was updated to 9\.9\.7\./.test(late.text), `${noteLate} ${late.text.slice(0, 80)}`);
       await sleep(5000);
     });
 

@@ -345,6 +345,7 @@ function onExtensionConnection(conn, req) {
     if (self && self.conn === conn) self.heard = Date.now();
 
     if (msg.type === 'updated-shown') {
+      pickUpUpdate();
       try { require('./lib/updates.js').writeState({ justUpdated: null }); } catch (e) { /* best effort */ }
       return;
     }
@@ -354,8 +355,9 @@ function onExtensionConnection(conn, req) {
       clearTimeout(p.timer);
       pending.delete(msg.id);
       // The first answer after updating itself tells the agent why tabs may have reloaded.
-      const notice = updateNotice;
-      updateNotice = null;
+      // A doctor's check (the updater runs one) leaves it for Claude's next call.
+      const notice = p.check ? null : updateNotice;
+      if (!p.check) updateNotice = null;
       sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: !!msg.ok, result: msg.result, error: msg.error, notice: notice || undefined });
     } else if (msg.type === 'approval-ask') {
       // The extension wants the person asked about a site. Preferably in the app's floating
@@ -661,7 +663,7 @@ async function onClientMessage(client, msg) {
     sendClient(client, { type: 'result', id: msg.id, ok: true, result: snapshot });
     return;
   }
-  if (msg.type === 'call') lastCommandAt = Date.now();
+  if (msg.type === 'call' && !msg.check) lastCommandAt = Date.now();
   if (msg.type === 'call' && PROFILE_TOOLS.has(msg.tool)) { await profileTool(client, msg); return; }
   if (msg.type === 'call') {
     const waitMs = Math.min(Number(msg.waitMs) || 0, 30000);
@@ -711,7 +713,7 @@ async function onClientMessage(client, msg) {
       const health = await probeCopy(copies.get(key));
       sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'timeout', cause: health, message: timeoutMessage(Math.round(timeoutMs / 1000), health) } });
     }, timeoutMs);
-    pending.set(id, { client, clientRequestId: msg.id, timer, copy: key });
+    pending.set(id, { client, clientRequestId: msg.id, timer, copy: key, check: !!msg.check });
     sendTo(copies.get(key), { type: 'request', id, client: client.id, tool: msg.tool, args: msg.args || {} });
   }
 }
@@ -801,7 +803,19 @@ const UPDATE_EVERY_MS = process.env.CIS_UPDATE_EVERY_MS != null ? Number(process
 const UPDATE_QUIET_MS = Number(process.env.CIS_UPDATE_QUIET_MS) || 5 * 60 * 1000;
 const LOCK_STALE_MS = 30 * 60 * 1000;
 let lastCommandAt = Date.now();
-let updateNotice = (() => { try { const j = require('./lib/updates.js').readState().justUpdated; return j && j.to ? `Claufari was updated to ${j.to}.` : null; } catch (e) { return null; } })();
+// The line for the agent's next result. The installer restarts the bridge before the updater
+// records the update, so update.json is watched as well as read at start; each update once.
+let updateNotice = null;
+let noticeFor = null;
+function pickUpUpdate() {
+  let j = null;
+  try { j = require('./lib/updates.js').readState().justUpdated; } catch (e) { j = null; }
+  if (!j || !j.to || j.at === noticeFor) return false;
+  noticeFor = j.at;
+  updateNotice = `Claufari was updated to ${String(j.to).slice(0, 20)}.`;
+  return true;
+}
+pickUpUpdate();
 let updateTarget = null;
 let updateBusy = false;
 
@@ -904,6 +918,9 @@ function start() {
       armIdleExit();
       maybeUpdate();
       setInterval(maybeUpdate, Math.min(60 * 1000, UPDATE_QUIET_MS));
+      fs.watchFile(path.join(P.home, 'update.json'), { interval: 1000 }, () => {
+        if (pickUpUpdate()) sendAll({ type: 'settings', settings: currentSettings() });
+      });
     });
   });
 }
