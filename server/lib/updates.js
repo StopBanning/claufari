@@ -85,8 +85,8 @@ async function folderState(src, tag) {
   // A shallow download (the one-line install used to clone with --depth 1) lacks the history
   // that tells "behind the release" from "ahead of it".
   if ((await git(src, ['rev-parse', '--is-shallow-repository'])).out.trim() === 'true') {
-    if ((await git(src, ['fetch', '--quiet', '--unshallow', '--tags', 'origin'], 120000)).code !== 0) return { ok: false, reason: 'could not be reached' };
-  } else if ((await git(src, ['fetch', '--quiet', '--tags', 'origin'], 120000)).code !== 0) {
+    if ((await git(src, ['fetch', '--quiet', '--unshallow', '--tags', '--force', 'origin'], 120000)).code !== 0) return { ok: false, reason: 'could not be reached' };
+  } else if ((await git(src, ['fetch', '--quiet', '--tags', '--force', 'origin'], 120000)).code !== 0) {
     return { ok: false, reason: 'could not be reached' };
   }
   if ((await git(src, ['merge-base', '--is-ancestor', 'HEAD', tag])).code !== 0) return { ok: false, reason: 'ahead of the release' };
