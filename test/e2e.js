@@ -1865,6 +1865,14 @@ class Rig {
       const s3 = auState();
       check('... and a build that hangs is stopped at the limit', Date.now() - hangStart < 8000 && s3.lastError && /took too long/.test(s3.lastError.message)
         && await headOf(auSrc) === await headOf(auSrc, 'v0.0.3^{commit}'), `${Date.now() - hangStart} ms ` + JSON.stringify(s3));
+      // A bridge started by the Claude desktop app has a bare PATH (no Homebrew, no nvm), and
+      // install.sh runs `node` by name: the build must still find the node the updater runs on.
+      fs.writeFileSync(path.join(work, 'scripts', 'install.sh'), '#!/bin/sh\nnode -e "console.log(\'stand-in found node\')" || exit 1\n', { mode: 0o755 });
+      await git(work, 'add', '-A');
+      await release('v0.0.6', 'seven\n');
+      await updater('0.0.3', { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' });
+      const s4 = auState();
+      check('... and the build finds node when the bridge was started with a bare PATH', s4.justUpdated && s4.justUpdated.to === '0.0.6' && /stand-in found node/.test(auLog()), JSON.stringify(s4) + auLog().slice(-300));
       const got3 = path.join(lab, 'got3');
       await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: { ...getEnv, CLAUFARI_REPO: 'file://' + origin, CLAUFARI_SRC: got3 } });
       check('the one-line installer no longer downloads a shallow copy', fs.existsSync(path.join(got3, '.git')) && (await git(got3, 'rev-parse', '--is-shallow-repository')).text.trim() === 'false', (await git(got3, 'rev-parse', '--is-shallow-repository')).text);
