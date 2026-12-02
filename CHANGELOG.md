@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **New tool: `emulate_media` shows a tab in dark or light mode, or as it prints, without changing the Mac.** Claude can check how a site looks in the other mode or what its print styles do. It rewrites the page's style rules for dark mode and printing, including ones nested in other rules and stylesheets from other sites (fetched by the extension when the page may not read them), and the page's own `matchMedia` checks and their change listeners see the same. Form controls follow on pages that support both modes. It stays on in that tab across page loads until set back with `colorScheme: "system"` and `media: "screen"`. Print view is the print styles, not the printed page breaks.
+
 ## 0.8.5 (2 Dec 2026)
 
 - **Claufari updates itself.** Once a day, while Claude uses Safari, the bridge looks for a newer release. When there is one, it waits until Claude has been quiet in Safari for 30 minutes, then builds and installs it; the pill at the bottom of Claude's tab says "Claufari updated to x.y.z" for a few seconds, and the next tool result says so too. A build that fails or hangs (10-minute limit) leaves the installed copy as it was and is tried again the next day; `claufari doctor` shows when it last checked and any failure. It never pops up a dialog: without Apple's command line tools it does nothing and says so, and a copy signed ad hoc (no Apple ID certificate) is left to `claufari update` by hand. A release whose code says another version is not installed. A folder someone is working in is never touched, and `"autoUpdate": false` in `config.json` turns it off. The installer asks to answer macOS's keychain question with Always Allow when it signs with a certificate, so later updates can sign by themselves.

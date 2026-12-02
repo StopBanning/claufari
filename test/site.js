@@ -746,6 +746,30 @@ const DEMO = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
   </aside>
 </main></body></html>`;
 
+// For emulate_media: rules for dark mode and print, nested and in a stylesheet from another
+// origin, and a page script that listens for the dark-mode setting changing. Served with a CSP
+// that forbids eval, as many real sites are.
+const mediaPage = (otherOrigin) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Media page</title>
+<style>
+:root{color-scheme:light dark}
+body{background:rgb(250,250,250);color:#000}
+#scheme::after{content:"light"}
+@media (prefers-color-scheme: dark){ body{background:rgb(20,20,20);color:#eee} #scheme::after{content:"dark"} }
+@media screen{ #kind::after{content:"screen"} }
+@media print{ #kind::after{content:"print"} .noprint{display:none} }
+@supports (display:grid){ @media (prefers-color-scheme: dark){ #nested::after{content:"nested-dark"} } }
+</style>
+<link rel="stylesheet" href="${otherOrigin}/print-link.css" media="print">
+<link rel="stylesheet" href="${otherOrigin}/inside.css">
+</head><body><h1>Media page</h1>
+<p id="scheme">Scheme: </p><p id="kind">Kind: </p><p id="nested">Nested: </p><p id="link">Link: </p><p id="inside">Inside: </p><p id="late">Late: </p>
+<p class="noprint">Not printed</p>
+<script src="/media.js"></script></body></html>`;
+const MEDIA_JS = `var dark = matchMedia('(prefers-color-scheme: dark)');
+var seen = [];
+dark.addEventListener('change', function (e) { seen.push(e.matches ? 'dark' : 'light'); document.documentElement.setAttribute('data-changes', seen.join(',')); });
+window.addLateRule = function () { var s = document.createElement('style'); s.textContent = '@media (prefers-color-scheme: dark){ #late::after{content:"late-dark"} }'; document.head.appendChild(s); };`;
+
 function start() {
   const hits = [];
   let innerOrigin = '';
@@ -790,6 +814,8 @@ function start() {
     if (url === '/pixel.png') { res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return res.end(PIXEL); }
     if (url === '/csp.html') return html(CSP, { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'" });
     if (url === '/csp.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(CSP_JS); }
+    if (url === '/media.html') return html(mediaPage(innerOrigin), { 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' " + innerOrigin });
+    if (url === '/media.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(MEDIA_JS); }
     if (url === '/demo.html') return html(DEMO);
     if (url === '/slow.html') return html(SLOW);
     if (url === '/api/slow') { setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true })); }, 900); return undefined; }
@@ -800,6 +826,9 @@ function start() {
     res.end('not found');
   });
   const inner = http.createServer((req, res) => {
+    const css = (body) => { res.writeHead(200, { 'content-type': 'text/css', 'cache-control': 'no-store' }); res.end(body); };
+    if (req.url === '/print-link.css') return css('#link::after{content:"print-link"}');
+    if (req.url === '/inside.css') return css('#inside::after{content:"screen-inside"} @media print{ #inside::after{content:"print-inside"} }');
     if (req.url.split('?')[0] === '/inner.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(INNER); }
     res.writeHead(404); res.end();
   });

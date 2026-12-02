@@ -212,7 +212,7 @@ class Rig {
       check('initialize carries instructions', typeof init.instructions === 'string' && init.instructions.length > 200);
       const list = (await mcp.rpc('tools/list', {})).result.tools.map((t) => t.name);
       const expected = ['tabs_context', 'tabs_create', 'tabs_close', 'navigate', 'computer', 'read_page', 'find', 'form_input', 'get_page_text', 'javascript_tool',
-        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'safari_status', 'wait_for', 'list_connected_browsers', 'select_browser', 'switch_browser'];
+        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'emulate_media', 'safari_status', 'wait_for', 'list_connected_browsers', 'select_browser', 'switch_browser'];
       check('tools/list has every tool', expected.every((n) => list.includes(n)), list.join(','));
       // The rig takes from under a second to several to start its extension on a busy Mac
       // (measured 0.5 to 5.8 s), and the extension, having found no bridge yet, retries every
@@ -499,6 +499,49 @@ class Rig {
       const lastRef = ((await mcp.tool('find', { tabId: longTab, query: 'Paragraph 59' })).text.match(/(ref_\d+)/) || [])[1];
       const part = lastRef ? await mcp.tool('get_page_text', { tabId: longTab, ref_id: lastRef }) : { text: 'no ref' };
       check('... and can read just one part of the page with ref_id', /Paragraph 59: the quick/.test(part.text) && !/Paragraph 58/.test(part.text), part.text);
+    });
+
+    await section('emulate media', async () => {
+      const created = await mcp.tool('tabs_create', { url: U('/media.html') });
+      const mt = Number(/Opened tab (\d+)/.exec(created.text)[1]);
+      const after = (id) => `getComputedStyle(document.getElementById('${id}'), '::after').content.replace(/"/g, '')`;
+      const look = async () => JSON.parse(await pageValue('/media.html', `JSON.stringify({
+        scheme: ${after('scheme')}, kind: ${after('kind')}, nested: ${after('nested')}, link: ${after('link')}, inside: ${after('inside')}, late: ${after('late')},
+        bg: getComputedStyle(document.body).backgroundColor, rootScheme: getComputedStyle(document.documentElement).colorScheme,
+        noprint: getComputedStyle(document.querySelector('.noprint')).display,
+        mmDark: matchMedia('(prefers-color-scheme: dark)').matches, mmPrint: matchMedia('print').matches,
+        changes: document.documentElement.getAttribute('data-changes') || '' })`));
+      const real = await look();
+      const wantDark = real.mmDark ? 'light' : 'dark'; // the opposite of what the Mac running the test shows
+      const flipped = await mcp.tool('emulate_media', { tabId: mt, colorScheme: wantDark });
+      let now = await look();
+      check('emulate_media flips the color scheme the page sees', !flipped.isError && now.scheme === wantDark && now.mmDark === (wantDark === 'dark') && now.scheme !== real.scheme, flipped.text + ' ' + JSON.stringify({ real, now }));
+      check('... reaches rules nested in other rules', now.nested === (wantDark === 'dark' ? 'nested-dark' : 'none'), JSON.stringify(now));
+      check('... tells the page\'s own listeners it changed', now.changes === wantDark, JSON.stringify(now));
+      check('... and form controls follow on a page that supports both', now.rootScheme === wantDark, JSON.stringify(now));
+      check('... and says what it did and how to undo it', /dark|light/.test(flipped.text) && /"system"/.test(flipped.text), flipped.text);
+      await pageValue('/media.html', 'addLateRule(); 1');
+      await sleep(300);
+      now = await look();
+      check('... styles the page adds later follow too', now.late === (wantDark === 'dark' ? 'late-dark' : 'none'), JSON.stringify(now));
+
+      const printed = await mcp.tool('emulate_media', { tabId: mt, media: 'print' });
+      now = await look();
+      check('emulate_media print turns on print styles and off screen ones', !printed.isError && now.kind === 'print' && now.noprint === 'none' && now.mmPrint && now.scheme === wantDark, printed.text + ' ' + JSON.stringify(now));
+      check('... including a print-only stylesheet from another site', now.link === 'print-link', JSON.stringify(now));
+      check('... and print rules inside a stylesheet from another site', now.inside === 'print-inside', JSON.stringify(now));
+
+      await mcp.tool('navigate', { tabId: mt, url: 'reload' });
+      await sleep(300);
+      now = await look();
+      check('emulation stays on after the page reloads', now.kind === 'print' && now.scheme === wantDark && now.inside === 'print-inside', JSON.stringify(now));
+
+      const back = await mcp.tool('emulate_media', { tabId: mt, colorScheme: 'system', media: 'screen' });
+      now = await look();
+      check('colorScheme "system" and media "screen" put it back', !back.isError && now.scheme === real.scheme && now.kind === 'screen' && now.inside === 'screen-inside' && now.link === 'none' && now.mmDark === real.mmDark && !now.mmPrint, back.text + ' ' + JSON.stringify(now));
+      const bad = await mcp.tool('emulate_media', { tabId: mt });
+      check('emulate_media with nothing to change says what it takes', bad.isError && /colorScheme|media/.test(bad.text), bad.text);
+      await mcp.tool('tabs_close', { tabId: mt });
     });
 
     await section('strict CSP page', async () => {

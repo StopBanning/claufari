@@ -193,6 +193,19 @@ const TOOLS = [
     },
   },
   {
+    name: 'emulate_media',
+    description: 'Show a tab as if Safari were in dark or light mode, or as it prints (print styles), without changing anything on the Mac. Stays on in that tab across page loads until set back with colorScheme "system" and media "screen". Give at least one of the two. Pages that read the setting while loading may need a reload; it changes styles, not the printed page breaks.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId,
+        colorScheme: { type: 'string', enum: ['dark', 'light', 'system'], description: '"system" follows the Mac again.' },
+        media: { type: 'string', enum: ['print', 'screen'], description: '"print" applies the page\'s print styles; "screen" is normal.' },
+      },
+      required: ['tabId'],
+    },
+  },
+  {
     name: 'file_upload',
     description: 'Give files to a file input (by ref) without opening the picker, or drop them on an element that accepts drops. Pass absolute paths on this Mac; they are read locally and handed to the page. 20 MB in total.',
     inputSchema: {
