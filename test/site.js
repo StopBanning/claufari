@@ -131,11 +131,11 @@ const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
   customElements.define('search-box', class extends HTMLElement {
     connectedCallback() {
       const r = this.attachShadow({ mode: 'open' });
-      r.innerHTML = '<input type="search" aria-label="Search the docs"><ul></ul>';
+      r.innerHTML = '<input type="search" aria-label="Search the docs"><ul role="listbox" aria-label="Suggestions"></ul>';
       const ul = r.querySelector('ul');
       r.querySelector('input').addEventListener('input', (e) => {
         const q = e.target.value;
-        setTimeout(() => { ul.innerHTML = ''; for (const w of ['flatten()', 'flatMap()']) if (q && w.startsWith(q)) { const li = document.createElement('li'); li.innerHTML = '<a href="#' + w + '">' + w + ' reference</a>'; ul.append(li); } }, 0);
+        setTimeout(() => { ul.innerHTML = ''; for (const w of ['flatten()', 'flatMap()']) if (q && w.startsWith(q)) { const li = document.createElement('li'); li.setAttribute('role', 'option'); li.innerHTML = '<a href="#' + w + '">' + w + ' reference</a>'; ul.append(li); } }, 0);
       });
     }
   });

@@ -1205,10 +1205,11 @@
     return { el, x: x - ox, y: y - oy, topX: x, topY: y };
   }
 
+  const nameFor = (el) => ariaName(el) || controlName(el) || fallbackName(el) || clip(collapse(el.innerText || el.textContent || ''), 60);
   function describe(el) {
     if (!el || el.nodeType !== 1) return 'the page';
     const role = roleOf(el) || el.localName;
-    const name = ariaName(el) || controlName(el) || fallbackName(el) || clip(collapse(el.innerText || el.textContent || ''), 60);
+    const name = nameFor(el);
     if (role !== 'generic') return name ? `${role} ${quote(clip(name, 60))}` : `${role} <${el.localName}>`;
     const id = el.id ? '#' + el.id : '';
     return name ? `<${el.localName}${id}> ${quote(clip(name, 60))}` : `<${el.localName}${id}>`;
@@ -3128,8 +3129,11 @@
     for (const n of tops) {
       const el = n.nodeType === 1 ? n : n.parentElement;
       if (quiet(el)) continue;
-      const controls = n.nodeType === 1 ? [n].concat(Array.from(n.querySelectorAll('*'))).filter((c) => INTERACTIVE_ROLES.has(roleOf(c))) : [];
-      for (const c of controls) addedControls.add(describe(c));
+      const all = n.nodeType === 1 ? [n].concat(Array.from(n.querySelectorAll('*'))).filter((c) => INTERACTIVE_ROLES.has(roleOf(c))) : [];
+      // An option wrapping a link of the same name (MDN's search suggestions) is one thing: the inner one is listed.
+      const names = new Map(all.map((c) => [c, nameFor(c)]));
+      const controls = all.filter((c) => !names.get(c) || !all.some((o) => o !== c && c.contains(o) && names.get(o) === names.get(c)));
+      for (const c of all) addedControls.add(describe(c));
       const plain = plainText(n);
       if (plain.length < 2 || removedText.has(plain)) continue; // nothing to say, or drawn again unchanged
       // New controls come with references; their names are not repeated as new text.
