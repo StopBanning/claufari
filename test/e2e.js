@@ -1890,6 +1890,19 @@ class Rig {
       await updater('0.0.6');
       const s6 = auState();
       check('... while one whose version matches its tag installs', s6.justUpdated && s6.justUpdated.to === '0.0.8' && !s6.skipped, JSON.stringify(s6));
+      // The real install.sh, with a stand-in build that produces a broken (unsigned) app: the
+      // app already installed must still be there afterwards, untouched.
+      const instRoot = path.join(lab, 'inst');
+      fs.mkdirSync(path.join(instRoot, 'scripts'), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, 'scripts', 'install.sh'), path.join(instRoot, 'scripts', 'install.sh'));
+      fs.writeFileSync(path.join(instRoot, 'scripts', 'setup.js'), '');
+      fs.writeFileSync(path.join(instRoot, 'scripts', 'build-app.sh'), '#!/bin/sh\nmkdir -p "$1/Claufari.app/Contents"\necho broken > "$1/Claufari.app/Contents/Info.plist"\n', { mode: 0o755 });
+      const instDest = path.join(lab, 'inst-apps');
+      fs.mkdirSync(path.join(instDest, 'Claufari.app', 'Contents'), { recursive: true });
+      fs.writeFileSync(path.join(instDest, 'Claufari.app', 'Contents', 'old.txt'), 'the working copy\n');
+      const instRun = await run('/bin/bash', [path.join(instRoot, 'scripts', 'install.sh')], { env: { ...process.env, SKIP_REGISTER: '1', DEST: instDest, BUILD_DIR: path.join(instRoot, 'build'), BIN_DIR: path.join(lab, 'inst-bin'), CIS_HOME: path.join(lab, 'inst-home') } });
+      const leftovers = fs.readdirSync(instDest).filter((n) => n !== 'Claufari.app');
+      check('install.sh whose new app fails its check leaves the installed app as it was', instRun.code !== 0 && fs.existsSync(path.join(instDest, 'Claufari.app', 'Contents', 'old.txt')) && leftovers.length === 0, `code ${instRun.code}, leftovers ${leftovers} ` + instRun.text.slice(-300));
       const got3 = path.join(lab, 'got3');
       await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: { ...getEnv, CLAUFARI_REPO: 'file://' + origin, CLAUFARI_SRC: got3 } });
       check('the one-line installer no longer downloads a shallow copy', fs.existsSync(path.join(got3, '.git')) && (await git(got3, 'rev-parse', '--is-shallow-repository')).text.trim() === 'false', (await git(got3, 'rev-parse', '--is-shallow-repository')).text);
