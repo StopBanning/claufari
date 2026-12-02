@@ -1873,6 +1873,23 @@ class Rig {
       await updater('0.0.3', { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' });
       const s4 = auState();
       check('... and the build finds node when the bridge was started with a bare PATH', s4.justUpdated && s4.justUpdated.to === '0.0.6' && /stand-in found node/.test(auLog()), JSON.stringify(s4) + auLog().slice(-300));
+      // A release tagged without its version bump would install, still say the old version,
+      // and update again every day: it is left alone instead.
+      fs.mkdirSync(path.join(work, 'server', 'lib'), { recursive: true });
+      fs.writeFileSync(path.join(work, 'scripts', 'install.sh'), '#!/bin/sh\necho "stand-in install ran"\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(work, 'server', 'lib', 'config.js'), "const VERSION = '0.0.6';\n");
+      await git(work, 'add', '-A');
+      await release('v0.0.7', 'eight\n');
+      const beforeBad = await headOf(auSrc);
+      await updater('0.0.6');
+      const s5 = auState();
+      check('... and a release whose code says another version is left alone, not installed', await headOf(auSrc) === beforeBad && /says it is 0\.0\.6/.test(String(s5.skipped)) && s5.justUpdated.to === '0.0.6', JSON.stringify(s5));
+      fs.writeFileSync(path.join(work, 'server', 'lib', 'config.js'), "const VERSION = '0.0.8';\n");
+      await git(work, 'add', '-A');
+      await release('v0.0.8', 'nine\n');
+      await updater('0.0.6');
+      const s6 = auState();
+      check('... while one whose version matches its tag installs', s6.justUpdated && s6.justUpdated.to === '0.0.8' && !s6.skipped, JSON.stringify(s6));
       const got3 = path.join(lab, 'got3');
       await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: { ...getEnv, CLAUFARI_REPO: 'file://' + origin, CLAUFARI_SRC: got3 } });
       check('the one-line installer no longer downloads a shallow copy', fs.existsSync(path.join(got3, '.git')) && (await git(got3, 'rev-parse', '--is-shallow-repository')).text.trim() === 'false', (await git(got3, 'rev-parse', '--is-shallow-repository')).text);
