@@ -163,7 +163,30 @@ function sh(cmd, args, options) {
 // claufari update: move the folder this copy was built from to the newest release, then
 // build and install it. A folder someone is working in (changes of its own, another branch,
 // or commits that are not in the release) is left alone.
+// One update at a time: the bridge's automatic update and this one share update.lock.
 async function update() {
+  const { paths: where } = require('./lib/config.js');
+  const lockFile = path.join(where().home, 'update.lock');
+  try {
+    const held = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+    if (held.pid !== process.pid && Date.now() - held.at < 30 * 60 * 1000) {
+      let alive = true;
+      try { process.kill(held.pid, 0); } catch (e) { alive = false; }
+      if (alive) { console.log('An update is already running (Claufari started it by itself). Try again in a few minutes.'); return 1; }
+    }
+  } catch (e) { /* no lock */ }
+  try { fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, at: Date.now() })); } catch (e) { /* settings folder missing: updateNow says so */ }
+  try {
+    const code = await updateNow();
+    // Installed (or already current) by hand: an earlier automatic failure no longer applies.
+    if (code === 0) { try { require('./lib/updates.js').writeState({ lastError: null }); } catch (e) { /* best effort */ } }
+    return code;
+  } finally {
+    try { if (JSON.parse(fs.readFileSync(lockFile, 'utf8')).pid === process.pid) fs.unlinkSync(lockFile); } catch (e) { /* gone */ }
+  }
+}
+
+async function updateNow() {
   const { paths: where } = require('./lib/config.js');
   let src = '';
   try { src = fs.readFileSync(path.join(where().home, 'source'), 'utf8').trim(); } catch (e) { src = ''; }
