@@ -29,10 +29,23 @@ if [ -t 1 ]; then echo "If macOS asks to use your keychain, choose Always Allow,
 "$ROOT/scripts/build-app.sh" "$BUILD_DIR"
 
 mkdir -p "$DEST"
-# Replace in place so Safari keeps seeing the same app at the same path.
-rm -rf "$DEST/$APP_NAME"
-/usr/bin/ditto "$BUILD_DIR/$APP_NAME" "$DEST/$APP_NAME"
-codesign --verify --strict --deep "$DEST/$APP_NAME"
+# Copy and check the new app beside the old one, then swap it in at the same path (so Safari
+# keeps seeing the same app). If the copy or the check fails, the installed app stays as it was.
+NEW="$DEST/.$APP_NAME.new"
+OLD="$DEST/.$APP_NAME.old"
+rm -rf "$NEW" "$OLD"
+if ! /usr/bin/ditto "$BUILD_DIR/$APP_NAME" "$NEW" || ! codesign --verify --strict --deep "$NEW"; then
+  rm -rf "$NEW"
+  echo "error: the new copy did not pass its check; the installed app was left as it was." >&2
+  exit 1
+fi
+if [ -e "$DEST/$APP_NAME" ]; then mv "$DEST/$APP_NAME" "$OLD"; fi
+if ! mv "$NEW" "$DEST/$APP_NAME"; then
+  if [ -e "$OLD" ]; then mv "$OLD" "$DEST/$APP_NAME"; fi
+  echo "error: the new copy could not be put in place; the installed app was left as it was." >&2
+  exit 1
+fi
+rm -rf "$OLD"
 
 if [ -z "${SKIP_REGISTER:-}" ]; then
   LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
