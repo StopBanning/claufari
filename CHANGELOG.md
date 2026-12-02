@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.4 (1 Dec 2026)
 
 - **The early start for pages loaded during an action no longer goes missing.** Switching it off five seconds after an action could overlap with the next action switching it on, and leave it marked on with nothing registered, so new pages lost it until the next quiet spell. The two now run one after the other, and `safari_status` with `trace` records each.
 - **An option wrapping a link is listed once in what changed.** MDN's search suggestions are options that each hold a link of the same name, so every suggestion showed twice under "New:" and once more as new text. The inner one is listed, as `find` already does.
