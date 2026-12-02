@@ -2764,7 +2764,24 @@
     overlay.shown = true;
     const stopped = !!(p && p.stopped);
     overlay.root.className = stopped ? 'stopped' : '';
-    overlay.label.textContent = stopped ? 'Claude is stopped (resume from the toolbar button)' : (p && p.label) || 'Claude is using this tab';
+    const normal = stopped ? 'Claude is stopped (resume from the toolbar button)' : (p && p.label) || 'Claude is using this tab';
+    overlay.lastLabel = normal;
+    // A note (Claufari just updated itself) stands in for the label for a few seconds; the
+    // marker is shown again on every step meanwhile, which leaves the note in place.
+    if (!stopped && p && p.note) {
+      const token = (overlay.noteToken || 0) + 1;
+      overlay.noteToken = token;
+      overlay.label.textContent = String(p.note).slice(0, 140);
+      overlay.host.setAttribute('data-note', String(p.noteKind || 'note').slice(0, 30));
+      setTimeout(() => {
+        if (overlay.noteToken !== token || !overlay.host) return;
+        overlay.label.textContent = overlay.lastLabel || 'Claude is using this tab';
+        overlay.host.removeAttribute('data-note');
+      }, 4000);
+    } else if (stopped || !overlay.host.hasAttribute('data-note')) {
+      if (stopped) overlay.host.removeAttribute('data-note');
+      overlay.label.textContent = normal;
+    }
     overlay.stop.style.display = stopped ? 'none' : '';
     return { shown: true };
   }

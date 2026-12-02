@@ -2107,6 +2107,28 @@ class Rig {
       } finally {
         for (const lab of labs) for (const proc of lab.procs) { try { proc.kill(); } catch (err) { /* gone */ } }
       }
+
+      // After an update, through the real extension: a line in the pill and in the next result, once.
+      const noteAfterUpdate = async (safariOk) => {
+        fs.writeFileSync(path.join(home, 'update.json'), JSON.stringify({ justUpdated: { from: '9.9.8', to: '9.9.9', at: Date.now(), safariOk } }));
+        try { process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM'); } catch (err) { /* gone */ }
+        await sleep(400);
+        const first = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
+        const noteNow = (await rig.eval('/form.html', "(document.querySelector('claufari-marker') || {getAttribute(){return null}}).getAttribute('data-note')")).value;
+        return { first, noteNow };
+      };
+      const n1 = await noteAfterUpdate(true);
+      check('after an update, the next action\'s pill says so', n1.noteNow === 'updated', String(n1.noteNow));
+      check('... and the next tool result says it once', /^Claufari was updated to 9\.9\.9\./.test(n1.first.text), n1.first.text.slice(0, 200));
+      await sleep(5000);
+      const second = await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });
+      const noteLater = (await rig.eval('/form.html', "(document.querySelector('claufari-marker') || {getAttribute(){return null}}).getAttribute('data-note')")).value;
+      let stateAfter = {};
+      try { stateAfter = JSON.parse(fs.readFileSync(path.join(home, 'update.json'), 'utf8')); } catch (err) { stateAfter = {}; }
+      check('... once only: gone from the pill after a few seconds and from later results', noteLater == null && !/Claufari was updated/.test(second.text) && stateAfter.justUpdated == null, `${noteLater} ${JSON.stringify(stateAfter)} ${second.text.slice(0, 80)}`);
+      const n2 = await noteAfterUpdate(false);
+      check('... and when Safari did not answer after the update, the pill says to reopen it', n2.noteNow === 'updated-reopen', String(n2.noteNow));
+      await sleep(5000);
     });
 
     await section('nothing is left behind', async () => {
