@@ -1813,6 +1813,40 @@ class Rig {
       const upOffline = await up();
       check('... and without network says so and changes nothing', upOffline.code === 1 && /could not be reached/.test(upOffline.text) && !/stand-in install ran/.test(upOffline.text), upOffline.text);
 
+      // The updater, which the bridge starts at a quiet moment: one update, recorded in update.json.
+      const auHome = path.join(lab, 'au-home');
+      fs.mkdirSync(auHome);
+      const auSrc = path.join(lab, 'au-src');
+      await run('git', ['clone', '-q', '--branch', 'v0.0.1', origin, auSrc]);
+      await git(auSrc, 'checkout', '-q', '-B', 'main');
+      fs.writeFileSync(path.join(auHome, 'source'), auSrc + '\n');
+      const updater = (version, extra) => run(process.execPath, [path.join(ROOT, 'server', 'updater.js')], { env: { ...process.env, CIS_HOME: auHome, CIS_VERSION_OVERRIDE: version, CIS_UPDATE_NO_VERIFY: '1', ...extra } });
+      const auState = () => { try { return JSON.parse(fs.readFileSync(path.join(auHome, 'update.json'), 'utf8')); } catch (e) { return {}; } };
+      const auLog = () => { try { return fs.readFileSync(path.join(auHome, 'update.log'), 'utf8'); } catch (e) { return ''; } };
+      const headOf = async (dir, ref) => (await git(dir, 'rev-parse', ref || 'HEAD')).text.trim();
+      await updater('0.0.1');
+      const s1 = auState();
+      check('the updater installs the newest release and records it', s1.justUpdated && s1.justUpdated.to === '0.0.3' && /stand-in install ran/.test(auLog())
+        && await headOf(auSrc) === await headOf(auSrc, 'v0.0.3^{commit}') && (await git(auSrc, 'rev-parse', '--abbrev-ref', 'HEAD')).text.trim() === 'main', JSON.stringify(s1) + auLog());
+      fs.writeFileSync(path.join(work, 'scripts', 'install.sh'), '#!/bin/sh\necho "stand-in build broke"\nexit 1\n', { mode: 0o755 });
+      await git(work, 'add', '-A');
+      await release('v0.0.4', 'five\n');
+      await updater('0.0.3');
+      const s2 = auState();
+      check('... and when the build fails, main goes back and the failure is recorded', await headOf(auSrc) === await headOf(auSrc, 'v0.0.3^{commit}')
+        && s2.lastError && /stand-in build broke/.test(s2.lastError.message) && s2.justUpdated && s2.justUpdated.to === '0.0.3', JSON.stringify(s2));
+      fs.writeFileSync(path.join(work, 'scripts', 'install.sh'), '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+      await git(work, 'add', '-A');
+      await release('v0.0.5', 'six\n');
+      const hangStart = Date.now();
+      await updater('0.0.3', { CIS_UPDATE_BUILD_MS: '1500' });
+      const s3 = auState();
+      check('... and a build that hangs is stopped at the limit', Date.now() - hangStart < 8000 && s3.lastError && /took too long/.test(s3.lastError.message)
+        && await headOf(auSrc) === await headOf(auSrc, 'v0.0.3^{commit}'), `${Date.now() - hangStart} ms ` + JSON.stringify(s3));
+      const got3 = path.join(lab, 'got3');
+      await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: { ...getEnv, CLAUFARI_REPO: 'file://' + origin, CLAUFARI_SRC: got3 } });
+      check('the one-line installer no longer downloads a shallow copy', fs.existsSync(path.join(got3, '.git')) && (await git(got3, 'rev-parse', '--is-shallow-repository')).text.trim() === 'false', (await git(got3, 'rev-parse', '--is-shallow-repository')).text);
+
       // The bundle for the Claude desktop app: a launcher that starts the installed app's
       // server, or says how to install Claufari when it is not there.
       const talk = (envFor, calls) => new Promise((resolve) => {

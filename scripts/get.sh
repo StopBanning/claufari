@@ -57,7 +57,7 @@ main() {
     exit 1
   else
     say "Downloading Claufari to $src"
-    git clone --quiet --depth 1 "$repo" "$src"
+    git clone --quiet "$repo" "$src"
   fi
 
   say "Building and installing (under a minute)"
