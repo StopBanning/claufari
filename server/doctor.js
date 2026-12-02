@@ -158,6 +158,18 @@ async function diagnose() {
     }
   }
 
+  // 8b. Updating by itself (docs/design/auto-update.md)
+  {
+    const U = require('./lib/updates.js');
+    const st = U.readState();
+    const cfg = readConfig() || {};
+    const when = (t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    if (cfg.autoUpdate === false) add(true, 'Updates by itself: off (autoUpdate is false in config.json); claufari update installs the newest release by hand');
+    else if (st.lastError && st.lastError.message) add('warn', `Updates by itself: the last update failed on ${when(st.lastError.at)}: ${String(st.lastError.message).slice(0, 160)}`, 'It tries again the next day while Claude uses Safari. To see the whole build output, run: claufari update');
+    else if (st.skipped) add(true, `Updates by itself: on, but this copy is left alone (${st.skipped})`);
+    else add(true, `Updates by itself: on, last checked ${st.checkedAt ? when(st.checkedAt) : 'not yet'}`);
+  }
+
   // 9. Registration with Claude Code
   if (!process.env.CIS_DOCTOR_SKIP_CLAUDE) {
     const reg = await run('claude', ['mcp', 'get', 'claufari'], 20000);
