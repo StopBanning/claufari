@@ -523,6 +523,11 @@ class Rig {
       await mcp.tool('navigate', { tabId: longTab, url: U('/components.html') });
       const page = await mcp.tool('read_page', { tabId: longTab });
       check('read_page looks into shadow roots', /button "Shadow button" \[ref_\d+\]/.test(page.text) && /text "Inside the shadow root"/.test(page.text), page.text);
+      await mcp.tool('navigate', { tabId: longTab, url: U('/docs.html') });
+      const docs = (await mcp.tool('get_page_text', { tabId: longTab })).text;
+      check('get_page_text puts text from shadow roots where it stands (code examples)',
+        /Syntax\n+flatten\(\)\nflatten\(depth\)\n+Examples\n+Nested lists become one list:\n+const a = \[1, \[2, 3\]\];\nconsole\.log\(a\.flatten\(\)\);\n+The end of the examples/.test(docs) && !/never shown|color: teal/.test(docs), docs);
+      await mcp.tool('navigate', { tabId: longTab, url: U('/components.html') });
       check('read_page looks into same-origin frames', /iframe "Inner frame" \[ref_\d+\]/.test(page.text) && /\n\s+button "Frame button" \[ref_\d+\]/.test(page.text), page.text);
       await mcp.tool('computer', { action: 'left_click', tabId: longTab, ref: await findRef(longTab, 'shadow button') });
       const frameBtn = await mcp.tool('find', { tabId: longTab, query: 'frame button' });

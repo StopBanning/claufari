@@ -99,6 +99,22 @@ const COMPONENTS = `${head('Components')}<body><h1>Components</h1>
   document.getElementById('keys').addEventListener('keydown', function (e) { note('key ' + e.key + ' code=' + e.code + ' keyCode=' + e.keyCode + ' meta=' + e.metaKey + ' shift=' + e.shiftKey); });
 </script></body></html>`;
 
+const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
+<p>A long introduction so that the main region is what get_page_text reads. It goes on for a while, describing what the method does, why anyone would want it, and the many ways it can be called in ordinary code.</p>
+<nav><p>In this article</p><ul><li>Syntax</li><li>Examples</li></ul></nav>
+<h2>Syntax</h2>
+<code-sample data-code="flatten()|flatten(depth)"></code-sample>
+<h2>Examples</h2>
+<p>Nested lists become one list:</p>
+<code-sample data-code="const a = [1, [2, 3]];|console.log(a.flatten());"></code-sample>
+<p>The end of the examples, with enough text after them to be sure nothing is cut or moved out of place in what get_page_text gives back.</p>
+<hidden-sample style="display:none" data-code="never shown"></hidden-sample>
+</main>
+<script>
+  for (const name of ['code-sample', 'hidden-sample']) customElements.define(name, class extends HTMLElement {
+    connectedCallback() { const r = this.attachShadow({ mode: 'open' }); const pre = document.createElement('pre'); pre.textContent = this.dataset.code.split('|').join(String.fromCharCode(10)); r.append(Object.assign(document.createElement('style'), { textContent: 'pre { color: teal }' }), pre); }
+  });
+</script></body></html>`;
 const FRAME = `${head('Frame')}<body style="margin:8px"><p>Text inside the frame</p><button id="fb" type="button">Frame button</button>
 <script>document.getElementById('fb').addEventListener('click', function () { parent.document.getElementById('out').textContent += 'frame clicked\\n'; });</script></body></html>`;
 
@@ -701,6 +717,7 @@ function start() {
     if (url === '/form.html') return html(FORM);
     if (url === '/long.html') return html(LONG);
     if (url === '/components.html') return html(COMPONENTS);
+    if (url === '/docs.html') return html(DOCS);
     if (url === '/frame.html') return html(FRAME);
     if (url === '/submitted.html') return html(SUBMITTED);
     if (url === '/alive.html') return html(ALIVE);

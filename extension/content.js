@@ -1040,6 +1040,59 @@
     return text;
   }
 
+  // Web components keep their text in shadow roots, which innerText skips: MDN's code examples
+  // read as nothing. Each element whose text lives only in its shadow root gets that text put
+  // back where it stands, after the light text just before it (found again in `text`, moving
+  // forward from the last one put back), or at the end when that text cannot be found.
+  function shadowRootText(sr) {
+    return Array.from(sr.children).filter((c) => !SKIP_TAGS.has(c.localName) && isShown(c)).map((c) => c.innerText || '').join('\n');
+  }
+  function withShadowText(text, root, depth) {
+    if (depth > 3) return text;
+    const hosts = [];
+    const all = root.querySelectorAll('*');
+    for (let i = 0; i < all.length && i < 30000 && hosts.length < 60; i++) {
+      const el = all[i];
+      if (!el.localName.includes('-') || !shadowOf(el)) continue;
+      if (hosts.length && hosts[hosts.length - 1].contains(el)) continue;
+      if (collapse(el.innerText || '') || !isShown(el)) continue;
+      hosts.push(el);
+    }
+    if (!hosts.length) return text;
+    let cursor = 0;
+    let prev = null;
+    const tail = [];
+    for (const host of hosts) {
+      const sr = shadowOf(host);
+      const inner = collapseLines(withShadowText(shadowRootText(sr), sr, depth + 1));
+      if (inner.length < 2) { prev = host; continue; }
+      // The light text just before this element, back to the one before it.
+      let before = '';
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      walk.currentNode = host;
+      for (let n = walk.previousNode(); n && before.length < 60; n = walk.previousNode()) {
+        if (prev && (n.compareDocumentPosition(prev) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+        const parent = n.parentElement;
+        if (!parent || SKIP_TAGS.has(parent.localName) || !collapse(n.nodeValue) || !isShown(parent)) continue;
+        before = collapse(n.nodeValue) + ' ' + before;
+      }
+      prev = host;
+      const words = collapse(before).split(' ').filter(Boolean).slice(-8);
+      let at = words.length ? -1 : cursor;
+      for (const take of [words.length, 2]) {
+        if (at >= 0 || !take) break;
+        const re = new RegExp(words.slice(-take).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'ig');
+        re.lastIndex = cursor;
+        const m = re.exec(text);
+        if (m) at = m.index + m[0].length;
+      }
+      if (at < 0) { tail.push(inner); continue; }
+      text = text.slice(0, at) + '\n' + inner + '\n' + text.slice(at);
+      cursor = at + inner.length + 2;
+    }
+    return tail.length ? text + '\n\n' + tail.join('\n\n') : text;
+  }
+
   function pageText(params) {
     const p = params || {};
     const maxChars = Math.max(500, Math.min(Number(p.maxChars) || 50000, 1000000));
@@ -1061,6 +1114,7 @@
     }
     const within = source === 'body' ? body : best;
     text = withoutParked(text, within);
+    text = withShadowText(text, within, 0);
     // innerText leaves out what a text box holds. A long one is often the page's content itself:
     // GitHub shows a file's code through one, its drawn lines being hidden from reading.
     // Only boxes that show the page's own text (read-only, or still holding what the page loaded with):
