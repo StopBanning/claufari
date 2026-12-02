@@ -1,6 +1,6 @@
 # Updating by itself
 
-Status: built (PRs 95-99), 2 Dec 2026. The plan is `auto-update-build-plan.md`.
+Status: built (PRs 95-109), 2 Dec 2026. The plan is `auto-update-build-plan.md`.
 
 ## Why
 
@@ -11,7 +11,7 @@ doing anything, and say so in one line afterwards.
 ## What it does, as a person sees it
 
 Nothing, most days. On a day a new release is out and Claude uses Safari, Claufari updates itself the next time
-Claude has been quiet for about five minutes. The next time Claude acts in Safari, the pill at the bottom of the
+Claude has been quiet in Safari for 30 minutes. The next time Claude acts in Safari, the pill at the bottom of the
 tab reads, for a few seconds:
 
     Claufari updated to 0.8.5
@@ -51,7 +51,7 @@ Then it goes back to "Claude is using this tab". There is nothing to click and n
 
 - **A. The bridge checks, and updates at a quiet moment (picked).** The bridge (`server/hub.js`) runs exactly
   when Claude uses Safari. Once a day it looks for a newer release; when there is one, it waits until no command
-  has come for five minutes, starts the updater and steps aside. Only this one picks its moment.
+  has come for 30 minutes, starts the updater and steps aside. Only this one picks its moment.
 - **B. Check when a Claude session starts.** Simpler, but the update lands as someone begins a task: a minute's
   wait and a possible Safari restart at the worst time.
 - **C. The Safari extension checks.** It can see a new release but cannot build or install, so it would hand off
@@ -73,7 +73,8 @@ Then it goes back to "Claude is using this tab". There is nothing to click and n
 
 ### 2. A quiet moment (in the bridge)
 
-- Quiet = no tool command from any Claude session for five minutes, and none in flight.
+- Quiet = no tool command from any Claude session for 30 minutes, and none in flight (five at first; changed
+  2 Dec 2026, the maintainer: five minutes can fall inside a task while Claude waits for an answer).
 - Checked every minute once a target is known. A command arriving resets the wait.
 - When quiet: write a lock (`<settings>/update.lock` with the pid; a lock older than 30 minutes is stale), start
   the updater detached, and keep serving until the installer stops the bridge (as `install.sh` already does).
@@ -122,6 +123,16 @@ Not verified on a fresh Mac: whether a build started from the bridge, with no te
 "Always Allow" was never chosen. The updater must not wait on it: the build runs with a 10-minute limit and is
 recorded as failed if it hits it.
 
+## Safeguards added after the pre-release review (2 Dec 2026)
+
+- The build runs with the updater's own node first on PATH (a bridge started by the Claude desktop app has a bare PATH).
+- A release whose `server/lib/config.js` says another version is left alone (it would be installed again every day).
+- `install.sh` copies and checks the new app beside the old one, then swaps it in.
+- No dialogs: without Apple's command line tools (git is then a shim that shows Apple's install dialog) nothing
+  runs; git runs with `GIT_TERMINAL_PROMPT=0`.
+- A copy signed ad hoc is not updated by itself: it runs only while Safari allows unsigned extensions.
+- `claufari update` shares `update.lock`; tags are fetched with `--force`; the one-line install uses release tags.
+
 ## Tests
 
 - Rig e2e, with a local bare repository standing in for GitHub (tags `v0.0.1`, `v0.0.2`) and `SKIP_REGISTER=1`
@@ -141,7 +152,7 @@ recorded as failed if it hits it.
   updater runs `git fetch --unshallow` (or `--deepen`) once before its first check, and `get.sh` stops cloning
   shallow.
 - No network: the check is skipped quietly and counts as not done, so it runs again within the hour.
-- Five quiet minutes, a 24-hour check interval and a 10-minute build limit are starting numbers, set in one place.
+- 30 quiet minutes, a 24-hour check interval and a 10-minute build limit are set in one place each.
 
 ## Left to the builder
 

@@ -2161,6 +2161,14 @@ class Rig {
         check('... and does not update to the same release again', marks(a) === 1, `${marks(a)} installs`);
         ca.close();
 
+        // Without the test setting, the wait is 30 quiet minutes (decided 2 Dec 2026: five
+        // minutes can fall inside a task, while Claude waits for an answer).
+        const g = await makeLab();
+        startHub(g, { CIS_UPDATE_QUIET_MS: '' });
+        const gLog = () => { try { return fs.readFileSync(path.join(g.home, 'hub.log'), 'utf8'); } catch (e) { return ''; } };
+        await waitFor(() => /a newer release is out/.test(gLog()), 6000);
+        check('... and by default it waits for 30 quiet minutes', /a newer release is out.*"quietMinutes":30/.test(gLog()) && marks(g) === 0, gLog().split('\n').filter((l) => /newer release/.test(l)).join(' '));
+
         const b = await makeLab();
         startHub(b);
         const cb = await connect(b);
