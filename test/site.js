@@ -111,6 +111,7 @@ const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
 <code-sample data-code="const a = [1, [2, 3]];|console.log(a.flatten());"></code-sample>
 <p>The end of the examples, with enough text after them to be sure nothing is cut or moved out of place in what get_page_text gives back.</p>
 <hidden-sample style="display:none" data-code="never shown"></hidden-sample>
+<search-box></search-box>
 <div><input type="search" id="light-search" aria-label="Search the plain docs"><ul id="light-list"></ul></div>
 </main>
 <script>
@@ -126,6 +127,17 @@ const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
   document.getElementById('light-search').addEventListener('input', (e) => {
     const ul = document.getElementById('light-list'); const q = e.target.value;
     ul.innerHTML = ''; for (const w of ['fold()', 'forEach()']) if (q && w.startsWith(q)) { const li = document.createElement('li'); li.innerHTML = '<a href="#' + w + '">' + w + ' page</a>'; ul.append(li); }
+  });
+  customElements.define('search-box', class extends HTMLElement {
+    connectedCallback() {
+      const r = this.attachShadow({ mode: 'open' });
+      r.innerHTML = '<input type="search" aria-label="Search the docs"><ul></ul>';
+      const ul = r.querySelector('ul');
+      r.querySelector('input').addEventListener('input', (e) => {
+        const q = e.target.value;
+        setTimeout(() => { ul.innerHTML = ''; for (const w of ['flatten()', 'flatMap()']) if (q && w.startsWith(q)) { const li = document.createElement('li'); li.innerHTML = '<a href="#' + w + '">' + w + ' reference</a>'; ul.append(li); } }, 0);
+      });
+    }
   });
   customElements.define('empty-ad', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).append(Object.assign(document.createElement('div'), { style: 'width:10px;height:10px' })); } });
 </script></body></html>`;

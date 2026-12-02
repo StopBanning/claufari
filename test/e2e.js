@@ -530,6 +530,9 @@ class Rig {
       await mcp.tool('computer', { action: 'left_click', tabId: longTab, target: 'search the plain docs' });
       const typedPlain = await mcp.tool('computer', { action: 'type', tabId: longTab, text: 'fo' });
       check('what changed after typing includes suggestions rebuilt at each key', /New: link "fold\(\) page" \[ref_\d+\], link "forEach\(\) page"/.test(typedPlain.text), typedPlain.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: longTab, target: 'search the docs' });
+      const typedDocs = await mcp.tool('computer', { action: 'type', tabId: longTab, text: 'fla' });
+      check('what changed after typing includes suggestions that appear inside a shadow root', /New: link "flatten\(\) reference" \[ref_\d+\], link "flatMap\(\) reference"/.test(typedDocs.text), typedDocs.text);
       await mcp.tool('navigate', { tabId: longTab, url: U('/components.html') });
       check('read_page looks into same-origin frames', /iframe "Inner frame" \[ref_\d+\]/.test(page.text) && /\n\s+button "Frame button" \[ref_\d+\]/.test(page.text), page.text);
       await mcp.tool('computer', { action: 'left_click', tabId: longTab, ref: await findRef(longTab, 'shadow button') });

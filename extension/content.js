@@ -2965,13 +2965,31 @@
     watch = null;
   }
 
+  // Web components keep their parts in shadow roots, which a watch on the document does not
+  // see: MDN's search suggestions appear inside one. Found afresh at each look, bounded.
+  function shadowRootsIn(doc) {
+    const roots = [];
+    const scan = (root) => {
+      const all = root.querySelectorAll('*');
+      for (let i = 0; i < all.length && i < 30000 && roots.length < 300; i++) {
+        const sr = shadowOf(all[i]);
+        if (sr && !ownNode(all[i])) { roots.push(sr); scan(sr); }
+      }
+    };
+    scan(doc);
+    return roots;
+  }
+  const deepAll = (doc, roots, selector) => [doc].concat(roots).flatMap((r) => Array.from(r.querySelectorAll(selector)));
+
   function watchChanges() {
     stopWatching();
     listenForAnnouncements();
     const doc = document;
+    const roots = shadowRootsIn(doc);
     const w = {
-      popups: new Set(Array.from(doc.querySelectorAll(POPUP_SELECTOR)).filter(isShown)),
-      live: new Map(Array.from(doc.querySelectorAll(LIVE_SELECTOR), (el) => [el, plainText(el)])),
+      roots,
+      popups: new Set(deepAll(doc, roots, POPUP_SELECTOR).filter(isShown)),
+      live: new Map(deepAll(doc, roots, LIVE_SELECTOR).map((el) => [el, plainText(el)])),
       expanded: new Map(Array.from(doc.querySelectorAll('[aria-expanded]'), (el) => [el, el.getAttribute('aria-expanded')])),
       invalid: new Set(doc.querySelectorAll('[aria-invalid="true"]')),
       focus: deepActive(doc),
@@ -2992,7 +3010,9 @@
       }
     };
     w.observer = new MutationObserver(w.take);
-    w.observer.observe(doc.documentElement, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+    const how = { subtree: true, childList: true, characterData: true, characterDataOldValue: true };
+    w.observer.observe(doc.documentElement, how);
+    for (const r of roots) w.observer.observe(r, how);
     watch = w;
     actionTarget = null;
     return { watching: true };
@@ -3029,7 +3049,8 @@
       if (!nested) tops.push(n);
     }
 
-    const popupsNow = Array.from(doc.querySelectorAll(POPUP_SELECTOR)).filter(isShown);
+    const rootsNow = shadowRootsIn(doc);
+    const popupsNow = deepAll(doc, rootsNow, POPUP_SELECTOR).filter(isShown);
     const opened = popupsNow.filter((el) => !w.popups.has(el) && !popupsNow.some((o) => o !== el && containsComposed(o, el) && !w.popups.has(o)));
     for (const el of opened) {
       const role = roleOf(el) || (el.localName === 'dialog' ? 'dialog' : '');
@@ -3058,7 +3079,7 @@
       const name = ariaName(holder);
       say(`The dialog${name ? ` "${clip(name, 60)}"` : ''} is still open.`);
     }
-    for (const el of doc.querySelectorAll(LIVE_SELECTOR)) {
+    for (const el of deepAll(doc, rootsNow, LIVE_SELECTOR)) {
       if (!isShown(el) || inside(typedInto, el)) continue;
       const before = w.live.has(el) ? w.live.get(el) : '';
       const now = plainText(el);
