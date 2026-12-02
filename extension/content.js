@@ -1047,6 +1047,20 @@
   function shadowRootText(sr) {
     return Array.from(sr.children).filter((c) => !SKIP_TAGS.has(c.localName) && isShown(c)).map((c) => c.innerText || '').join('\n');
   }
+  // A code editor's gutter reads as a column of line numbers ("1\n2\n3\n..."): left out.
+  function withoutLineNumbers(t) {
+    const lines = t.split('\n');
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].trim() === '1') {
+        let n = 1;
+        while (i + n < lines.length && lines[i + n].trim() === String(n + 1)) n++;
+        if (n >= 3) { i += n - 1; continue; }
+      }
+      out.push(lines[i]);
+    }
+    return out.join('\n');
+  }
   function withShadowText(text, root, depth) {
     if (depth > 3) return text;
     const hosts = [];
@@ -1059,37 +1073,41 @@
       hosts.push(el);
     }
     if (!hosts.length) return text;
-    let cursor = 0;
-    let prev = null;
+    // Where each one goes is found in the text as it was, each after the one before it;
+    // the texts are put in afterwards, from the last.
+    const puts = [];
     const tail = [];
+    let prevStart = 0;
+    let prevEnd = 0;
     for (const host of hosts) {
       const sr = shadowOf(host);
-      const inner = collapseLines(withShadowText(shadowRootText(sr), sr, depth + 1));
-      if (inner.length < 2) { prev = host; continue; }
-      // The light text just before this element, back to the one before it.
+      const inner = collapseLines(withoutLineNumbers(withShadowText(shadowRootText(sr), sr, depth + 1)));
+      if (inner.length < 2) continue;
+      // The last words of light text before this element.
       let before = '';
       const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       walk.currentNode = host;
-      for (let n = walk.previousNode(); n && before.length < 60; n = walk.previousNode()) {
-        if (prev && (n.compareDocumentPosition(prev) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+      for (let n = walk.previousNode(); n && before.length < 80; n = walk.previousNode()) {
         const parent = n.parentElement;
         if (!parent || SKIP_TAGS.has(parent.localName) || !collapse(n.nodeValue) || !isShown(parent)) continue;
         before = collapse(n.nodeValue) + ' ' + before;
       }
-      prev = host;
       const words = collapse(before).split(' ').filter(Boolean).slice(-8);
-      let at = words.length ? -1 : cursor;
-      for (const take of [words.length, 2]) {
-        if (at >= 0 || !take) break;
+      let at = words.length ? -1 : prevEnd;
+      for (const take of [words.length, 3]) {
+        if (at >= 0 || !take || take > words.length) continue;
         const re = new RegExp(words.slice(-take).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'ig');
-        re.lastIndex = cursor;
-        const m = re.exec(text);
-        if (m) at = m.index + m[0].length;
+        re.lastIndex = prevStart;
+        for (let m = re.exec(text); m; m = re.exec(text)) {
+          if (m.index + m[0].length >= prevEnd) { at = m.index + m[0].length; prevStart = m.index; break; }
+          re.lastIndex = m.index + 1;
+        }
       }
       if (at < 0) { tail.push(inner); continue; }
-      text = text.slice(0, at) + '\n' + inner + '\n' + text.slice(at);
-      cursor = at + inner.length + 2;
+      prevEnd = at;
+      puts.push({ at, inner });
     }
+    for (let k = puts.length - 1; k >= 0; k--) text = text.slice(0, puts[k].at) + '\n' + puts[k].inner + '\n' + text.slice(puts[k].at);
     return tail.length ? text + '\n\n' + tail.join('\n\n') : text;
   }
 
