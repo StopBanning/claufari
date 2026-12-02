@@ -101,7 +101,9 @@ const COMPONENTS = `${head('Components')}<body><h1>Components</h1>
 
 const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
 <p>A long introduction so that the main region is what get_page_text reads. It goes on for a while, describing what the method does, why anyone would want it, and the many ways it can be called in ordinary code.</p>
-<nav><p>In this article</p><ul><li>Syntax</li><li>Examples</li></ul></nav>
+<nav><p>In this article</p><ul><li>Try it</li><li>Syntax</li><li>Examples</li></ul><empty-ad></empty-ad></nav>
+<h2>Try it</h2>
+<code-sample data-gutter="1" data-code="const demo = flatten([[1], [2]]);|console.log(demo);|// [1, 2]"></code-sample>
 <h2>Syntax</h2>
 <code-sample data-code="flatten()|flatten(depth)"></code-sample>
 <h2>Examples</h2>
@@ -112,8 +114,15 @@ const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
 </main>
 <script>
   for (const name of ['code-sample', 'hidden-sample']) customElements.define(name, class extends HTMLElement {
-    connectedCallback() { const r = this.attachShadow({ mode: 'open' }); const pre = document.createElement('pre'); pre.textContent = this.dataset.code.split('|').join(String.fromCharCode(10)); r.append(Object.assign(document.createElement('style'), { textContent: 'pre { color: teal }' }), pre); }
+    connectedCallback() {
+      const r = this.attachShadow({ mode: 'open' }); const lines = this.dataset.code.split('|');
+      const pre = document.createElement('pre'); pre.textContent = lines.join(String.fromCharCode(10));
+      r.append(Object.assign(document.createElement('style'), { textContent: 'pre { color: teal }' }));
+      if (this.dataset.gutter) { const g = document.createElement('div'); for (let i = 1; i <= lines.length; i++) g.append(Object.assign(document.createElement('div'), { textContent: String(i) })); r.append(g); }
+      r.append(pre);
+    }
   });
+  customElements.define('empty-ad', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).append(Object.assign(document.createElement('div'), { style: 'width:10px;height:10px' })); } });
 </script></body></html>`;
 const FRAME = `${head('Frame')}<body style="margin:8px"><p>Text inside the frame</p><button id="fb" type="button">Frame button</button>
 <script>document.getElementById('fb').addEventListener('click', function () { parent.document.getElementById('out').textContent += 'frame clicked\\n'; });</script></body></html>`;
