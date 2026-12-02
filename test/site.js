@@ -111,6 +111,7 @@ const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
 <code-sample data-code="const a = [1, [2, 3]];|console.log(a.flatten());"></code-sample>
 <p>The end of the examples, with enough text after them to be sure nothing is cut or moved out of place in what get_page_text gives back.</p>
 <hidden-sample style="display:none" data-code="never shown"></hidden-sample>
+<div><input type="search" id="light-search" aria-label="Search the plain docs"><ul id="light-list"></ul></div>
 </main>
 <script>
   for (const name of ['code-sample', 'hidden-sample']) customElements.define(name, class extends HTMLElement {
@@ -121,6 +122,10 @@ const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
       if (this.dataset.gutter) { const g = document.createElement('div'); for (let i = 1; i <= lines.length; i++) g.append(Object.assign(document.createElement('div'), { textContent: String(i) })); r.append(g); }
       r.append(pre);
     }
+  });
+  document.getElementById('light-search').addEventListener('input', (e) => {
+    const ul = document.getElementById('light-list'); const q = e.target.value;
+    ul.innerHTML = ''; for (const w of ['fold()', 'forEach()']) if (q && w.startsWith(q)) { const li = document.createElement('li'); li.innerHTML = '<a href="#' + w + '">' + w + ' page</a>'; ul.append(li); }
   });
   customElements.define('empty-ad', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).append(Object.assign(document.createElement('div'), { style: 'width:10px;height:10px' })); } });
 </script></body></html>`;

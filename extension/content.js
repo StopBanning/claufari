@@ -3084,7 +3084,9 @@
     let budget = 3000; // a page that redraws thousands of nodes costs no more than this
     for (const n of w.removed) {
       if (budget <= 0) break;
-      if (n.isConnected || ownNode(n)) continue;
+      // Something that appeared during the action and was drawn again (a suggestion list rebuilt
+      // at each key) was never there before it: its text is still news.
+      if (n.isConnected || ownNode(n) || w.added.has(n)) continue;
       const t = plainText(n);
       if (t) removedText.add(t);
       if (n.nodeType === 1) {
