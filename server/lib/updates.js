@@ -60,6 +60,13 @@ async function folderState(src, tag) {
     return { ok: false, reason: 'could not be reached' };
   }
   if ((await git(src, ['merge-base', '--is-ancestor', 'HEAD', tag])).code !== 0) return { ok: false, reason: 'ahead of the release' };
+  // A release tagged without its version bump would install, still report the old version,
+  // and be installed again every day.
+  const said = await git(src, ['show', `${tag}:server/lib/config.js`]);
+  if (said.code === 0) {
+    const m = /const VERSION = '([^']+)'/.exec(said.out);
+    if (m && m[1] !== tag.replace(/^v/, '')) return { ok: false, reason: `the release ${tag} says it is ${m[1]}` };
+  }
   return { ok: true };
 }
 
