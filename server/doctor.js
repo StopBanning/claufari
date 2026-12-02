@@ -30,7 +30,7 @@ function appPath() {
 // One call to safari_status through a real server process, as a Claude session would make it.
 function askStatus() {
   return new Promise((resolve) => {
-    const proc = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], { env: { ...process.env, CIS_NO_LAUNCH: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const proc = spawn(process.execPath, [path.join(__dirname, 'mcp-server.js')], { env: { ...process.env, CIS_NO_LAUNCH: '1', CIS_CHECK: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
     let buffer = '';
     let settled = false;
     const finish = (value) => { if (settled) return; settled = true; clearTimeout(timer); try { proc.kill(); } catch (e) { /* gone */ } resolve(value); };
