@@ -4,6 +4,12 @@ What Claufari means to do later, roughly in order. Fixes found by benchmarks and
 
 ## Next
 
+- **Update by itself.** `claufari update` works only when someone types it, and a person who is not a developer
+  never will. Once a day, check GitHub for a newer release; when there is one and Safari is not being driven, pull,
+  build, sign and install it, keep the old version if the build fails, and show a short "Claufari updated to x.y.z"
+  note. The build signs on the Mac it runs on, so this needs the free Apple ID certificate set up once at install.
+- **What changed, inside shadow roots.** On MDN, typing in the search box brings suggestions inside a web component,
+  and the change report says nothing: it watches the page but not open shadow roots.
 - **Toasts in a busy notification area.** `wait_for` notes what live regions announce, but only the start of each
   region, so a toast added to an area that already holds text is missed. Note only what was added, stop listening when
   a tab is no longer shared, and count announcements from the top frame only. Found in the 0.8.0 review.
