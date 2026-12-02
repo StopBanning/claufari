@@ -5,7 +5,9 @@
 //   2. answers JavaScript dialogs, which would otherwise freeze a background tab until a
 //      person clicked, and notes pop-ups Safari blocked;
 //   3. keeps the page running although its window is not on screen (see "staying alive");
-//   4. keeps what the page's own requests sent and got back, for read_network_requests.
+//   4. keeps what the page's own requests sent and got back, for read_network_requests;
+//   5. notes which media queries the page listens to, so emulate_media can tell those
+//      listeners when the dark mode or print setting it fakes changes what they match.
 //
 // It can arrive two ways. Normally the extension injects it into a tab it knows is Claude's
 // and confirms it at once. While Claude is in the middle of navigating, it is also
@@ -728,6 +730,32 @@
       .map((e) => ({ kind: e.kind, time: e.time, method: e.method, url: e.url, status: e.status, error: e.error || '', ms: e.ms == null ? null : e.ms, type: e.type || '', sent: shown(e.sent), got: shown(e.got) }));
   }
 
+  // ---------------------------------------------------------------- media query listeners
+
+  // Pages usually ask matchMedia('(prefers-color-scheme: dark)') once while loading and then
+  // wait for "change". Only lists with a listener are kept, weakly, so nothing is held alive.
+  function installMediaLists() {
+    const lists = hook.mediaLists = new Set();
+    const MP = window.MediaQueryList && window.MediaQueryList.prototype;
+    if (!MP) return;
+    const seen = new WeakSet();
+    const keep = (list) => { if (list && !seen.has(list)) { seen.add(list); lists.add(new WeakRef(list)); } };
+    const nativeAdd = EventTarget.prototype.addEventListener;
+    const nativeAddListener = MP.addListener;
+    const onchange = Object.getOwnPropertyDescriptor(MP, 'onchange');
+    const added = function addEventListener(type) { if (type === 'change') keep(this); return nativeAdd.apply(this, arguments); };
+    const addListener = function addListener() { keep(this); return nativeAddListener.apply(this, arguments); };
+    Object.defineProperty(MP, 'addEventListener', { value: added, configurable: true, writable: true });
+    if (nativeAddListener) MP.addListener = addListener;
+    if (onchange && onchange.set) Object.defineProperty(MP, 'onchange', { configurable: true, enumerable: onchange.enumerable, get: onchange.get, set: function (f) { keep(this); onchange.set.call(this, f); } });
+    undo.push(() => {
+      if (MP.addEventListener === added) delete MP.addEventListener;
+      if (nativeAddListener && MP.addListener === addListener) MP.addListener = nativeAddListener;
+      if (onchange) Object.defineProperty(MP, 'onchange', onchange);
+      lists.clear();
+    });
+  }
+
   // ---------------------------------------------------------------- confirm, or leave
 
   hook.confirm = (options) => {
@@ -753,6 +781,7 @@
 
   installKeepAlive();
   installNetwork();
+  installMediaLists();
 
   if (given) {
     hook.confirm(given);

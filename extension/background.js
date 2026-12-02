@@ -1495,6 +1495,185 @@
     return { ok: true, text: out };
   }
 
+  // emulate_media. Runs in the page twice per change: in the extension's own world ('css'),
+  // to rewrite the media queries of every stylesheet, and in the page's world ('js'), so the
+  // page's own matchMedia answers and its change listeners agree. Each media list keeps the
+  // text the site wrote, so a query is always rewritten from that and "back to normal"
+  // restores it exactly. A stylesheet from another site that the page may not read (no CORS)
+  // is fetched by the extension and given as `copies`: a copy with absolute links takes its
+  // place while emulation is on. The 'css' run answers with the stylesheets it could not read.
+  function mediaPage(opts, mode, copies) {
+    const K = Symbol.for('claufari.media');
+    const YES = '(min-width: 0px)';
+    const NO = '(not (min-width: 0px))';
+    const rewrite = (q, o) => {
+      let out = q;
+      if (o.colorScheme) out = out.replace(/\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi, (m, v) => (v.toLowerCase() === o.colorScheme ? YES : NO));
+      // "tv" is a media type that never matches.
+      if (o.media === 'print') out = out.replace(/\bprint\b/gi, 'all').replace(/\bscreen\b/gi, 'tv');
+      return out;
+    };
+    const wanted = !!(opts.colorScheme || opts.media);
+    if (!window[K] && !wanted) return { missing: [] };
+    const S = window[K] || (window[K] = { opts: {} });
+
+    if (mode === 'js') {
+      const MP = window.MediaQueryList && window.MediaQueryList.prototype;
+      if (!MP) return { missing: [] };
+      if (!S.matches) {
+        const desc = Object.getOwnPropertyDescriptor(MP, 'matches');
+        const realMatches = desc.get;
+        const realMatchMedia = window.matchMedia;
+        S.realMatches = realMatches;
+        S.matches = function matches() {
+          if (!(S.opts.colorScheme || S.opts.media)) return realMatches.call(this);
+          return realMatches.call(realMatchMedia.call(window, rewrite(this.media, S.opts)));
+        };
+        Object.defineProperty(MP, 'matches', { configurable: true, enumerable: desc.enumerable, get: S.matches });
+        // Without the early hook (it notes the lists the page listened to while loading),
+        // note the ones it listens to from now on.
+        if (!(window.__cisHook && window.__cisHook.mediaLists)) {
+          S.lists = new Set();
+          const seen = new WeakSet();
+          const keep = (l) => { if (!seen.has(l)) { seen.add(l); S.lists.add(new WeakRef(l)); } };
+          const nativeAdd = EventTarget.prototype.addEventListener;
+          Object.defineProperty(MP, 'addEventListener', { configurable: true, writable: true, value: function addEventListener(type) { if (type === 'change') keep(this); return nativeAdd.apply(this, arguments); } });
+          const nativeAddListener = MP.addListener;
+          if (nativeAddListener) MP.addListener = function addListener() { keep(this); return nativeAddListener.apply(this, arguments); };
+        }
+      }
+      const lists = [];
+      for (const set of [window.__cisHook && window.__cisHook.mediaLists, S.lists]) {
+        if (!set) continue;
+        for (const ref of Array.from(set)) { const l = ref.deref(); if (l) lists.push(l); else set.delete(ref); }
+      }
+      const before = lists.map((l) => l.matches);
+      S.opts = opts;
+      lists.forEach((l, i) => {
+        const m = l.matches;
+        if (m !== before[i]) { try { l.dispatchEvent(new MediaQueryListEvent('change', { media: l.media, matches: m })); } catch (e) { /* the page's listener threw */ } }
+      });
+      return { missing: [] };
+    }
+
+    S.opts = opts;
+    if (!S.orig) { S.orig = new WeakMap(); S.copies = new Map(); }
+    const missing = [];
+    const absolute = (text, base) => {
+      const abs = (u) => { try { return new URL(u, base).href; } catch (e) { return u; } };
+      return text
+        .replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (m, q, u) => (/^(data:|#|[a-z][a-z0-9+.-]*:)/i.test(u) ? m : `url("${abs(u)}")`))
+        .replace(/@import\s+(['"])(.*?)\1/gi, (m, q, u) => `@import "${abs(u)}"`);
+    };
+    const readable = (sheet) => { try { return !!sheet.cssRules; } catch (e) { return false; } };
+    if (wanted) {
+      for (const link of Array.from(document.querySelectorAll('link[rel~="stylesheet"]'))) {
+        const sheet = link.sheet;
+        if (!sheet || S.copies.has(link) || readable(sheet)) continue;
+        const text = copies && sheet.href ? copies[sheet.href] : undefined;
+        if (typeof text !== 'string') { if (sheet.href) missing.push(sheet.href); continue; }
+        const copy = document.createElement('style');
+        copy.setAttribute('data-claufari', 'copy');
+        if (link.media) copy.media = link.media;
+        copy.textContent = absolute(text, sheet.href);
+        link.after(copy);
+        sheet.disabled = true;
+        S.copies.set(link, copy);
+      }
+    } else {
+      for (const [link, copy] of S.copies) { copy.remove(); if (link.sheet) link.sheet.disabled = false; }
+      S.copies.clear();
+    }
+    const fix = (list) => {
+      if (!list) return;
+      let base = S.orig.get(list);
+      if (base === undefined) { base = list.mediaText; S.orig.set(list, base); }
+      if (!base) return;
+      const next = rewrite(base, S.opts);
+      if (list.mediaText !== next) list.mediaText = next;
+    };
+    const visit = (sheet) => {
+      if (!sheet) return;
+      fix(sheet.media);
+      let rules;
+      try { rules = sheet.cssRules; } catch (e) { return; }
+      walk(rules);
+    };
+    const walk = (rules) => {
+      for (const r of rules) {
+        if (r.media) fix(r.media); // @media, @import
+        if (r.styleSheet) visit(r.styleSheet); // the sheet an @import brings in
+        if (r.cssRules) walk(r.cssRules); // @supports, @layer, @container, nesting
+      }
+    };
+    // Form controls and system colors follow the real setting unless the page's root says
+    // which scheme to use; on a page that supports both, say the emulated one.
+    const scheme = () => {
+      let tag = S.tag;
+      if (tag && tag.sheet) tag.sheet.disabled = true;
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      const declared = getComputedStyle(document.documentElement).colorScheme + ' ' + (meta ? meta.content : '');
+      const both = /\bdark\b/.test(declared) && /\blight\b/.test(declared);
+      const css = S.opts.colorScheme && both ? `:root{color-scheme:${S.opts.colorScheme} !important}` : '';
+      if (!css) { if (tag) tag.textContent = ''; return; }
+      if (!tag || !tag.isConnected) {
+        tag = S.tag = document.createElement('style');
+        tag.setAttribute('data-claufari', 'color-scheme');
+        (document.head || document.documentElement).appendChild(tag);
+      }
+      tag.textContent = css;
+      if (tag.sheet) tag.sheet.disabled = false;
+    };
+    const all = () => {
+      for (const s of Array.from(document.styleSheets)) if (!S.tag || s.ownerNode !== S.tag) visit(s);
+      for (const s of document.adoptedStyleSheets || []) visit(s);
+      scheme();
+    };
+    S.all = all;
+    if (!S.observer) {
+      // Styles the page adds later: a <style> is ready at once, a <link> when it has loaded.
+      let queued = false;
+      const later = () => { if (queued) return; queued = true; Promise.resolve().then(() => { queued = false; S.all(); }); };
+      S.observer = new MutationObserver((records) => {
+        for (const r of records) for (const n of r.addedNodes) {
+          if ((n.nodeName === 'STYLE' || n.nodeName === 'LINK') && n !== S.tag) { later(); return; }
+        }
+      });
+      S.observer.observe(document, { childList: true, subtree: true });
+      document.addEventListener('load', (e) => { if (e.target && e.target.nodeName === 'LINK') later(); }, true);
+    }
+    all();
+    return { missing };
+  }
+
+  // A stylesheet the page may not read, fetched by the extension (it may fetch any site).
+  async function fetchStylesheet(href) {
+    try {
+      const r = await withTimeout(fetch(href, { credentials: 'omit', cache: 'force-cache' }), 5000, 'timeout');
+      if (!r.ok) return null;
+      const t = await r.text();
+      return t.length > 3000000 ? null : t;
+    } catch (e) { return null; }
+  }
+
+  async function applyMedia(tabId, opts) {
+    const run = async (mode, copies) => {
+      const call = (target) => B.scripting.executeScript(Object.assign({ target, func: mediaPage, args: [opts, mode, copies || null] }, mode === 'js' ? { world: 'MAIN' } : {}));
+      try { return (await withTimeout(call({ tabId, allFrames: true }), 5000, 'timeout')) || []; } catch (e) {
+        try { return (await withTimeout(call({ tabId }), 5000, 'timeout')) || []; } catch (e2) { if (mode === 'css') throw e2; return []; }
+      }
+    };
+    const first = await run('css');
+    const missing = Array.from(new Set([].concat(...first.map((r) => (r && r.result && r.result.missing) || []))))
+      .filter((h) => /^https?:/i.test(h)).slice(0, 30);
+    if (missing.length) {
+      const copies = {};
+      await Promise.all(missing.map(async (h) => { const t = await fetchStylesheet(h); if (t != null) copies[h] = t; }));
+      if (Object.keys(copies).length) await run('css', copies);
+    }
+    await run('js');
+  }
+
   async function javascriptTool(client, args) {
     if (args.action && args.action !== 'javascript_exec') throw new ToolError('javascript_tool only supports action "javascript_exec".');
     const code = String(args.text || '');
@@ -1825,6 +2004,28 @@
       let viewport = '';
       try { const info = await page(tab.id, 'info'); viewport = ` The page viewport is now ${info.width}x${info.height}.`; } catch (e) { /* page not scriptable */ }
       return done(`Resized the window to ${width}x${height}.${viewport} Take a new screenshot before clicking by coordinate.`);
+    },
+
+    async emulate_media(client, args) {
+      const tab = await scopedTab(client, args.tabId);
+      const cs = args.colorScheme;
+      const md = args.media;
+      if (cs === undefined && md === undefined) throw new ToolError('emulate_media needs colorScheme ("dark", "light" or "system") or media ("print" or "screen"), or both.');
+      if (cs !== undefined && !['dark', 'light', 'system'].includes(cs)) throw new ToolError('colorScheme is "dark", "light" or "system".');
+      if (md !== undefined && !['print', 'screen'].includes(md)) throw new ToolError('media is "print" or "screen".');
+      const meta = metaFor(tab.id);
+      const next = Object.assign({ colorScheme: null, media: null }, meta.media);
+      if (cs !== undefined) next.colorScheme = cs === 'system' ? null : cs;
+      if (md !== undefined) next.media = md === 'print' ? 'print' : null;
+      await page(tab.id, 'info'); // reachable and prepared, with a clear error if not
+      try { await applyMedia(tab.id, next); } catch (e) {
+        if (e instanceof ToolError) throw e;
+        throw await accessProblem(tab.id, e);
+      }
+      meta.media = next.colorScheme || next.media ? next : null;
+      if (!meta.media) return done('Back to normal: the page follows the Mac\'s own light or dark setting and shows its screen styles.');
+      const how = [next.colorScheme ? `in ${next.colorScheme} mode` : 'in the Mac\'s own light or dark mode', next.media ? 'with its print styles' : 'with its screen styles'];
+      return done(`The page now shows ${how.join(', ')}. This stays on in this tab across page loads; colorScheme "system" and media "screen" put it back. Take a new screenshot to see it.`);
     },
 
     async file_upload(client, args) {
@@ -2500,7 +2701,7 @@
     try { ws.send(JSON.stringify(ok ? { type: 'response', id, ok: true, result: payload } : { type: 'response', id, ok: false, error: payload })); } catch (e) { /* the socket closed meanwhile */ }
   }
 
-  const READ_ONLY_TOOLS = new Set(['wait_for', 'read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'safari_status', 'browser_dialogs', 'gif_creator', 'resize_window']);
+  const READ_ONLY_TOOLS = new Set(['wait_for', 'read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'safari_status', 'browser_dialogs', 'gif_creator', 'resize_window', 'emulate_media']);
 
   async function handleRequest(ws, msg) {
     try {
@@ -2744,6 +2945,7 @@
       injectHook(d.tabId)
         .then(() => { if (meta.dialogPolicy) return armDialog(d.tabId, meta.dialogPolicy); })
         .catch(() => {});
+      if (meta.media) applyMedia(d.tabId, meta.media).catch(() => {}); // emulate_media stays on
     }
   });
 
@@ -2752,6 +2954,7 @@
     note('nav-finished', { tab: d.tabId, error: d.error || undefined });
     const meta = metaFor(d.tabId);
     meta.nav.loading = false;
+    if (meta.media && !d.error) applyMedia(d.tabId, meta.media).catch(() => {});
     const owner = ownerOf(d.tabId);
     if (/^https?:/i.test(d.url || '') && (state.shared.has(d.tabId) || (owner && owner.attached))) showMarker(d.tabId);
   };
