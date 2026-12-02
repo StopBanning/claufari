@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`claufari update` installs the newest release, not the newest commit.** It used to pull the tip of `main`, so between releases it could install work that had been merged but not yet released or reviewed. It now moves to the newest release tag, and leaves alone a folder with commits of its own. A download made with the one-line installer's old shallow clone is deepened first.
+
 ## 0.8.4 (1 Dec 2026)
 
 - **The early start for pages loaded during an action no longer goes missing.** Switching it off five seconds after an action could overlap with the next action switching it on, and leave it marked on with nothing registered, so new pages lost it until the next quiet spell. The two now run one after the other, and `safari_status` with `trace` records each.

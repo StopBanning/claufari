@@ -45,7 +45,7 @@ page for each: ticking the extension in Safari, which websites it may touch, whe
 asks you per site or may act everywhere, whether to use real clicks, registering with
 Claude Code and the other AI tools on your Mac, and adding it to the Claude desktop app. Then start a new Claude session and ask it to do something in Safari.
 
-Later, `claufari update` gets the newest version and installs it, and `claufari doctor`
+Later, `claufari update` gets the newest release (never unreleased work) and installs it, and `claufari doctor`
 checks every link and says how to fix the first thing that is wrong. If `claufari` is not
 found, `~/.local/bin` is not on your shell's path; the installer prints the line that adds
 it.

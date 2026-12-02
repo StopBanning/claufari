@@ -1760,7 +1760,8 @@ class Rig {
       fs.writeFileSync(path.join(work, 'scripts', 'install.sh'), '#!/bin/sh\necho "stand-in install ran"\n', { mode: 0o755 });
       await git(work, 'add', '-A');
       await git(work, 'commit', '-q', '-m', 'one');
-      await git(work, 'push', '-q', origin, 'main');
+      await git(work, 'tag', 'v0.0.1');
+      await git(work, 'push', '-q', origin, 'main', 'v0.0.1');
       const getEnv = { ...process.env, CLAUFARI_REPO: origin, CLAUFARI_SRC: path.join(lab, 'got'), DEST: path.join(lab, 'Applications') };
       const got1 = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: getEnv });
       check('the one-line installer downloads the source and runs its installer', got1.code === 0 && /Downloading Claufari/.test(got1.text) && /stand-in install ran/.test(got1.text) && fs.existsSync(path.join(lab, 'got', 'scripts', 'install.sh')), got1.text);
@@ -1775,23 +1776,42 @@ class Rig {
 
       const upHome = path.join(lab, 'home');
       fs.mkdirSync(upHome);
-      const up = (extra) => run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'update'], { env: { ...process.env, CIS_HOME: upHome, ...extra } });
+      // Releases are tags: v0.0.1 is what this copy runs (the version is set for the test).
+      const up = (extra) => run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'update'], { env: { ...process.env, CIS_HOME: upHome, CIS_VERSION_OVERRIDE: '0.0.1', ...extra } });
+      const release = async (tag, text) => {
+        fs.writeFileSync(path.join(work, 'note.txt'), text);
+        await git(work, 'commit', '-q', '-am', tag);
+        await git(work, 'tag', tag);
+        await git(work, 'push', '-q', origin, 'main', tag);
+      };
       const upLost = await up();
       check('claufari update says so when it does not know where its source is', upLost.code === 1 && /does not know where its source is/.test(upLost.text), upLost.text);
       fs.writeFileSync(path.join(upHome, 'source'), path.join(lab, 'got') + '\n');
       const upSame = await up();
-      check('claufari update with nothing new says so and builds nothing', upSame.code === 0 && /Already the newest version/.test(upSame.text) && !/stand-in install ran/.test(upSame.text), upSame.text);
-      fs.writeFileSync(path.join(work, 'note.txt'), 'three\n');
-      await git(work, 'commit', '-q', '-am', 'three');
+      check('claufari update with no newer release says so and builds nothing (newer commits on main do not count)', upSame.code === 0 && /Already the newest version/.test(upSame.text) && !/stand-in install ran/.test(upSame.text), upSame.text);
+      await release('v0.0.2', 'three\n');
+      fs.writeFileSync(path.join(work, 'note.txt'), 'unreleased\n');
+      await git(work, 'commit', '-q', '-am', 'after the release');
       await git(work, 'push', '-q', origin, 'main');
       const upNewer = await up();
-      check('claufari update fetches a newer version and runs its installer', upNewer.code === 0 && /stand-in install ran/.test(upNewer.text) && /Updated\./.test(upNewer.text) && fs.readFileSync(path.join(lab, 'got', 'note.txt'), 'utf8') === 'three\n', upNewer.text);
+      check('claufari update moves to the newest release tag, not the tip of main', upNewer.code === 0 && /stand-in install ran/.test(upNewer.text) && /Updated\./.test(upNewer.text) && fs.readFileSync(path.join(lab, 'got', 'note.txt'), 'utf8') === 'three\n', upNewer.text);
+      await git(path.join(lab, 'got'), 'commit', '-q', '--allow-empty', '-m', 'mine');
+      await release('v0.0.3', 'four\n');
+      const upAhead = await up({ CIS_VERSION_OVERRIDE: '0.0.2' });
+      check('... and leaves a folder ahead of the release alone', upAhead.code === 1 && /left alone/.test(upAhead.text) && !/stand-in install ran/.test(upAhead.text) && fs.readFileSync(path.join(lab, 'got', 'note.txt'), 'utf8') === 'three\n', upAhead.text);
+      await git(path.join(lab, 'got'), 'reset', '-q', '--hard', 'HEAD~1');
       fs.writeFileSync(path.join(lab, 'got', 'mine.txt'), 'work in progress\n');
-      fs.writeFileSync(path.join(work, 'note.txt'), 'four\n');
-      await git(work, 'commit', '-q', '-am', 'four');
-      await git(work, 'push', '-q', origin, 'main');
-      const upBusy = await up();
+      const upBusy = await up({ CIS_VERSION_OVERRIDE: '0.0.2' });
       check('claufari update leaves a folder with changes of its own alone', upBusy.code === 1 && /left alone/.test(upBusy.text) && !/stand-in install ran/.test(upBusy.text) && fs.readFileSync(path.join(lab, 'got', 'note.txt'), 'utf8') === 'three\n', upBusy.text);
+      const shallow = path.join(lab, 'shallow');
+      await run('git', ['clone', '-q', '--depth', '1', '--branch', 'v0.0.1', 'file://' + origin, shallow]);
+      await git(shallow, 'checkout', '-q', '-B', 'main');
+      fs.writeFileSync(path.join(upHome, 'source'), shallow + '\n');
+      const upShallow = await up();
+      check('... and deepens a shallow download first', upShallow.code === 0 && /stand-in install ran/.test(upShallow.text) && fs.readFileSync(path.join(shallow, 'note.txt'), 'utf8') === 'four\n', upShallow.text);
+      await git(shallow, 'remote', 'set-url', 'origin', path.join(lab, 'nowhere.git'));
+      const upOffline = await up();
+      check('... and without network says so and changes nothing', upOffline.code === 1 && /could not be reached/.test(upOffline.text) && !/stand-in install ran/.test(upOffline.text), upOffline.text);
 
       // The bundle for the Claude desktop app: a launcher that starts the installed app's
       // server, or says how to install Claufari when it is not there.
