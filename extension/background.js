@@ -435,7 +435,8 @@
   // earlyOn true with nothing registered (and Safari's "duplicate" answer to the register
   // taken for success), so new pages lost the early start until the next five quiet seconds.
   let earlyQueue = Promise.resolve();
-  const earlyStep = (fn) => (earlyQueue = earlyQueue.then(fn, fn));
+  // A call that never settles must not hold up every later action: each step gets 3 s.
+  const earlyStep = (fn) => (earlyQueue = earlyQueue.then(() => Promise.race([Promise.resolve().then(fn).catch(() => {}), new Promise((r) => setTimeout(r, 3000))])));
 
   function disarmEarly() { return earlyStep(disarmNow); }
   async function disarmNow() {

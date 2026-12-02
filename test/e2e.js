@@ -526,7 +526,10 @@ class Rig {
       await mcp.tool('navigate', { tabId: longTab, url: U('/docs.html') });
       const docs = (await mcp.tool('get_page_text', { tabId: longTab })).text;
       check('get_page_text puts text from shadow roots where it stands (code examples), past an empty component, without an editor\'s line numbers',
-        /In this article\n+Try it\nSyntax\nExamples\n+Try it\n+const demo = flatten\(\[\[1\], \[2\]\]\);\nconsole\.log\(demo\);\n\/\/ \[1, 2\]\n+Syntax\n+flatten\(\)\nflatten\(depth\)\n+Examples\n+Nested lists become one list:\n+const a = \[1, \[2, 3\]\];\nconsole\.log\(a\.flatten\(\)\);\n+The end of the examples/.test(docs) && !/never shown|color: teal/.test(docs), docs);
+        /In this article\n+Try it\nSyntax\nExamples\n+Try it\n+const demo = flatten\(\[\[1\], \[2\]\]\);\nconsole\.log\(demo\);\n\/\/ \[1, 2\]\n+Syntax\n+flatten\(\)\nflatten\(depth\)\n+Examples\n+Nested lists become one list:\n+const a = \[1, \[2, 3\]\];\nconsole\.log\(a\.flatten\(\)\);\n+Prints array items:\n+1\n2\n3\n+The end of the examples/.test(docs) && !/never shown|color: teal/.test(docs), docs);
+      await mcp.tool('computer', { action: 'left_click', tabId: longTab, target: 'search the built docs' });
+      const typedBuilt = await mcp.tool('computer', { action: 'type', tabId: longTab, text: 'ma' });
+      check('... and suggestions in a list built whole, then rebuilt item by item', /New: link "map\(\) entry" \[ref_\d+\], link "max\(\) entry"/.test(typedBuilt.text), typedBuilt.text);
       await mcp.tool('computer', { action: 'left_click', tabId: longTab, target: 'search the plain docs' });
       const typedPlain = await mcp.tool('computer', { action: 'type', tabId: longTab, text: 'fo' });
       check('what changed after typing includes suggestions rebuilt at each key', /New: link "fold\(\) page" \[ref_\d+\], link "forEach\(\) page"/.test(typedPlain.text), typedPlain.text);
@@ -1076,6 +1079,11 @@ class Rig {
       check('a name taken from aria-labelledby leaves out <style> text and hidden parts and keeps a picture\'s alt ("Agave Green")', /radio "Agave Green \$36\.99 In Stock"/.test(swatch.text) && !/color: var/.test(swatch.text), swatch.text);
       const colors = await mcp.tool('find', { tabId: tab, query: 'option button' });
       check('elements parked off the page (a keyboard-shortcut panel at left -9999px) come after what is on it', /^ref_\d+: button "More options"/.test(colors.text.split('\n').find((l) => /^ref_/.test(l)) || ''), colors.text);
+      const menuFound = await mcp.tool('find', { tabId: tab, query: 'menu' });
+      check('a control named exactly the kind word ("Menu" button) still comes first', /^ref_\d+: button "Menu"/.test(menuFound.text.split('\n').find((l) => /^ref_/.test(l)) || ''), menuFound.text);
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('carousel').scrollLeft = 2000; 'ok'" });
+      const dealFound = await mcp.tool('find', { tabId: tab, query: 'deal of the day' });
+      check('a carousel item scrolled aside is not taken for one parked off the page', /^ref_\d+: link "Deal of the day" href="[^"]*#slide"/.test(dealFound.text.split('\n').find((l) => /^ref_/.test(l)) || ''), dealFound.text);
       const editorFound = await mcp.tool('find', { tabId: tab, query: 'editor' });
       check('"editor" alone finds the editing area before buttons named "… editor …" (Lexical)', /^ref_\d+: textbox "Welcome to the playground/.test(editorFound.text.split('\n').find((l) => /^ref_/.test(l)) || ''), editorFound.text);
       const camel = await mcp.tool('find', { tabId: tab, query: 'search button' });
