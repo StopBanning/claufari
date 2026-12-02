@@ -709,10 +709,21 @@
     return out.join('\n');
   }
 
+  // Claufari updated itself: the next marker shown says so for a few seconds, once.
+  let updateNote = null;
+  const notesShown = new Set();
   function showMarker(tabId) {
     const owner = ownerOf(tabId);
     const label = state.shared.has(tabId) && !owner ? 'Shared with Claude' : 'Claude is using this tab';
-    page(tabId, 'setOverlay', { mode: 'show', stopped: state.paused, label }).catch(() => {});
+    const extra = {};
+    if (updateNote && !state.paused) {
+      extra.note = updateNote.safariOk ? `Claufari updated to ${updateNote.to}` : `Claufari updated to ${updateNote.to}. If Safari stops responding, quit and reopen it.`;
+      extra.noteKind = updateNote.safariOk ? 'updated' : 'updated-reopen';
+      notesShown.add(updateNote.to + (updateNote.safariOk ? '' : '!'));
+      updateNote = null;
+      tellBridge({ type: 'updated-shown' });
+    }
+    page(tabId, 'setOverlay', Object.assign({ mode: 'show', stopped: state.paused, label }, extra)).catch(() => {});
   }
 
   function hideMarker(tabId) {
@@ -2039,6 +2050,8 @@
 
   function applySettings(incoming) {
     if (!incoming || typeof incoming !== 'object') return;
+    const up = incoming.updated;
+    if (up && typeof up.to === 'string' && /^[\w.-]{1,20}$/.test(up.to) && !notesShown.has(up.to + (up.safariOk === false ? '!' : ''))) updateNote = { to: up.to, safariOk: up.safariOk !== false };
     settings.keepAlive = incoming.keepAlive !== false;
     settings.keepWindows = !!incoming.keepWindows;
     settings.realClicks = incoming.realClicks === true;

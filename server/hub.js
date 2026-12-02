@@ -31,8 +31,12 @@ const config = loadOrCreateConfig();
 function currentSettings() {
   const fresh = readConfig() || config;
   const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.length < 300).slice(0, 500) : []);
+  // Just updated by itself: the extension says so once, in the pill.
+  let updated = null;
+  try { const j = require('./lib/updates.js').readState().justUpdated; if (j && j.to) updated = { to: String(j.to).slice(0, 20), safariOk: j.safariOk !== false }; } catch (e) { updated = null; }
   const settings = {
     keepAlive: fresh.keepAlive !== false,
+    updated,
     keepWindows: !!fresh.keepWindows,
     // Sites Claude may act on without asking, and extra sites it may never open.
     // Real clicks through the Accessibility helper: off until the person switches them on.
@@ -340,12 +344,19 @@ function onExtensionConnection(conn, req) {
     const self = copies.get(key);
     if (self && self.conn === conn) self.heard = Date.now();
 
+    if (msg.type === 'updated-shown') {
+      try { require('./lib/updates.js').writeState({ justUpdated: null }); } catch (e) { /* best effort */ }
+      return;
+    }
     if (msg.type === 'response') {
       const p = pending.get(msg.id);
       if (!p) return;
       clearTimeout(p.timer);
       pending.delete(msg.id);
-      sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: !!msg.ok, result: msg.result, error: msg.error });
+      // The first answer after updating itself tells the agent why tabs may have reloaded.
+      const notice = updateNotice;
+      updateNotice = null;
+      sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: !!msg.ok, result: msg.result, error: msg.error, notice: notice || undefined });
     } else if (msg.type === 'approval-ask') {
       // The extension wants the person asked about a site. Preferably in the app's floating
       // panel (visible on the display in use, above other apps); if that cannot be shown the
@@ -790,6 +801,7 @@ const UPDATE_EVERY_MS = process.env.CIS_UPDATE_EVERY_MS != null ? Number(process
 const UPDATE_QUIET_MS = Number(process.env.CIS_UPDATE_QUIET_MS) || 5 * 60 * 1000;
 const LOCK_STALE_MS = 30 * 60 * 1000;
 let lastCommandAt = Date.now();
+let updateNotice = (() => { try { const j = require('./lib/updates.js').readState().justUpdated; return j && j.to ? `Claufari was updated to ${j.to}.` : null; } catch (e) { return null; } })();
 let updateTarget = null;
 let updateBusy = false;
 

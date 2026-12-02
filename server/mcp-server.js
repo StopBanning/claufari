@@ -245,6 +245,7 @@ async function forward(name, args) {
   if (!result.isError && !untrusted.PLAIN_TOOLS.has(name)) {
     content = content.map((c) => (c && c.type === 'text' ? text(untrusted.wrap(c.text)) : c));
   }
+  if (res.notice) content.unshift(text(String(res.notice).slice(0, 200)));
   // Files the extension produced (a recording, for instance) are written here, on the Mac.
   for (const file of Array.isArray(result.files) ? result.files : []) {
     try {
