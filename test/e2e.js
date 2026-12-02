@@ -1896,6 +1896,14 @@ class Rig {
       await updater('0.0.6', { DEVELOPER_DIR: path.join(lab, 'no-tools') });
       const s7 = auState();
       check('... and without Apple\'s command line tools it does nothing and says why', /command line tools/.test(String(s7.skipped)) && await headOf(auSrc) === noToolsBefore, JSON.stringify(s7));
+      // A copy without a certificate (signed ad hoc) only runs while Safari allows unsigned
+      // extensions: it is not replaced by itself, only by hand.
+      const adhoc = path.join(lab, 'Adhoc.app');
+      fs.mkdirSync(path.join(adhoc, 'Contents'), { recursive: true });
+      const adhocBefore = await headOf(auSrc);
+      await updater('0.0.6', { CIS_APP: adhoc });
+      const s8 = auState();
+      check('... and an unsigned (ad hoc) copy is not updated by itself', /unsigned/.test(String(s8.skipped)) && await headOf(auSrc) === adhocBefore, JSON.stringify(s8));
       const upNoTools = await up({ DEVELOPER_DIR: path.join(lab, 'no-tools') });
       check('claufari update without Apple\'s command line tools says what to get', upNoTools.code === 1 && /command line tools/.test(upNoTools.text) && /xcode-select --install/.test(upNoTools.text), upNoTools.text);
       // The real install.sh, with a stand-in build that produces a broken (unsigned) app: the
