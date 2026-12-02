@@ -13,6 +13,11 @@ set -euo pipefail
 
 # Everything is inside a function that is called on the last line, so that a download cut
 # off halfway runs nothing at all.
+# The highest release tag vX.Y.Z in a download, or nothing.
+newest_release() {
+  git -C "$1" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1
+}
+
 main() {
   local repo="${CLAUFARI_REPO:-https://github.com/StopBanning/claufari.git}"
   local src="${CLAUFARI_SRC:-$HOME/.claufari}"
@@ -46,7 +51,8 @@ main() {
 
   if [ -d "$src/.git" ]; then
     say "Updating the copy in $src"
-    if ! git -C "$src" pull --ff-only --quiet; then
+    # The newest published release (a tag vX.Y.Z), never work merged since.
+    if ! git -C "$src" fetch --quiet --tags --force origin || ! { tag="$(newest_release "$src")"; [ -z "$tag" ] || git -C "$src" merge --ff-only --quiet "$tag"; }; then
       say "That copy could not be updated (it may have changes of its own)."
       say "Move it aside, or keep another copy with CLAUFARI_SRC=/some/other/folder, and paste the line again."
       exit 1
@@ -58,6 +64,8 @@ main() {
   else
     say "Downloading Claufari to $src"
     git clone --quiet "$repo" "$src"
+    tag="$(newest_release "$src")"
+    if [ -n "$tag" ]; then git -C "$src" reset --quiet --hard "$tag"; fi
   fi
 
   say "Building and installing (under a minute)"

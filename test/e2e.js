@@ -1792,7 +1792,7 @@ class Rig {
       await git(work, 'commit', '-q', '-m', 'two');
       await git(work, 'push', '-q', origin, 'main');
       const got2 = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: getEnv });
-      check('... and run again, it updates that copy', got2.code === 0 && /Updating the copy/.test(got2.text) && /stand-in install ran/.test(got2.text) && fs.existsSync(path.join(lab, 'got', 'note.txt')), got2.text);
+      check('... and run again, it reinstalls that copy at the newest release, not unreleased work on main', got2.code === 0 && /Updating the copy/.test(got2.text) && /stand-in install ran/.test(got2.text) && !fs.existsSync(path.join(lab, 'got', 'note.txt')), got2.text);
       const noNode = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: { ...getEnv, PATH: '/usr/bin:/bin', CLAUFARI_SRC: path.join(lab, 'never') } });
       check('... and without Node it says what to get and installs nothing', noNode.code === 1 && /missing: Node 18 or newer/.test(noNode.text) && /Nothing was installed/.test(noNode.text) && !fs.existsSync(path.join(lab, 'never')), noNode.text);
 
