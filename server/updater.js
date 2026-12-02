@@ -75,6 +75,7 @@ async function main() {
     let src = '';
     try { src = fs.readFileSync(path.join(home, 'source'), 'utf8').trim(); } catch (e) { src = ''; }
     if (!src || !fs.existsSync(path.join(src, 'scripts', 'install.sh'))) { U.writeState({ skipped: 'source folder unknown' }); return; }
+    if (!U.toolsReady()) { U.writeState({ checkedAt: Date.now(), skipped: U.NO_TOOLS }); log(U.NO_TOOLS); return; }
     const tags = await U.releaseTags(src);
     if (!tags) { log('GitHub could not be reached'); return; }
     const tag = U.newestRelease(tags, U.installedVersion());

@@ -840,6 +840,7 @@ async function maybeUpdate() {
       let src = '';
       try { src = fs.readFileSync(path.join(P.home, 'source'), 'utf8').trim(); } catch (e) { src = ''; }
       if (!src) return;
+      if (!U.toolsReady()) { U.writeState({ checkedAt: Date.now(), target: null, skipped: U.NO_TOOLS }); return; }
       const tags = await U.releaseTags(src);
       if (!tags) return; // no network: not counted as a check, so it runs again soon
       const tag = U.newestRelease(tags, U.installedVersion());

@@ -1890,6 +1890,14 @@ class Rig {
       await updater('0.0.6');
       const s6 = auState();
       check('... while one whose version matches its tag installs', s6.justUpdated && s6.justUpdated.to === '0.0.8' && !s6.skipped, JSON.stringify(s6));
+      // Without Apple's command line tools, git is a shim that pops up Apple's install dialog:
+      // updating by itself must not call it, from the bridge's background least of all.
+      const noToolsBefore = await headOf(auSrc);
+      await updater('0.0.6', { DEVELOPER_DIR: path.join(lab, 'no-tools') });
+      const s7 = auState();
+      check('... and without Apple\'s command line tools it does nothing and says why', /command line tools/.test(String(s7.skipped)) && await headOf(auSrc) === noToolsBefore, JSON.stringify(s7));
+      const upNoTools = await up({ DEVELOPER_DIR: path.join(lab, 'no-tools') });
+      check('claufari update without Apple\'s command line tools says what to get', upNoTools.code === 1 && /command line tools/.test(upNoTools.text) && /xcode-select --install/.test(upNoTools.text), upNoTools.text);
       // The real install.sh, with a stand-in build that produces a broken (unsigned) app: the
       // app already installed must still be there afterwards, untouched.
       const instRoot = path.join(lab, 'inst');
