@@ -14,7 +14,7 @@
 //   claufari done                         finished: close this session's Safari window now
 //   claufari setup                        first-time setup: a few questions, asked once
 //   claufari doctor                       check the whole setup and say how to fix what is wrong
-//   claufari update                       get the newest version, build it and install it
+//   claufari update                       get the newest release, build it and install it
 //   claufari real-clicks on|off|status    real clicks through the Accessibility helper
 //
 // Each command is a separate process, so the bridge keeps the session's Safari window for 30
@@ -43,7 +43,7 @@ function usage() {
     '  claufari done                        finished: close this session\'s Safari window now',
     '  claufari setup                       first-time setup: a few questions, asked once',
     '  claufari doctor                      check the whole setup and say how to fix what is wrong',
-    '  claufari update                      get the newest version, build it and install it',
+    '  claufari update                      get the newest release, build it and install it',
     '  claufari real-clicks on|off|status   real clicks that sites trust (needs a macOS permission)',
     '',
     'Start with:  claufari tabs_context createIfEmpty=true',
@@ -160,9 +160,9 @@ function sh(cmd, args, options) {
   });
 }
 
-// claufari update: pull the newest source into the folder this copy was built from, then
-// build and install it. A folder someone is working in (changes of its own, or not on the
-// main branch) is left alone.
+// claufari update: move the folder this copy was built from to the newest release, then
+// build and install it. A folder someone is working in (changes of its own, another branch,
+// or commits that are not in the release) is left alone.
 async function update() {
   const { paths: where } = require('./lib/config.js');
   let src = '';
@@ -173,23 +173,27 @@ async function update() {
     console.log('Install again with the line in the README; after that, claufari update works.');
     return 1;
   }
-  const git = (...args) => sh('git', ['-C', src, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
-  if ((await git('rev-parse', '--is-inside-work-tree')).code !== 0) {
+  const U = require('./lib/updates.js');
+  if ((await U.git(src, ['rev-parse', '--is-inside-work-tree'])).code !== 0) {
     console.log(`${src} is not a git download, so it cannot be updated from here. Install again with the line in the README.`);
     return 1;
   }
-  const branch = (await git('rev-parse', '--abbrev-ref', 'HEAD')).out.trim();
-  const dirty = (await git('status', '--porcelain')).out.trim();
-  if (branch !== 'main' || dirty) {
-    console.log(`${src} is being worked in (${branch !== 'main' ? 'on branch ' + branch : 'it has changes of its own'}), so it was left alone.`);
-    console.log('To install what is there now, run its scripts/install.sh.');
-    return 1;
+  // Only published releases (tags vX.Y.Z), never what was merged since.
+  const tags = await U.releaseTags(src);
+  if (!tags) { console.log('GitHub could not be reached, so nothing was changed. Check the network and try again.'); return 1; }
+  const tag = U.newestRelease(tags, U.installedVersion());
+  if (!tag && !process.env.CLAUFARI_UPDATE_ANYWAY) { console.log('Already the newest version.'); return 0; }
+  if (tag) {
+    const state = await U.folderState(src, tag);
+    if (!state.ok && state.reason === 'could not be reached') { console.log('GitHub could not be reached, so nothing was changed. Check the network and try again.'); return 1; }
+    if (!state.ok) {
+      console.log(`${src} is being worked in (${state.reason}), so it was left alone.`);
+      console.log('To install what is there now, run its scripts/install.sh.');
+      return 1;
+    }
+    try { await U.moveTo(src, tag); } catch (e) { console.log(String(e.message || e)); return 1; }
+    console.log(`Moving to ${tag}.`);
   }
-  const before = (await git('rev-parse', 'HEAD')).out.trim();
-  const pulled = await sh('git', ['-C', src, 'pull', '--ff-only', '--quiet'], { stdio: 'inherit' });
-  if (pulled.code !== 0) { console.log('The newest version could not be downloaded. Check the network and try again.'); return 1; }
-  const after = (await git('rev-parse', 'HEAD')).out.trim();
-  if (before === after && !process.env.CLAUFARI_UPDATE_ANYWAY) { console.log('Already the newest version.'); return 0; }
   console.log('Building and installing (under a minute)');
   const built = await sh(installer, [], { stdio: 'inherit' });
   if (built.code !== 0) { console.log('The build did not finish. Nothing else was changed; the lines above say why.'); return 1; }
