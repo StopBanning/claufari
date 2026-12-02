@@ -1912,6 +1912,17 @@ class Rig {
       await updater('0.0.6', { CIS_APP: adhoc });
       const s8 = auState();
       check('... and an unsigned (ad hoc) copy is not updated by itself', /unsigned/.test(String(s8.skipped)) && await headOf(auSrc) === adhocBefore, JSON.stringify(s8));
+      // A release tag that was cut again on another commit: a plain fetch refuses to move it
+      // ("would clobber existing tag"), which used to read as "could not be reached" for good.
+      await git(work, 'commit', '-q', '--allow-empty', '-m', 'v0.0.8 again');
+      await git(work, 'tag', '-f', 'v0.0.8');
+      await git(work, 'push', '-q', '--force', origin, 'v0.0.8');
+      fs.writeFileSync(path.join(work, 'server', 'lib', 'config.js'), "const VERSION = '0.0.9';\n");
+      await git(work, 'add', '-A');
+      await release('v0.0.9', 'ten\n');
+      await updater('0.0.8');
+      const s9 = auState();
+      check('... and a release tag cut again elsewhere does not stop the next update', s9.justUpdated && s9.justUpdated.to === '0.0.9', JSON.stringify(s9));
       const upNoTools = await up({ DEVELOPER_DIR: path.join(lab, 'no-tools') });
       check('claufari update without Apple\'s command line tools says what to get', upNoTools.code === 1 && /command line tools/.test(upNoTools.text) && /xcode-select --install/.test(upNoTools.text), upNoTools.text);
       // The real install.sh, with a stand-in build that produces a broken (unsigned) app: the
