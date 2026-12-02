@@ -1408,14 +1408,26 @@ class Rig {
 
       // A tab of the person's own that loads while Claude is busy gets the recorder for a moment,
       // as the extension cannot yet tell whose tab it is. It must drop what it saw and leave.
+      const armedAt = Date.now();
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') }); // an action: the early recorder is armed for 5 s
+      const openedAt = Date.now();
       const own = await rig.cmd({ cmd: 'open', window: 'new', url: U('/network.html?auto=1&own=1') });
-      await sleep(800);
-      const sawEarly = (await rig.eval('own=1', "window.__cisHook && window.__cisHook.requestsFor ? window.__cisHook.requestsFor('', 100).length : -1")).value;
-      await sleep(3000);
-      const afterwards = (await rig.eval('own=1', "[typeof window.__cisHook, /\\[native code\\]/.test(String(window.fetch)), document.getElementById('out').textContent].join(' | ')")).value;
+      // Looked for again and again rather than once at a set time: a busy machine loads the page
+      // late, and the recorder leaves 2.5 s after it starts.
+      let sawEarly = -1;
+      for (let t0 = Date.now(); sawEarly < 1 && Date.now() - t0 < 4000; await sleep(100)) {
+        try { sawEarly = (await rig.eval('own=1', "window.__cisHook && window.__cisHook.requestsFor ? window.__cisHook.requestsFor('', 100).length : -1")).value; } catch (e) { /* not loaded yet */ }
+      }
+      const sawAt = Date.now();
+      const leftCheck = "[typeof window.__cisHook, /\\[native code\\]/.test(String(window.fetch)), document.getElementById('out').textContent].join(' | ')";
+      let afterwards = '';
+      for (let t0 = Date.now(); afterwards !== 'undefined | true | fetched Ada' && Date.now() - t0 < 6000; await sleep(200)) {
+        try { afterwards = (await rig.eval('own=1', leftCheck)).value; } catch (e) { /* not answering yet */ }
+      }
       const claudes = (await mcp.tool('tabs_context', {})).text;
-      check('in a tab of the person\'s own, the recorder drops what it saw and takes itself out', sawEarly >= 1 && afterwards === 'undefined | true | fetched Ada' && !/own=1/.test(claudes), `at first ${sawEarly} kept; then ${afterwards}; Claude's tabs: ${claudes.slice(0, 300)}`);
+      // On a miss, what the extension did about the early start, for the next look.
+      const early = sawEarly >= 1 ? '' : ((await mcp.tool('safari_status', { trace: true })).text.match(/early-[\w-]+[^\n]*/g) || []).slice(-8).join(' / ');
+      check('in a tab of the person\'s own, the recorder drops what it saw and takes itself out', sawEarly >= 1 && afterwards === 'undefined | true | fetched Ada' && !/own=1/.test(claudes), `at first ${sawEarly} kept (navigate took ${openedAt - armedAt} ms, looked until ${sawAt - openedAt} ms after opening); then ${afterwards}; early start: ${early || 'nothing in the trace'}; Claude's tabs: ${claudes.slice(0, 300)}`);
       if (own && own.tab) await rig.cmd({ cmd: 'close', tab: own.tab });
 
       // A site on the never-list gets no early start at all: never.localhost (the main test site
