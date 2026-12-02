@@ -1815,7 +1815,15 @@ class Rig {
       fs.writeFileSync(path.join(work, 'note.txt'), 'unreleased\n');
       await git(work, 'commit', '-q', '-am', 'after the release');
       await git(work, 'push', '-q', origin, 'main');
+      fs.writeFileSync(path.join(upHome, 'update.lock'), JSON.stringify({ pid: process.pid, at: Date.now() }));
+      const upLocked = await up();
+      check('claufari update waits for an update that is already running, and builds nothing', upLocked.code === 1 && /already running/.test(upLocked.text) && !/stand-in install ran/.test(upLocked.text), upLocked.text);
+      fs.unlinkSync(path.join(upHome, 'update.lock'));
+      fs.writeFileSync(path.join(upHome, 'update.json'), JSON.stringify({ lastError: { at: Date.now(), message: 'the build of v0.0.2 failed: old news' } }));
       const upNewer = await up();
+      let upState = {};
+      try { upState = JSON.parse(fs.readFileSync(path.join(upHome, 'update.json'), 'utf8')); } catch (e) { upState = {}; }
+      check('... and after it installs by hand, the old failure is no longer reported', !upState.lastError && !fs.existsSync(path.join(upHome, 'update.lock')), JSON.stringify(upState));
       check('claufari update moves to the newest release tag, not the tip of main', upNewer.code === 0 && /stand-in install ran/.test(upNewer.text) && /Updated\./.test(upNewer.text) && fs.readFileSync(path.join(lab, 'got', 'note.txt'), 'utf8') === 'three\n', upNewer.text);
       await git(path.join(lab, 'got'), 'commit', '-q', '--allow-empty', '-m', 'mine');
       await release('v0.0.3', 'four\n');
