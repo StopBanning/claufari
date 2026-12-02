@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Claufari updates itself.** Once a day, while Claude uses Safari, the bridge looks for a newer release. When there is one, it waits until Claude has been quiet for five minutes, then builds and installs it; the pill at the bottom of Claude's tab says "Claufari updated to x.y.z" for a few seconds, and the next tool result says so too. A build that fails or hangs (10-minute limit) leaves the installed copy as it was and is tried again the next day; `claufari doctor` shows when it last checked and any failure. A folder someone is working in is never touched, and `"autoUpdate": false` in `config.json` turns it off. The installer asks to answer macOS's keychain question with Always Allow, so later updates can sign by themselves, and the one-line installer no longer downloads a shallow copy.
 - **`claufari update` installs the newest release, not the newest commit.** It used to pull the tip of `main`, so between releases it could install work that had been merged but not yet released or reviewed. It now moves to the newest release tag, and leaves alone a folder with commits of its own. A download made with the one-line installer's old shallow clone is deepened first.
 
 ## 0.8.4 (1 Dec 2026)

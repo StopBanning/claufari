@@ -1,6 +1,6 @@
 # Updating by itself
 
-Status: design, 1 Dec 2026. Not built yet.
+Status: built (PRs 95-99), 2 Dec 2026. The plan is `auto-update-build-plan.md`.
 
 ## Why
 

@@ -1708,6 +1708,28 @@ class Rig {
       });
       check('claufari doctor names what is missing and how to fix it', doctorRun.code === 1 && /FAIL  The app is not installed/.test(doctorRun.text) && /scripts\/install\.sh/.test(doctorRun.text) && /Start with the first FAIL/.test(doctorRun.text), doctorRun.text);
       check('... and confirms the parts that work', /ok {4}Bridge settings are in place/.test(doctorRun.text) && /ok {4}The bridge reaches the extension/.test(doctorRun.text), doctorRun.text);
+      const doctorWith = async (state, config) => {
+        const cfgFile = path.join(home, 'config.json');
+        const cfgBefore = fs.readFileSync(cfgFile, 'utf8');
+        fs.writeFileSync(path.join(home, 'update.json'), JSON.stringify(state));
+        if (config) fs.writeFileSync(cfgFile, JSON.stringify(Object.assign(JSON.parse(cfgBefore), config)));
+        try {
+          return await new Promise((resolve) => {
+            const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'doctor'], { env: { ...env, CIS_APP: path.join(home, 'Nowhere.app'), CIS_DOCTOR_SKIP_CLAUDE: '1' } });
+            let text = '';
+            proc.stdout.on('data', (d) => { text += d; });
+            proc.on('exit', () => resolve(text));
+          });
+        } finally {
+          fs.writeFileSync(cfgFile, cfgBefore);
+          try { fs.unlinkSync(path.join(home, 'update.json')); } catch (e) { /* gone */ }
+        }
+      };
+      const dOk = await doctorWith({ checkedAt: Date.now(), lastError: null });
+      const dFailed = await doctorWith({ checkedAt: Date.now(), lastError: { at: Date.now(), message: 'the build of v9.9.9 failed: no compiler' } });
+      const dOff = await doctorWith({}, { autoUpdate: false });
+      check('doctor reports updating by itself: on and when it last checked, a failed update, or off', /ok {4}Updates by itself: on, last checked/.test(dOk)
+        && /note  Updates by itself: the last update failed on .*no compiler/.test(dFailed) && /Updates by itself: off/.test(dOff), dOk + dFailed + dOff);
       // setup, in the harness: there is no installed app here, so it must stop at step 1 and
       // change nothing.
       const configBefore = fs.readFileSync(path.join(home, 'config.json'), 'utf8');
