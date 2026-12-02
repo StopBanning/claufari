@@ -430,10 +430,19 @@
   let earlyTimer = null;
   const EARLY = { id: 'cis-early', js: ['page-hook.js'], matches: ['http://*/*', 'https://*/*'], runAt: 'document_start', world: 'MAIN', allFrames: true };
 
-  async function disarmEarly() {
+  // Registering and unregistering run one after the other, never overlapping: an unregister
+  // still on its way when the next action registers again would otherwise land after it, leaving
+  // earlyOn true with nothing registered (and Safari's "duplicate" answer to the register
+  // taken for success), so new pages lost the early start until the next five quiet seconds.
+  let earlyQueue = Promise.resolve();
+  const earlyStep = (fn) => (earlyQueue = earlyQueue.then(fn, fn));
+
+  function disarmEarly() { return earlyStep(disarmNow); }
+  async function disarmNow() {
     if (!earlyOn) return;
     earlyOn = false;
     try { await B.scripting.unregisterContentScripts({ ids: [EARLY.id] }); } catch (e) { /* was not registered */ }
+    note('early-unregistered', {});
   }
 
   // Sites on the never-list are left out of it altogether, so a bank's page that happens to load
@@ -449,10 +458,13 @@
     return Array.from(out);
   }
 
-  async function armEarly() {
-    if (!settings.keepAlive || !B.scripting.registerContentScripts) return;
+  function armEarly() {
+    if (!settings.keepAlive || !B.scripting.registerContentScripts) return Promise.resolve();
     clearTimeout(earlyTimer);
     earlyTimer = setTimeout(disarmEarly, 5000);
+    return earlyStep(armNow);
+  }
+  async function armNow() {
     const exclude = neverPatterns();
     const key = exclude.join(' ');
     if (earlyOn && key === earlyExclude) return;
@@ -473,13 +485,13 @@
         break;
       } catch (e) {
         failure = e;
-        if (/duplicate|already|exist/i.test(String((e && e.message) || e))) { failure = null; break; }
+        if (/duplicate|already|exist/i.test(String((e && e.message) || e))) { failure = null; note('early-register-duplicate', {}); break; }
       }
     }
     if (failure) { earlyOn = false; earlyExclude = ''; note('early-register-failed', { message: String((failure && failure.message) || failure).slice(0, 120) }); }
   }
   // A registration left over from an earlier run of the extension must not linger.
-  try { const gone = B.scripting.unregisterContentScripts && B.scripting.unregisterContentScripts({ ids: [EARLY.id] }); if (gone && gone.catch) gone.catch(() => {}); } catch (e) { /* nothing registered */ }
+  earlyStep(async () => { try { if (B.scripting.unregisterContentScripts) await B.scripting.unregisterContentScripts({ ids: [EARLY.id] }); } catch (e) { /* nothing registered */ } });
 
   async function inject(tabId) {
     // Every frame gets its own copy, so frames from other sites can be read and driven too.

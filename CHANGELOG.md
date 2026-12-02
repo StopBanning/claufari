@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The early start for pages loaded during an action no longer goes missing.** Switching it off five seconds after an action could overlap with the next action switching it on, and leave it marked on with nothing registered, so new pages lost it until the next quiet spell. The two now run one after the other, and `safari_status` with `trace` records each.
 - **An option wrapping a link is listed once in what changed.** MDN's search suggestions are options that each hold a link of the same name, so every suggestion showed twice under "New:" and once more as new text. The inner one is listed, as `find` already does.
 - **What changed after an action includes what appears inside web components.** The report watched the page but not its shadow roots, so on MDN typing in the search box brought suggestions and no mention of them. Open shadow roots are now watched too, and dialogs, menus and announcements inside them are noticed.
 - **Suggestions rebuilt at each key are reported after typing.** A search box that redraws its list of suggestions on every key press (most do) got no mention in what changed: the list typed into being with the first key and drawn again with the next was taken for text that was there all along. What appeared during the action now always counts as new.
