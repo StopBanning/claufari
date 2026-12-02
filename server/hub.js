@@ -650,6 +650,7 @@ async function onClientMessage(client, msg) {
     sendClient(client, { type: 'result', id: msg.id, ok: true, result: snapshot });
     return;
   }
+  if (msg.type === 'call') lastCommandAt = Date.now();
   if (msg.type === 'call' && PROFILE_TOOLS.has(msg.tool)) { await profileTool(client, msg); return; }
   if (msg.type === 'call') {
     const waitMs = Math.min(Number(msg.waitMs) || 0, 30000);
@@ -781,6 +782,61 @@ function onClientConnection(socket) {
 // True once this process holds the port, and with it the socket and pid files.
 let owner = false;
 
+// ---------------------------------------------------------------- updating by itself
+// docs/design/auto-update.md: once a day, look for a newer release; when there is one and no
+// command has come for a while, start the updater (server/updater.js) and step aside. The
+// installer stops this bridge once the new files are in place.
+const UPDATE_EVERY_MS = process.env.CIS_UPDATE_EVERY_MS != null ? Number(process.env.CIS_UPDATE_EVERY_MS) : 24 * 60 * 60 * 1000;
+const UPDATE_QUIET_MS = Number(process.env.CIS_UPDATE_QUIET_MS) || 5 * 60 * 1000;
+const LOCK_STALE_MS = 30 * 60 * 1000;
+let lastCommandAt = Date.now();
+let updateTarget = null;
+let updateBusy = false;
+
+function updateLockHeld() {
+  try {
+    const held = JSON.parse(fs.readFileSync(path.join(P.home, 'update.lock'), 'utf8'));
+    if (Date.now() - held.at >= LOCK_STALE_MS) return false;
+    process.kill(held.pid, 0);
+    return true;
+  } catch (e) { return false; }
+}
+
+async function maybeUpdate() {
+  if (updateBusy || !owner) return;
+  updateBusy = true;
+  try {
+    const U = require('./lib/updates.js');
+    if (readConfig() && readConfig().autoUpdate === false) { U.writeState({ skipped: 'turned off' }); updateTarget = null; return; }
+    if (!updateTarget) {
+      const state = U.readState();
+      if (state.checkedAt && Date.now() - state.checkedAt < UPDATE_EVERY_MS) return;
+      let src = '';
+      try { src = fs.readFileSync(path.join(P.home, 'source'), 'utf8').trim(); } catch (e) { src = ''; }
+      if (!src) return;
+      const tags = await U.releaseTags(src);
+      if (!tags) return; // no network: not counted as a check, so it runs again soon
+      const tag = U.newestRelease(tags, U.installedVersion());
+      // Already installed by an earlier run (the new version takes over when this bridge stops).
+      if (!tag || (state.justUpdated && 'v' + state.justUpdated.to === tag)) { U.writeState({ checkedAt: Date.now(), target: tag, skipped: null }); return; }
+      const folder = await U.folderState(src, tag);
+      if (!folder.ok) { U.writeState({ checkedAt: Date.now(), target: tag, skipped: folder.reason }); return; }
+      updateTarget = tag;
+      log('a newer release is out; updating once Claude is quiet', { tag });
+    }
+    if (pending.size || Date.now() - lastCommandAt < UPDATE_QUIET_MS || updateLockHeld()) return;
+    fs.writeFileSync(path.join(P.home, 'update.lock'), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const child = spawn(process.execPath, [path.join(__dirname, 'updater.js')], { detached: true, stdio: 'ignore', env: process.env });
+    child.unref();
+    log('updater started', { tag: updateTarget, pid: child.pid });
+    updateTarget = null;
+  } catch (e) {
+    log('update check failed', String(e && e.message || e));
+  } finally {
+    updateBusy = false;
+  }
+}
+
 function shutdown(code) {
   // Only the bridge that owns these files may remove them. A second bridge that lost the
   // race at startup used to delete the running one's socket on its way out.
@@ -834,6 +890,8 @@ function start() {
       fs.writeFileSync(P.pid, String(process.pid));
       log('hub started', { pid: process.pid, port: config.port, version: VERSION });
       armIdleExit();
+      maybeUpdate();
+      setInterval(maybeUpdate, Math.min(60 * 1000, UPDATE_QUIET_MS));
     });
   });
 }
