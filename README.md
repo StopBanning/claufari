@@ -46,10 +46,12 @@ asks you per site or may act everywhere, whether to use real clicks, registering
 Claude Code and the other AI tools on your Mac, and adding it to the Claude desktop app. Then start a new Claude session and ask it to do something in Safari.
 
 Claufari keeps itself up to date: once a day, while Claude uses Safari, it looks for a newer release and
-installs it the next time Claude has been quiet for five minutes; the pill at the bottom of Claude's tab then
-says "Claufari updated to x.y.z" for a few seconds. A failed update leaves the installed copy as it was. A
-folder someone is working in (another branch, changes or commits of its own) is never touched. To turn it off,
-set `"autoUpdate": false` in `~/Library/Application Support/Claufari/config.json`.
+installs it the next time Claude has been quiet in Safari for 30 minutes; the pill at the bottom of Claude's tab
+then says "Claufari updated to x.y.z" for a few seconds. A failed update leaves the installed copy as it was. It
+needs a copy signed with your Apple ID's certificate (an unsigned copy is updated by hand) and Apple's command
+line tools; without them it does nothing, and `claufari doctor` says why. A folder someone is working in
+(another branch, changes or commits of its own) is never touched. To turn it off, set `"autoUpdate": false` in
+`~/Library/Application Support/Claufari/config.json`.
 
 `claufari update` does the same by hand: it gets the newest release (never unreleased work) and installs it, and `claufari doctor`
 checks every link and says how to fix the first thing that is wrong. If `claufari` is not

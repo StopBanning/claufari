@@ -800,7 +800,8 @@ let owner = false;
 // command has come for a while, start the updater (server/updater.js) and step aside. The
 // installer stops this bridge once the new files are in place.
 const UPDATE_EVERY_MS = process.env.CIS_UPDATE_EVERY_MS != null ? Number(process.env.CIS_UPDATE_EVERY_MS) : 24 * 60 * 60 * 1000;
-const UPDATE_QUIET_MS = Number(process.env.CIS_UPDATE_QUIET_MS) || 5 * 60 * 1000;
+// Thirty minutes (decided 2 Dec 2026): five could fall inside a task while Claude waits for an answer.
+const UPDATE_QUIET_MS = Number(process.env.CIS_UPDATE_QUIET_MS) || 30 * 60 * 1000;
 const LOCK_STALE_MS = 30 * 60 * 1000;
 let lastCommandAt = Date.now();
 // The line for the agent's next result. The installer restarts the bridge before the updater
@@ -849,7 +850,7 @@ async function maybeUpdate() {
       const folder = await U.folderState(src, tag);
       if (!folder.ok) { U.writeState({ checkedAt: Date.now(), target: tag, skipped: folder.reason }); return; }
       updateTarget = tag;
-      log('a newer release is out; updating once Claude is quiet', { tag });
+      log('a newer release is out; updating once Claude is quiet', { tag, quietMinutes: Math.round(UPDATE_QUIET_MS / 60000) });
     }
     if (pending.size || Date.now() - lastCommandAt < UPDATE_QUIET_MS || updateLockHeld()) return;
     fs.writeFileSync(path.join(P.home, 'update.lock'), JSON.stringify({ pid: process.pid, at: Date.now() }));
