@@ -45,7 +45,9 @@ const dropLock = () => { try { fs.unlinkSync(lockFile); } catch (e) { /* gone */
 // install.sh with no terminal, stopped (with everything it started) at the limit.
 function build(src) {
   return new Promise((resolve) => {
-    const child = spawn(path.join(src, 'scripts', 'install.sh'), [], { cwd: src, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CLAUFARI_FROM_GET: '1' } });
+    // A bridge started by the Claude desktop app has a bare PATH; install.sh runs `node` by name.
+    const PATH = [path.dirname(process.execPath), process.env.PATH || '', '/usr/bin:/bin:/usr/sbin:/sbin'].filter(Boolean).join(':');
+    const child = spawn(path.join(src, 'scripts', 'install.sh'), [], { cwd: src, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PATH, CLAUFARI_FROM_GET: '1' } });
     let out = '';
     const keep = (d) => { out = (out + d).slice(-20000); };
     child.stdout.on('data', keep);
