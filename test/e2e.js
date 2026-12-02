@@ -1991,6 +1991,124 @@ class Rig {
       await pushSettings();
     });
 
+    await section('updating by itself', async () => {
+      // A bridge of its own (own folder and port, no Safari), a stand-in repository whose
+      // installer writes a marker, and short timings: the update may start 1.5 s after the last call.
+      const run = (cmd, args, opts) => new Promise((resolve) => {
+        const proc = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+        let text = '';
+        proc.stdout.on('data', (d) => { text += d; });
+        proc.stderr.on('data', (d) => { text += d; });
+        proc.on('exit', (code) => resolve({ code, text }));
+      });
+      const git = (cwd, ...args) => run('git', ['-C', cwd, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args]);
+      let port = 47990;
+      const labs = [];
+      const makeLab = async (config) => {
+        const dir = fs.mkdtempSync('/tmp/cis-au-');
+        const origin = path.join(dir, 'origin.git');
+        const work = path.join(dir, 'work');
+        const src = path.join(dir, 'src');
+        const home = path.join(dir, 'home');
+        await run('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+        await run('git', ['init', '-q', '-b', 'main', work]);
+        fs.mkdirSync(path.join(work, 'scripts'));
+        fs.writeFileSync(path.join(work, 'scripts', 'install.sh'), '#!/bin/sh\nsleep "${CIS_TEST_SLOW:-0}"\necho ran >> "$CIS_TEST_MARK"\n', { mode: 0o755 });
+        await git(work, 'add', '-A');
+        await git(work, 'commit', '-q', '-m', 'one');
+        await git(work, 'tag', 'v0.0.1');
+        await git(work, 'commit', '-q', '--allow-empty', '-m', 'two');
+        await git(work, 'tag', 'v0.0.2');
+        await git(work, 'push', '-q', origin, 'main', 'v0.0.1', 'v0.0.2');
+        await run('git', ['clone', '-q', '--branch', 'v0.0.1', origin, src]);
+        await git(src, 'checkout', '-q', '-B', 'main');
+        fs.mkdirSync(home, { mode: 0o700 });
+        fs.writeFileSync(path.join(home, 'source'), src + '\n');
+        fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(Object.assign({ port: port++, token: 'a'.repeat(64) }, config || {})));
+        const lab = { dir, home, mark: path.join(dir, 'mark'), procs: [] };
+        labs.push(lab);
+        return lab;
+      };
+      const startHub = (lab, extra) => {
+        const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'hub.js')], { stdio: 'ignore', env: { ...process.env, CIS_HOME: lab.home, CIS_IDLE_EXIT_MS: '60000', CIS_UPDATE_EVERY_MS: '0', CIS_UPDATE_QUIET_MS: '1500',
+          CIS_UPDATE_NO_VERIFY: '1', CIS_VERSION_OVERRIDE: '0.0.1', CIS_TEST_MARK: lab.mark, ...extra } });
+        lab.procs.push(proc);
+        return proc;
+      };
+      // Speaks the bridge's own line protocol; a call with waitMs 0 is answered at once (no Safari here).
+      const connect = async (lab) => {
+        for (let i = 0; i < 50 && !fs.existsSync(path.join(lab.home, 'hub.sock')); i++) await sleep(100);
+        const sock = require('net').connect(path.join(lab.home, 'hub.sock'));
+        const waiting = new Map();
+        let buf = '';
+        let next = 1;
+        sock.setEncoding('utf8');
+        sock.on('data', (d) => { buf += d; let nl; while ((nl = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, nl); buf = buf.slice(nl + 1); try { const m = JSON.parse(line); if (waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); } } catch (e) { /* not ours */ } } });
+        await new Promise((r) => sock.on('connect', r));
+        sock.write(JSON.stringify({ type: 'hello', clientId: 'au-test', name: 'test' }) + '\n');
+        return {
+          call: () => new Promise((resolve) => { const id = next++; waiting.set(id, resolve); sock.write(JSON.stringify({ type: 'call', id, tool: 'tabs_context', args: {}, waitMs: 0 }) + '\n'); }),
+          close: () => sock.destroy(),
+        };
+      };
+      const marks = (lab) => { try { return fs.readFileSync(lab.mark, 'utf8').split('\n').filter(Boolean).length; } catch (e) { return 0; } };
+      const waitFor = async (test, ms) => { for (let t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) if (test()) return true; return test(); };
+      const stateOf = (lab) => { try { return JSON.parse(fs.readFileSync(path.join(lab.home, 'update.json'), 'utf8')); } catch (e) { return {}; } };
+      try {
+        const a = await makeLab();
+        startHub(a);
+        const ca = await connect(a);
+        await ca.call();
+        const quietStart = Date.now();
+        const started = await waitFor(() => marks(a) > 0, 6000);
+        check('the bridge starts the updater once commands have stopped for the quiet time', started && Date.now() - quietStart >= 1400, `marker after ${Date.now() - quietStart} ms; ` + JSON.stringify(stateOf(a)));
+        await sleep(3500);
+        check('... and does not update to the same release again', marks(a) === 1, `${marks(a)} installs`);
+        ca.close();
+
+        const b = await makeLab();
+        startHub(b);
+        const cb = await connect(b);
+        for (let t0 = Date.now(); Date.now() - t0 < 4000; await sleep(500)) await cb.call();
+        const during = marks(b);
+        const after = await waitFor(() => marks(b) > 0, 6000);
+        check('... and a command resets the wait', during === 0 && after, `during ${during}, after ${after}`);
+        cb.close();
+
+        const c = await makeLab({ autoUpdate: false });
+        startHub(c);
+        const cc = await connect(c);
+        await cc.call();
+        await sleep(5000);
+        check('... and does nothing when autoUpdate is false', marks(c) === 0 && stateOf(c).skipped === 'turned off', JSON.stringify(stateOf(c)));
+        cc.close();
+
+        const d = await makeLab();
+        fs.writeFileSync(path.join(d.home, 'update.lock'), JSON.stringify({ pid: process.pid, at: Date.now() - 60 * 1000 }));
+        startHub(d);
+        const cd = await connect(d);
+        await cd.call();
+        await sleep(5000);
+        const heldOff = marks(d) === 0;
+        fs.writeFileSync(path.join(d.home, 'update.lock'), JSON.stringify({ pid: process.pid, at: Date.now() - 31 * 60 * 1000 }));
+        const tookOver = await waitFor(() => marks(d) > 0, 6000);
+        check('... and only one updater runs: a fresh lock holds it off, one older than 30 minutes is taken over', heldOff && tookOver, `held off ${heldOff}, took over ${tookOver}`);
+        cd.close();
+
+        const e = await makeLab();
+        startHub(e, { CIS_TEST_SLOW: '3' });
+        const ce = await connect(e);
+        await ce.call();
+        await waitFor(() => fs.existsSync(path.join(e.home, 'update.lock')), 6000);
+        const t0 = Date.now();
+        const answer = await Promise.race([ce.call(), sleep(2000).then(() => null)]);
+        check('... and a call made during the update is answered', !!answer && Date.now() - t0 < 2000 && marks(e) === 0, JSON.stringify(answer));
+        ce.close();
+      } finally {
+        for (const lab of labs) for (const proc of lab.procs) { try { proc.kill(); } catch (err) { /* gone */ } }
+      }
+    });
+
     await section('nothing is left behind', async () => {
       const centerOf = async (urlPart, selector) => (await rig.eval(urlPart, `(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`)).value;
       const countTabs = async (part) => (await rig.cmd({ cmd: 'tabs' })).tabs.filter((t) => t.url.includes(part)).length;
