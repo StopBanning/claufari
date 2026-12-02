@@ -109,9 +109,12 @@ const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
 <h2>Examples</h2>
 <p>Nested lists become one list:</p>
 <code-sample data-code="const a = [1, [2, 3]];|console.log(a.flatten());"></code-sample>
+<p>Prints <b>a</b>rray items:</p>
+<code-sample data-code="1|2|3"></code-sample>
 <p>The end of the examples, with enough text after them to be sure nothing is cut or moved out of place in what get_page_text gives back.</p>
 <hidden-sample style="display:none" data-code="never shown"></hidden-sample>
 <search-box></search-box>
+<div><input type="search" id="built-search" aria-label="Search the built docs"><div id="built-holder"></div></div>
 <div><input type="search" id="light-search" aria-label="Search the plain docs"><ul id="light-list"></ul></div>
 </main>
 <script>
@@ -127,6 +130,13 @@ const DOCS = `${head('Docs')}<body><main><h1>flatten()</h1>
   document.getElementById('light-search').addEventListener('input', (e) => {
     const ul = document.getElementById('light-list'); const q = e.target.value;
     ul.innerHTML = ''; for (const w of ['fold()', 'forEach()']) if (q && w.startsWith(q)) { const li = document.createElement('li'); li.innerHTML = '<a href="#' + w + '">' + w + ' page</a>'; ul.append(li); }
+  });
+  document.getElementById('built-search').addEventListener('input', (e) => {
+    const holder = document.getElementById('built-holder'); let ul = holder.querySelector('ul');
+    const make = (w) => { const li = document.createElement('li'); li.innerHTML = '<a href="#' + w + '">' + w + ' entry</a>'; return li; };
+    if (!ul) { ul = document.createElement('ul'); for (const w of ['map()', 'max()']) ul.append(make(w)); holder.append(ul); return; }
+    for (const li of Array.from(ul.children)) li.remove();
+    for (const w of ['map()', 'max()']) ul.append(make(w));
   });
   customElements.define('search-box', class extends HTMLElement {
     connectedCallback() {
@@ -469,6 +479,9 @@ const TARGETS = `${head('Targets')}<body><h1>Targets</h1>
 <ul role="group" aria-label="Make a Color selection"><li><input type="submit" role="radio" aria-checked="false" aria-labelledby="sw0" value="" style="width:20px;height:20px"><div id="sw0"><style>.sw { color: var(--x); }</style><img alt="Agave Green" src="/pixel.png" width="10" height="10"><span style="display:none">$36.99</span><div>$36.99</div><div>In Stock</div></div></li></ul>
 <div style="position:absolute;left:-9999px;top:0"><a href="#k">Cart, shift, option, c</a> <button type="button">Add to cart, shift, option, K</button></div>
 <button type="button" id="moreColors">More options</button>
+<button type="button" id="hamburger">Menu</button><div role="menu" aria-label="Account"><div role="menuitem" tabindex="0">Settings</div><div role="menuitem" tabindex="0">Help</div></div>
+<div id="carousel" style="width:300px;overflow-x:auto;white-space:nowrap"><span style="display:inline-block;width:1200px">first slides</span><a href="#slide" id="slide" style="display:inline-block;width:200px">Deal of the day</a><span style="display:inline-block;width:1200px">more slides</span></div>
+<a href="#archive">Deal of the day archive</a>
 <div><button type="button">Clear editor contents</button> <button type="button">Export editor state</button><div contenteditable="true" id="lex" style="border:1px solid #999;min-height:20px">${'Welcome to the playground, where a long text sits in the editor. '.repeat(8)}</div></div>
 <textarea id="code" aria-label="File code" style="width:300px;height:40px">${'// line of code\n'.repeat(20)}const MARKER_IN_CODE = 1;</textarea>
 <pre id="out"></pre>

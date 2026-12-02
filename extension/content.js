@@ -741,6 +741,17 @@
 
   // ------------------------------------------------------------------ find
 
+  // Out of sight only because a carousel or table scrolled it aside: the container that clips it
+  // is itself on the page. Parked panels (left -9999px) have no such container.
+  function scrolledAway(el) {
+    for (let a = el && el.parentElement, i = 0; a && a !== document.body && i < 30; a = a.parentElement, i++) {
+      const cs = winOf(a).getComputedStyle(a);
+      if (cs.overflowX === 'visible' && cs.overflowY === 'visible') continue;
+      const r = a.getBoundingClientRect();
+      return r.right + winOf(a).scrollX > -500 && r.bottom + winOf(a).scrollY > -500;
+    }
+    return false;
+  }
   const ROLE_WORDS = {
     button: ['button', 'clickable'], btn: ['button', 'clickable'], link: ['link'], links: ['link'],
     input: ['textbox', 'searchbox', 'combobox', 'spinbutton'], field: ['textbox', 'searchbox', 'combobox', 'spinbutton'], box: ['textbox', 'searchbox', 'checkbox'],
@@ -867,14 +878,15 @@
         if (missed > misses || !hits) continue;
         // The whole-query bonus is for names; a query that is only a kind of control is not one.
         const kindOnly = words.length === 1 && !!ROLE_WORDS[words[0]];
-        if (!kindOnly && name === query) score += 10;
+        // ...but a control named exactly that (a "Menu" button) is still the best fit.
+        if (name === query) score += 10;
         else if (!kindOnly && name.includes(query)) score += 5;
         if (node.interactive) score += 2;
         if (node.role === 'text') score -= 1;
         // Parked off the page's left or top edge (Amazon's keyboard-shortcut panel at left -9800px):
         // nobody sees it, so it comes after everything that is on the page.
         const b = node.box;
-        if (b && (b.x + b.w + window.scrollX < -500 || b.y + b.h + window.scrollY < -500)) score -= 6;
+        if (b && (b.x + b.w + window.scrollX < -500 || b.y + b.h + window.scrollY < -500) && !scrolledAway(el)) score -= 6;
         const base = score; // before the length tiebreak, for ordinals
         // Prefer the tightest match, except when the element was picked by its kind alone ("editor"):
         // an editor's name is all its text, however long.
@@ -1055,7 +1067,9 @@
       if (lines[i].trim() === '1') {
         let n = 1;
         while (i + n < lines.length && lines[i + n].trim() === String(n + 1)) n++;
-        if (n >= 3) { i += n - 1; continue; }
+        // A gutter stands beside as many lines of code as it counts; a program's output "1 2 3" does not.
+        const rest = lines.slice(i + n);
+        if (n >= 3 && rest.length >= n && rest[0].trim() && !/^\d+$/.test(rest[0].trim())) { i += n - 1; continue; }
       }
       out.push(lines[i]);
     }
@@ -1096,7 +1110,7 @@
       let at = words.length ? -1 : prevEnd;
       for (const take of [words.length, 3]) {
         if (at >= 0 || !take || take > words.length) continue;
-        const re = new RegExp(words.slice(-take).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'ig');
+        const re = new RegExp(words.slice(-take).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'), 'ig'); // pieces may meet with no space ("$38<sup>.99</sup>")
         re.lastIndex = prevStart;
         for (let m = re.exec(text); m; m = re.exec(text)) {
           if (m.index + m[0].length >= prevEnd) { at = m.index + m[0].length; prevStart = m.index; break; }
@@ -3131,8 +3145,8 @@
       if (quiet(el)) continue;
       const all = n.nodeType === 1 ? [n].concat(Array.from(n.querySelectorAll('*'))).filter((c) => INTERACTIVE_ROLES.has(roleOf(c))) : [];
       // An option wrapping a link of the same name (MDN's search suggestions) is one thing: the inner one is listed.
-      const names = new Map(all.map((c) => [c, nameFor(c)]));
-      const controls = all.filter((c) => !names.get(c) || !all.some((o) => o !== c && c.contains(o) && names.get(o) === names.get(c)));
+      const names = all.length > 200 ? null : new Map(all.map((c) => [c, nameFor(c)]));
+      const controls = all.length > 200 ? all : all.filter((c) => !names.get(c) || !all.some((o) => o !== c && c.contains(o) && names.get(o) === names.get(c)));
       for (const c of all) addedControls.add(describe(c));
       const plain = plainText(n);
       if (plain.length < 2 || removedText.has(plain)) continue; // nothing to say, or drawn again unchanged
