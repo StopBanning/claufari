@@ -7,7 +7,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFile, execFileSync } = require('child_process');
+const os = require('os');
+const { execFile, execFileSync, spawnSync } = require('child_process');
 const { VERSION, paths } = require('./config.js');
 
 // The version this copy runs. CIS_VERSION_OVERRIDE is for tests only.
@@ -20,6 +21,24 @@ function toolsReady() {
   try {
     const dir = execFileSync('/usr/bin/xcode-select', ['-p'], { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
     return !!dir && fs.existsSync(path.join(dir, 'usr', 'bin', 'git'));
+  } catch (e) { return false; }
+}
+
+// The app this code belongs to when it runs from inside one; otherwise the usual place.
+function appPath() {
+  if (process.env.CIS_APP) return process.env.CIS_APP;
+  const inside = path.resolve(__dirname, '..', '..', '..', '..');
+  if (inside.endsWith('.app')) return inside;
+  return path.join(os.homedir(), 'Applications', 'Claufari.app');
+}
+
+// Signed with a certificate (not ad hoc): an ad hoc copy runs only while Safari allows unsigned
+// extensions, so it is replaced by hand, never by itself.
+const UNSIGNED = 'this copy is unsigned (ad hoc), so it is updated by hand: claufari update';
+function signedWithCertificate(app = appPath()) {
+  try {
+    const r = spawnSync('/usr/bin/codesign', ['-dvv', app], { timeout: 10000, encoding: 'utf8' });
+    return r.status === 0 && /^Authority=/m.test(String(r.stderr || ''));
   } catch (e) { return false; }
 }
 
@@ -101,4 +120,4 @@ function writeState(patch) {
   return next;
 }
 
-module.exports = { NO_TOOLS, toolsReady, installedVersion, newestRelease, releaseTags, folderState, moveTo, readState, writeState, git };
+module.exports = { NO_TOOLS, toolsReady, UNSIGNED, signedWithCertificate, appPath, installedVersion, newestRelease, releaseTags, folderState, moveTo, readState, writeState, git };
