@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.5 (2 Dec 2026)
 
 - **Claufari updates itself.** Once a day, while Claude uses Safari, the bridge looks for a newer release. When there is one, it waits until Claude has been quiet in Safari for 30 minutes, then builds and installs it; the pill at the bottom of Claude's tab says "Claufari updated to x.y.z" for a few seconds, and the next tool result says so too. A build that fails or hangs (10-minute limit) leaves the installed copy as it was and is tried again the next day; `claufari doctor` shows when it last checked and any failure. It never pops up a dialog: without Apple's command line tools it does nothing and says so, and a copy signed ad hoc (no Apple ID certificate) is left to `claufari update` by hand. A release whose code says another version is not installed. A folder someone is working in is never touched, and `"autoUpdate": false` in `config.json` turns it off. The installer asks to answer macOS's keychain question with Always Allow when it signs with a certificate, so later updates can sign by themselves.
 - **The installer swaps the new app in only after it passes its check.** It used to delete the installed app before copying and checking the new one, so a failed copy or signature check left no app at all.
