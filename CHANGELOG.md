@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Tool descriptions are a third shorter.** What Claude reads about Claufari's tools in every session went from about 21,700 characters to 14,700: the same tools and arguments, with repeats and notes the tools' own answers already give taken out.
+
 ## 0.8.6 (2 Dec 2026)
 
 - **New tool: `emulate_media` shows a tab in dark or light mode, or as it prints, without changing the Mac.** Claude can check how a site looks in the other mode or what its print styles do. It rewrites the page's style rules for dark mode and printing, including ones nested in other rules and stylesheets from other sites (fetched by the extension when the page may not read them), and the page's own `matchMedia` checks and their change listeners see the same. Form controls follow on pages that support both modes. It stays on in that tab across page loads until set back with `colorScheme: "system"` and `media: "screen"`. Print view is the print styles, not the printed page breaks.
