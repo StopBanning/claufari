@@ -432,6 +432,11 @@ class Rig {
       check('file_upload: missing file is a clear error', missing.isError && /No such file/.test(missing.text), missing.text);
       const rel = await mcp.tool('file_upload', { tabId: tab, ref, paths: ['relative.txt'] });
       check('file_upload: relative paths are refused', rel.isError && /not an absolute path/.test(rel.text), rel.text);
+      // Field note, 3 Dec: X read the file and cleared its input in the change handler, so the
+      // answer listed no files at all ("Attached to file-input <input>: .").
+      await rig.eval('/form.html', `(() => { const i = document.querySelector('input[type=file]'); i.addEventListener('change', () => { i.value = ''; }, { once: true }); })()`);
+      const cleared = await mcp.tool('file_upload', { tabId: tab, ref, paths: [file] });
+      check('file_upload: names the file even when the page clears its input at once', !cleared.isError && /cis-upload\.txt \(24 bytes\)/.test(cleared.text), cleared.text);
     });
 
     await section('navigation', async () => {

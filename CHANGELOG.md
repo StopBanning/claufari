@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Tool descriptions are a third shorter.** What Claude reads about Claufari's tools in every session went from about 21,700 characters to 14,700: the same tools and arguments, with repeats and notes the tools' own answers already give taken out.
+- **`file_upload` names the file even when the page clears its input at once.** X takes the file and empties its file input in the same moment, so the answer read "Attached to file-input <input>: ." with no file named, though the file had been given.
 
 ## 0.8.6 (2 Dec 2026)
 
