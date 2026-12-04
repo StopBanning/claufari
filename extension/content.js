@@ -2609,9 +2609,13 @@
       if (!input.multiple && files.length > 1) throw new Error('That file input takes one file; you gave ' + files.length + '.');
       for (const f of files) transfer.items.add(f);
       input.files = transfer.files;
+      // Read back before the events: pages often take the file and clear the input in their
+      // change handler (X does), which left the answer naming no file at all.
+      const given = Array.from(input.files).map((f) => `${f.name} (${f.size} bytes)`);
+      const label = describe(input);
       input.dispatchEvent(new win.Event('input', { bubbles: true, composed: true }));
       input.dispatchEvent(new win.Event('change', { bubbles: true }));
-      return { how: 'file input', target: describe(input), files: Array.from(input.files).map((f) => `${f.name} (${f.size} bytes)`) };
+      return { how: 'file input', target: label, files: given };
     }
 
     // No file input: treat the element as a drop zone.
