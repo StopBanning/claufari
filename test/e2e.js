@@ -2052,6 +2052,23 @@ class Rig {
       fs.writeFileSync(path.join(claudeExt, 'local.claufari', 'manifest.json'), JSON.stringify({ name: 'claufari' }));
       const already = await run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: appEnv });
       check('... and says so when the Claude app already has it', already.code === 0 && /Already added to the Claude app/.test(already.text), already.text);
+      // With Claude Code registered too, the app's Code chats would load every tool twice
+      // (the app passes its extensions to them), so setup does not offer it, and warns if both are on.
+      const fakeBin = path.join(lab, 'bin');
+      fs.mkdirSync(fakeBin);
+      fs.writeFileSync(path.join(fakeBin, 'claude'), '#!/bin/sh\necho "claufari:\\n  Type: stdio"\n', { mode: 0o755 });
+      const codeEnv = { ...appEnv, PATH: `${fakeBin}:/usr/bin:/bin` };
+      delete codeEnv.CIS_DOCTOR_SKIP_CLAUDE;
+      const twice = await run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: codeEnv });
+      check('setup warns when Claude Code and the Claude app extension both have Claufari', twice.code === 0 && /Claude Code: registered/.test(twice.text) && /loads? the Safari tools twice/.test(twice.text), twice.text);
+      const settings = path.join(lab, 'Claude Extensions Settings');
+      fs.mkdirSync(settings);
+      fs.writeFileSync(path.join(settings, 'local.claufari.json'), JSON.stringify({ isEnabled: false }));
+      const off = await run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: codeEnv });
+      check('... but not when that extension is switched off', off.code === 0 && /switched off in the Claude app/.test(off.text) && !/twice/.test(off.text), off.text);
+      fs.rmSync(path.join(claudeExt, 'local.claufari'), { recursive: true });
+      const notOffered = await run(process.execPath, [path.join(ROOT, 'server', 'cli.js'), 'setup'], { env: { ...codeEnv, CIS_SETUP_ANSWERS: ',,,,,,,,,,y' } });
+      check('... and does not offer the extension when Claude Code already has Claufari', notOffered.code === 0 && /7\. The Claude app/.test(notOffered.text) && !/Add Claufari to the Claude app\?/.test(notOffered.text) && /double-click: .*Claufari\.mcpb/.test(notOffered.text), notOffered.text);
       fs.rmSync(lab, { recursive: true, force: true });
       const wrong = await cli(['no_such_tool']);
       check('an unknown tool fails with a clear message and exit code 1', wrong.code === 1 && /Unknown tool/.test(wrong.out), wrong.out);
