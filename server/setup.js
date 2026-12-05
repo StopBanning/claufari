@@ -56,13 +56,19 @@ async function liveStatus() {
 }
 
 // Whether the Claude desktop app already has the Claufari extension. Only looks.
-function claudeHasBundle() {
+// 'on', 'off' (installed but switched off in the Claude app) or '' (not installed).
+function claudeBundleState() {
   const dir = process.env.CIS_CLAUDE_EXTENSIONS || path.join(os.homedir(), 'Library', 'Application Support', 'Claude', 'Claude Extensions');
   let names = [];
-  try { names = fs.readdirSync(dir); } catch (e) { return false; }
-  return names.some((name) => {
+  try { names = fs.readdirSync(dir); } catch (e) { return ''; }
+  const id = names.find((name) => {
     try { return JSON.parse(fs.readFileSync(path.join(dir, name, 'manifest.json'), 'utf8')).name === 'claufari'; } catch (e) { return false; }
   });
+  if (!id) return '';
+  try {
+    if (JSON.parse(fs.readFileSync(path.join(path.dirname(dir), 'Claude Extensions Settings', id + '.json'), 'utf8')).isEnabled === false) return 'off';
+  } catch (e) { /* no settings file: Claude counts it as on */ }
+  return 'on';
 }
 
 async function main() {
@@ -176,13 +182,15 @@ async function main() {
   // 6. Claude Code
   step(6, 'Claude Code and other AI tools');
   const server = path.join(app, 'Contents', 'Resources', 'server', 'mcp-server.js');
+  let codeHasIt = false;
   if (process.env.CIS_DOCTOR_SKIP_CLAUDE) say('   (Skipped.)');
   else {
     const reg = await run('claude', ['mcp', 'get', 'claufari'], 20000);
     if (reg.missing) say(`   The claude command was not found. If you use Claude Code, register Claufari with:\n   claude mcp add claufari -s user -- node "${server}"`);
-    else if (/claufari/.test(reg.out) && reg.ok) say('   Claude Code: registered. New sessions get the Safari tools.');
+    else if (/claufari/.test(reg.out) && reg.ok) { codeHasIt = true; say('   Claude Code: registered. New sessions get the Safari tools.'); }
     else if (q.canAsk && /^y/i.test(await q.ask('   Not registered with Claude Code yet. Register it now? [Y/n]', 'y'))) {
       const added = await run('claude', ['mcp', 'add', 'claufari', '-s', 'user', '--', 'node', server], 30000);
+      codeHasIt = added.ok;
       say(added.ok ? '   Claude Code: registered. New sessions get the Safari tools.' : '   That did not work. Run: claufari doctor');
     } else say(`   Claude Code: not registered. To do it yourself:\n   claude mcp add claufari -s user -- node "${server}"`);
     await require('./clients.js').offer(q, say, server);
@@ -193,14 +201,27 @@ async function main() {
   if (claudeApp) {
     step(7, 'The Claude app');
     const bundle = path.join(app, 'Contents', 'Resources', 'Claufari.mcpb');
-    say('   Claude Code is covered above. The Claude desktop app\'s own chats can use Safari too, through an extension');
-    say('   that only starts this same Claufari; nothing extra runs, and nothing leaves this Mac that Claude did not read.');
-    if (claudeHasBundle()) say('   Already added to the Claude app.');
-    else if (!fs.existsSync(bundle)) say('   This copy has no bundle for it. Run claufari update (or scripts/install.sh), then this again.');
-    else if (q.canAsk && /^y/i.test(await q.ask('   Add Claufari to the Claude app? Claude will show its own Install button. [y/N]', 'n'))) {
-      const opened = await run('/usr/bin/open', ['-a', claudeApp, bundle]);
-      say(opened.ok ? '   Claude should be showing "Claufari" with an Install button. That click is yours; then Safari tools appear in new chats.' : `   That did not open. Double-click this file instead: ${bundle}`);
-    } else say(`   Left out. To add it later, double-click: ${bundle}`);
+    const state = claudeBundleState();
+    // The Claude app hands its extensions to its own Code chats too, so with Claude Code
+    // registered as well, every Code chat there would load the Safari tools twice.
+    if (codeHasIt && state === 'on') {
+      say('   Claufari is in the Claude app and in Claude Code, so the app\'s Code chats load the Safari tools twice.');
+      say('   If you only use Code chats there, switch Claufari off in the Claude app\'s extension settings.');
+    } else if (state === 'off') say('   The Claude app has Claufari, switched off in the Claude app.');
+    else if (state === 'on') say('   Already added to the Claude app.');
+    else if (codeHasIt) {
+      say('   Not offered: Claude Code already has Claufari, and the Claude app passes its extensions to its Code');
+      say('   chats, so adding it would load every Safari tool twice there. Only for Safari in the app\'s other chats,');
+      say(`   double-click: ${bundle}`);
+    } else {
+      say('   The Claude desktop app\'s own chats can use Safari too, through an extension that only starts this');
+      say('   same Claufari; nothing extra runs, and nothing leaves this Mac that Claude did not read.');
+      if (!fs.existsSync(bundle)) say('   This copy has no bundle for it. Run claufari update (or scripts/install.sh), then this again.');
+      else if (q.canAsk && /^y/i.test(await q.ask('   Add Claufari to the Claude app? Claude will show its own Install button. [y/N]', 'n'))) {
+        const opened = await run('/usr/bin/open', ['-a', claudeApp, bundle]);
+        say(opened.ok ? '   Claude should be showing "Claufari" with an Install button. That click is yours; then Safari tools appear in new chats.' : `   That did not open. Double-click this file instead: ${bundle}`);
+      } else say(`   Left out. To add it later, double-click: ${bundle}`);
+    }
   }
 
   q.close();

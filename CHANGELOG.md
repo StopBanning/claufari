@@ -4,6 +4,7 @@
 
 - **Tool descriptions are a third shorter.** What Claude reads about Claufari's tools in every session went from about 21,700 characters to 14,700: the same tools and arguments, with repeats and notes the tools' own answers already give taken out.
 - **`file_upload` names the file even when the page clears its input at once.** X takes the file and empties its file input in the same moment, so the answer read "Attached to file-input <input>: ." with no file named, though the file had been given.
+- **`claufari setup` no longer loads the Safari tools twice.** The Claude desktop app passes its extensions to its Code chats too, so with Claude Code registered as well, every Code chat there got two sets of tools. Setup now offers the app extension only when Claude Code does not have Claufari, and says so when both are switched on.
 
 ## 0.8.6 (2 Dec 2026)
 
