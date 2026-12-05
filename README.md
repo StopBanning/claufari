@@ -175,6 +175,11 @@ the Claufari already installed on your Mac, so the app, Claude Code and the `cla
 command always run the same version, and everything stays local. Without Claufari installed
 it offers a single tool that says how to install it.
 
+**Skip it if you only use Claude Code, even inside the desktop app.** The app hands its
+extensions to its Code chats as well, so with both installed every Code chat loads the Safari
+tools twice: two sets of tools and two copies of their instructions in every session. Add
+the extension only if you want Safari in the app's own chats.
+
 ## Other AI tools
 
 Claufari is a plain local MCP server, so anything that speaks MCP can use it. `claufari
