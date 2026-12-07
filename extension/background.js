@@ -1372,7 +1372,7 @@
   // ---------------------------------------------------------------- javascript_tool
 
   // Runs inside the page. Must be self-contained: it is serialized and injected.
-  async function pageEval(code, limit) {
+  async function pageEval(code, limit, runId) {
     const KEY = /pass(word|wd)?|secret|token|auth|session|cookie|api[-_]?key|credential|private[-_]?key|csrf|xsrf|jwt|bearer/i;
     const HIDDEN = '[hidden: looks like a credential]';
     const secretish = (s) => /^eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}$/.test(s) ||
@@ -1460,6 +1460,11 @@
     };
     const NOT_A_VALUE = /^(const|let|var|if|for|while|do|switch|try|throw|return|function|class|break|continue|import|export|debugger)\b/;
 
+    // Which scripts are still running, so a script past the time limit can be told apart from
+    // one that has just ended.
+    const RUNNING = Symbol.for('claufari.running');
+    const running = window[RUNNING] || (window[RUNNING] = new Set());
+    running.add(runId);
     let value;
     try {
       const run = (0, eval);
@@ -1483,6 +1488,8 @@
     } catch (e) {
       if (e && e.name === 'EvalError') return { csp: true };
       return { threw: true, text: e && e.name ? e.name + ': ' + e.message : String(e) };
+    } finally {
+      running.delete(runId);
     }
     let out;
     if (value === undefined) out = 'undefined';
@@ -1674,6 +1681,34 @@
     await run('js');
   }
 
+  // A script past javascript_tool's time limit goes on running in the page: one that never
+  // ended grew a tab to 35.8 GB and froze the Mac (7 Dec 2026). A page cannot stop a script
+  // from outside it, so the tab is reloaded. Returns the error to give Claude.
+  async function stopRunaway(tab, world, runId) {
+    const still = (id) => { const r = window[Symbol.for('claufari.running')]; return !!(r && r.has(id)); };
+    let running = true; // no answer at all: the page is stuck in the script
+    try {
+      running = firstResult(await withTimeout(B.scripting.executeScript(Object.assign({ target: { tabId: tab.id }, func: still, args: [runId] }, world === 'page' ? { world: 'MAIN' } : {})), 5000, 'timeout')) !== false;
+    } catch (e) { running = true; }
+    if (!running) return new ToolError('The script did not finish within 40 s. It has ended since, but its value was not kept: run it again with less to do.');
+    try {
+      const seq = metaFor(tab.id).nav.seq;
+      await B.tabs.reload(tab.id);
+      await waitForLoad(tab.id, 30000, seq);
+    } catch (e) {
+      return new ToolError(`The script did not finish within 40 s and is still running in the page, using its memory and processor. Reloading the tab to stop it failed (${(e && e.message) || e}): reload or close the tab.`);
+    }
+    const shared = state.shared.has(tab.id) ? ' This is a tab the person shared with you: tell them it was reloaded.' : '';
+    // A loop with no pause holds the page itself, and Safari cannot reload a page that never
+    // lets go: say so rather than claim it stopped.
+    let answers = false;
+    try { answers = Array.isArray(await withTimeout(B.scripting.executeScript({ target: { tabId: tab.id }, func: () => true }), 3000, 'timeout')); } catch (e) { answers = false; }
+    if (!answers) {
+      return new ToolError('The script did not finish within 40 s and still holds the page (a loop with no pause), so it does not answer and Safari could not reload it. Close the tab with tabs_close to stop it' + (state.shared.has(tab.id) ? ' (this is a tab the person shared with you: ask them first)' : '') + '.');
+    }
+    return new ToolError('The script did not finish within 40 s and was still running in the page, where a script that never ends keeps using memory and the processor, so Claufari reloaded the tab to stop it. Anything not saved on the page is gone.' + shared + ' Check that loops end, and split long work into shorter calls.');
+  }
+
   async function javascriptTool(client, args) {
     if (args.action && args.action !== 'javascript_exec') throw new ToolError('javascript_tool only supports action "javascript_exec".');
     const code = String(args.text || '');
@@ -1685,13 +1720,15 @@
     await recheck(tab);
     let world = 'page';
     let res;
+    const runId = Date.now().toString(36) + Math.random().toString(36).slice(2);
     try {
-      res = firstResult(await withTimeout(B.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func: pageEval, args: [code, 50000] }), 40000, LONG));
+      res = firstResult(await withTimeout(B.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func: pageEval, args: [code, 50000, runId] }), 40000, LONG));
       if (res && res.csp) {
         world = 'isolated';
-        res = firstResult(await withTimeout(B.scripting.executeScript({ target: { tabId: tab.id }, func: pageEval, args: [code, 50000] }), 40000, LONG));
+        res = firstResult(await withTimeout(B.scripting.executeScript({ target: { tabId: tab.id }, func: pageEval, args: [code, 50000, runId] }), 40000, LONG));
       }
     } catch (e) {
+      if (e instanceof ToolError && e.message === LONG) throw await stopRunaway(tab, world, runId);
       if (e instanceof ToolError) throw e;
       throw await accessProblem(tab.id, e);
     }

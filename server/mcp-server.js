@@ -177,7 +177,7 @@ async function notConnectedHelp() {
 
 function toolTimeout(name, args) {
   if (name === 'navigate') return 75000;
-  if (name === 'javascript_tool') return 50000;
+  if (name === 'javascript_tool') return 90000; // 40 s for the script, then time to stop one that runs on
   if (name === 'file_upload' || name === 'upload_image') return 90000;
   if (name === 'gif_creator') return 180000;
   if (name === 'computer' && args && args.action === 'screenshot' && (args.full_page || args.ref || args.target)) return 120000;

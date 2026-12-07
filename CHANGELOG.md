@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`javascript_tool` stops a script that is still running after 40 s.** It used to answer "did not finish within 40 s" and leave the script running in the page: one that never ended kept growing a tab until it held 35.8 GB and froze a 16 GB Mac. Now Claufari checks whether the script is still running and, if it is, reloads the tab to stop it and says so. A loop with no pause holds the page so that Safari cannot reload it: the answer says that, and to close the tab.
+
 ## 0.8.7 (7 Dec 2026)
 
 - **Tool descriptions are a third shorter.** What Claude reads about Claufari's tools in every session went from about 21,700 characters to 14,700: the same tools and arguments, with repeats and notes the tools' own answers already give taken out.
