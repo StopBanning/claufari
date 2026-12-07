@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Pages that pass through a sign-in page on the never-list open.** Signed in to Google, a Google Form goes by accounts.google.com for a moment and comes straight back, and Claufari sent the tab back to its start page at that moment, so the form could not be opened. A tab now gets 4 seconds to move on from a never-listed page by itself; nothing of Claude's runs there meanwhile, and every tool still refuses such a page. A page that stops on one is sent back, and `navigate` and `tabs_create` now say so as an error naming the site. Before, the note was lost when Safari gave the tab a new id, and the answer read only "Now at ... start.html", as if the page had opened.
+
 ## 0.8.8 (7 Dec 2026)
 
 - **`form_input` replaces the text in editors like TikTok's caption box instead of adding to it.** Draft.js keeps its own copy of where the caret is and learns that the text was selected only a moment later, so a caption put into a box that already held the video's file name went in front of it, and clearing the box emptied what it showed but not the editor's own text (TikTok still counted 146 characters). `form_input` now waits until the page has seen the selection before putting the text in.

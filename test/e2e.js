@@ -893,7 +893,7 @@ class Rig {
       check('tabs_create refuses a never-listed site', created.isError && /never-list/.test(created.text), created.text);
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
       await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: `setTimeout(() => { location.href = ${JSON.stringify(neverUrl)}; }, 50); 'going'` });
-      await sleep(2500);
+      await sleep(5500); // a page gets 4 s to pass through a never-listed site by itself
       const where = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs;
       check('a page that sends the tab to a never-listed site ends on Claude\'s start page', where.length > 0 && where.every((t) => !t.url.includes(neverHost)) && where.some((t) => /start\.html/.test(t.url)), JSON.stringify(where));
       const hit = never.hits ? JSON.stringify(never.hits).slice(0, 200) : '';
@@ -901,6 +901,20 @@ class Rig {
       if (back) tab = back.tabId;
       const home2 = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
       check('Claude can carry on afterwards', !home2.isError && /Title: Test form/.test(home2.text), home2.text + hit);
+      // A Google Form went through accounts.google.com (never-listed) and navigate said only
+      // "Now at ... start.html": the note was kept under the tab's in-between id (7 Dec 2026).
+      const viaNever = await mcp.tool('navigate', { tabId: tab, url: U('/redirect?to=' + encodeURIComponent(neverUrl)) });
+      check('navigate that a redirect takes to a never-listed site says so, as an error', viaNever.isError && new RegExp(neverHost.replace(/[.]/g, '\\.') + '.*never-list').test(viaNever.text), viaNever.text);
+      const backHome = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs.find((t) => /start\.html/.test(t.url));
+      if (backHome) tab = backHome.tabId;
+      // Signed in to Google, a Google Form passes through accounts.google.com and comes straight
+      // back: it must open, not be sent home on the way.
+      const through = await mcp.tool('navigate', { tabId: tab, url: U('/redirect?to=' + encodeURIComponent(never.origin + '/bounce?to=' + encodeURIComponent(U('/form.html')))) });
+      check('a page that only passes through a never-listed site on its way opens', !through.isError && /Title: Test form/.test(through.text), through.text);
+      const created2 = await mcp.tool('tabs_create', { url: U('/redirect?to=' + encodeURIComponent(neverUrl)) });
+      check('tabs_create that a redirect takes to a never-listed site says so, as an error', created2.isError && /never-list/.test(created2.text), created2.text);
+      const leftover = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs.filter((t) => t.tabId !== tab && t.tabId !== Number(tab));
+      for (const t of leftover) await mcp.tool('tabs_close', { tabId: t.tabId });
 
       // Close the popup page again so later sections see the windows as before.
       const popupTab = where.find((t) => /popup\.html/.test(t.url));

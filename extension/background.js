@@ -101,6 +101,8 @@
     if (state.sharedHosts.has(oldId)) { state.sharedHosts.set(newId, state.sharedHosts.get(oldId)); state.sharedHosts.delete(oldId); }
     const meta = state.tabs.get(oldId);
     if (meta) { state.tabs.delete(oldId); if (!state.tabs.has(newId)) state.tabs.set(newId, meta); }
+    // Sending a tab back from a never-listed site gives it a new id too: the note goes with it.
+    if (bounces.has(oldId)) { bounces.set(newId, bounces.get(oldId)); bounces.delete(oldId); }
     updateBadge();
   }
 
@@ -1825,7 +1827,14 @@
       }
       if (args.url) {
         await waitForLoad(tab.id, 30000, -1, tab.windowId);
-        const fresh = (await followTab(tab.id, tab.windowId)) || tab;
+        let fresh = (await followTab(tab.id, tab.windowId)) || tab;
+        // Stopped on a never-listed page (a sign-in it did not pass through): home now, and say so.
+        if (bounceIfNever(fresh.id, fresh.url)) {
+          await waitForLoad(fresh.id, 10000, metaFor(fresh.id).nav.seq, tab.windowId);
+          fresh = (await followTab(tab.id, tab.windowId)) || fresh;
+        }
+        const bounced = takeBounce(fresh.id);
+        if (bounced) throw new ToolError(`Opened tab ${fresh.id}, but ${PERM.hostKey(url) || 'the page'} did not open. ${bounced} (Sign-in pages such as accounts.google.com are on it by default: a page that stops on one cannot be opened.)`);
         return done(`Opened tab ${fresh.id}: ${fresh.url}\nTitle: ${fresh.title || ''}`);
       }
       return done(`Opened tab ${tab.id} (blank). Use navigate to load a page.`);
@@ -1852,6 +1861,7 @@
       const seq = meta.nav.seq;
       const target = String(args.url || '').trim();
       if (!target) throw new ToolError('navigate needs "url".');
+      const earlier = takeBounce(tab.id); // from before this call: said as a note, not as this page's outcome
       const lower = target.toLowerCase();
       if (lower === 'back' || lower === 'forward') {
         const to = meta.at + (lower === 'back' ? -1 : 1);
@@ -1900,9 +1910,15 @@
         }
       }
       const outcome = await waitForLoad(tab.id, 45000, seq, tab.windowId);
-      const fresh = await followTab(tab.id, tab.windowId);
+      let fresh = await followTab(tab.id, tab.windowId);
       if (!fresh) throw new ToolError('The tab closed during navigation.');
+      // It loaded and stopped on a never-listed page (a sign-in it did not pass through): home now.
+      if (bounceIfNever(fresh.id, fresh.url)) {
+        await waitForLoad(fresh.id, 10000, metaFor(fresh.id).nav.seq, tab.windowId);
+        fresh = (await followTab(tab.id, tab.windowId)) || fresh;
+      }
       const lines = [`Now at ${fresh.url}`, `Title: ${fresh.title || ''}`];
+      if (earlier) lines.push(`(Before this: ${earlier.charAt(0).toLowerCase() + earlier.slice(1)})`);
       if (fresh.id !== tab.id) {
         // Said in full once per session; the old id keeps working, so later it is one short line.
         if (!client.toldNewIds) lines.push(`Safari gave this tab a new id: use tabId ${fresh.id} from now on (${tab.id} still works as an alias, and so will later ones).`);
@@ -1911,7 +1927,8 @@
       }
       if (outcome === 'timeout') lines.push('The page is still loading after 45 s; you can keep going or wait.');
       const bounced = takeBounce(fresh.id);
-      if (bounced) lines.push(bounced);
+      // Landing back on the start page is not a page that opened: say so as an error.
+      if (bounced) throw new ToolError(`${target === 'reload' ? 'The reload' : PERM.hostKey(normalizeUrl(target)) || 'The page'} did not open. ${bounced} (Sign-in pages such as accounts.google.com are on it by default: a page that stops on one cannot be opened.)`);
       const found = await drain(fresh.id);
       await recordFrame(fresh, 'Opened ' + fresh.url, null);
       return done(lines.concat(dialogNotes(found)).join('\n'));
@@ -2320,9 +2337,36 @@
   // A tab in Claude's scope has landed on a never-listed site (a redirect, a link, history).
   // Claude's own tab goes back to the start page. A tab the person shared is theirs: it stays
   // where it is and stops being shared.
-  function bounceIfNever(tabId, url) {
+  // `pass`: the page may only be passing through. Signed in to Google, a Google Form goes by
+  // accounts.google.com for a moment and comes straight back (7 Dec 2026); sending the tab home
+  // at once made such pages impossible to open. So the tab gets a few seconds to move on by
+  // itself, with nothing of Claude's in it: no recorder is put in, and every tool refuses a
+  // never-listed page (and sends it home at once). If it is still there after that, it goes home.
+  const PASS_MS = 4000;
+  function bounceIfNever(tabId, url, pass) {
     const host = PERM.hostKey(url);
     if (!host || !perms.isNever(host)) return false;
+    if (pass && !(state.shared.has(tabId) && !ownerOf(tabId))) {
+      note('never-pass', { tab: tabId });
+      const meta = metaFor(tabId);
+      const mark = meta.neverPass = {};
+      (async () => {
+        const until = Date.now() + PASS_MS;
+        while (Date.now() < until) {
+          await shortWait(250);
+          if (meta.neverPass !== mark) return; // already sent home
+          const t = await tabOrNull(tabId);
+          if (!t) return;
+          const now = PERM.hostKey(t.url);
+          if (!now || !perms.isNever(now)) { meta.neverPass = null; return; } // it moved on by itself
+        }
+        if (meta.neverPass !== mark) return;
+        const t = await tabOrNull(tabId);
+        if (t) bounceIfNever(t.id, t.url);
+      })().catch(() => {});
+      return true;
+    }
+    metaFor(tabId).neverPass = null;
     note('never-list', { tab: tabId, shared: state.shared.has(tabId) && !ownerOf(tabId) });
     if (state.shared.has(tabId) && !ownerOf(tabId)) {
       state.shared.delete(tabId);
@@ -2974,7 +3018,7 @@
     let host = '';
     try { host = new URL(d.url).host; } catch (e) { /* keep empty */ }
     if (host !== meta.host) { meta.console = []; meta.network = []; meta.dialogs = []; meta.dialogPolicy = null; meta.host = host; }
-    if (bounceIfNever(d.tabId, d.url)) return;
+    if (bounceIfNever(d.tabId, d.url, true)) return;
     noteVisit(d.tabId, d.url);
     touchOpen();
     // Get the recorder in as early as Safari allows, so startup logs and dialogs are caught.
