@@ -1376,6 +1376,13 @@ class Rig {
       await sleep(300);
       const editShown = await draftish("document.getElementById('edited').textContent");
       check('form_input over existing text reports the new text, not the old', !editFill.isError && editShown === 'New words now' && /to "New words now"/.test(editFill.text) && !/Old words/.test(editFill.text), `${editFill.text} | ${editShown}`);
+      // TikTok's caption box (Draft.js, 7 Dec 2026) learns of the select-all only from a
+      // selectionchange event, a moment later: the caption went in front of the file name.
+      const caption = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Caption editor'), value: 'close the frame #shortfilm' });
+      const stale = JSON.parse(await draftish('JSON.stringify(window.__stale)'));
+      check('form_input replaces the text in an editor that keeps its own selection (TikTok\'s caption)', !caption.isError && stale.text === 'close the frame #shortfilm', `${caption.text} | ${JSON.stringify(stale)}`);
+      const cleared = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Caption editor'), value: '' });
+      check('... and form_input "" empties its own copy of the text', !cleared.isError && JSON.parse(await draftish('JSON.stringify(window.__stale)')).text === '', `${cleared.text} | ${await draftish('JSON.stringify(window.__stale)')}`);
       // Field notes (Toaster, 30 Nov): a long reply was shown cut with "\u2026", so it was read back again to be sure.
       const long = 'This is a long reply that goes on for a while, so the read-back has to cut it short before the end, ' + 'and the reader still wants to know the whole text went in. '.repeat(2);
       const longFill = await mcp.tool('form_input', { tabId: tab, ref: edited, value: long });

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`form_input` replaces the text in editors like TikTok's caption box instead of adding to it.** Draft.js keeps its own copy of where the caret is and learns that the text was selected only a moment later, so a caption put into a box that already held the video's file name went in front of it, and clearing the box emptied what it showed but not the editor's own text (TikTok still counted 146 characters). `form_input` now waits until the page has seen the selection before putting the text in.
+
 ## 0.8.7 (7 Dec 2026)
 
 - **Tool descriptions are a third shorter.** What Claude reads about Claufari's tools in every session went from about 21,700 characters to 14,700: the same tools and arguments, with repeats and notes the tools' own answers already give taken out.
