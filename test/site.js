@@ -823,6 +823,10 @@ function start() {
     if (url === '/tall.html') return html(TALL);
     if (url === '/hover.html') return html(HOVER);
     if (url === '/draft.html') return html(DRAFT);
+    // Sends the browser on to ?to=, as a sign-in step does (a Google Form through accounts.google.com).
+    // A page that moves on by itself at once, as Google's sign-in does for someone signed in.
+    if (url === '/bounce') return html(`<!doctype html><title>One moment</title><script>location.replace(${JSON.stringify(new URL(req.url, 'http://x').searchParams.get('to'))})</script>`);
+    if (url === '/redirect') { res.writeHead(302, { location: new URL(req.url, 'http://x').searchParams.get('to') }); return res.end(); }
     if (url === '/early.html') return html(EARLY);
     if (url === '/later.html') return html(LATER);
     if (url.split('?')[0] === '/network.html') return html(NETWORK);
