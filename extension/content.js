@@ -1943,6 +1943,23 @@
     });
   }
 
+  // A page learns that the selection changed from a selectionchange event, which the browser
+  // sends in a later task. Draft.js (TikTok's caption box) keeps its own copy of the selection
+  // and inserts where it last saw the caret: text put in straight after a select-all went in
+  // front of the old text instead of replacing it (7 Dec 2026). Call before changing the
+  // selection; the function it returns waits until the page has seen the change.
+  function watchSelection(doc, cap = 250) {
+    let seen = false;
+    const note = () => { seen = true; };
+    doc.addEventListener('selectionchange', note);
+    return async () => {
+      const until = Date.now() + cap;
+      while (!seen && Date.now() < until) await nextTask();
+      doc.removeEventListener('selectionchange', note);
+      await nextTask(); // and the page's own handler of it has had its turn
+    };
+  }
+
   // Runs fn and says whether the browser offered the page an edit (a beforeinput event) meanwhile.
   function offeredEdit(doc, fn) {
     const win = doc.defaultView;
@@ -2503,14 +2520,16 @@
       return out;
     }
 
-    if (isEditable(el)) {
+    if (isEditable(el)) return (async () => {
       const root = editableRoot(el);
       try { root.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
       const range = el.ownerDocument.createRange();
       range.selectNodeContents(root);
       const sel = win.getSelection();
+      const seen = watchSelection(el.ownerDocument);
       sel.removeAllRanges();
       sel.addRange(range);
+      await seen();
       const textValue = String(value).replace(/\r\n?/g, '\n');
       const before = collapse(root.innerText || root.textContent || '');
       const restore = holdCorrection(root);
@@ -2538,22 +2557,20 @@
       // they show the new text. Never report an empty field, or the text that was there before
       // (Threads' Edit post box), that is only not redrawn yet: a retry would put the text in twice.
       const wanted = collapse(textValue).slice(0, 40);
-      return (async () => {
-        let shown = '';
-        const until = Date.now() + 600;
-        for (;;) {
-          shown = collapse(root.innerText || root.textContent || '');
-          if (textValue === '' || shown.includes(wanted) || Date.now() > until) break;
-          await nextTask();
-        }
-        if (textValue !== '' && !shown.includes(wanted) && (!shown || (shown === before && before !== collapse(textValue)))) {
-          return { target: describe(root), note: `The text was put in, but the editor still shows ${shown ? 'what it held before' : 'nothing'}: it may draw it a moment later. Read the field back before trying again, so the text does not go in twice.` };
-        }
-        // Say plainly whether the whole text is there: a long post is shown cut, and a reader
-        // should not need another call to be sure (Reddit's reply box, 30 Nov).
-        return { target: describe(root), now: clip(shown, 120), exact: shown === collapse(textValue), length: textValue.length };
-      })();
-    }
+      let shown = '';
+      const until = Date.now() + 600;
+      for (;;) {
+        shown = collapse(root.innerText || root.textContent || '');
+        if (textValue === '' || shown.includes(wanted) || Date.now() > until) break;
+        await nextTask();
+      }
+      if (textValue !== '' && !shown.includes(wanted) && (!shown || (shown === before && before !== collapse(textValue)))) {
+        return { target: describe(root), note: `The text was put in, but the editor still shows ${shown ? 'what it held before' : 'nothing'}: it may draw it a moment later. Read the field back before trying again, so the text does not go in twice.` };
+      }
+      // Say plainly whether the whole text is there: a long post is shown cut, and a reader
+      // should not need another call to be sure (Reddit's reply box, 30 Nov).
+      return { target: describe(root), now: clip(shown, 120), exact: shown === collapse(textValue), length: textValue.length };
+    })();
 
     throw new Error(`${describe(el)} is not a form control. Click it instead, or pick the input inside it with find.`);
   }

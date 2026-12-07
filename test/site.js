@@ -387,7 +387,35 @@ const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h
 <div id="rich" contenteditable="true" aria-label="Rich text" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"><p><br></p></div>
 <div id="late" contenteditable="true" aria-label="Late editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"></div>
 <div id="edited" contenteditable="true" aria-label="Edit post editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px">Old words here</div>
+<div id="stale" contenteditable="true" aria-label="Caption editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px">my-video-final</div>
 <pre id="out"></pre>
+<script>
+// Like Draft.js (TikTok's caption box, 7 Dec 2026): keeps its own copy of the selection, learnt
+// only from selectionchange events, and makes every edit itself at that selection. It starts
+// with text in it and the caret at its start, as TikTok's box starts with the file's name.
+(() => {
+  const ed = document.getElementById('stale');
+  const model = { text: ed.textContent, start: 0, end: 0 };
+  window.__stale = model;
+  const offset = (node, off) => { const r = document.createRange(); r.selectNodeContents(ed); r.setEnd(node, off); return r.toString().length; };
+  document.addEventListener('selectionchange', () => {
+    const sel = getSelection();
+    if (!sel.rangeCount || !ed.contains(sel.getRangeAt(0).startContainer)) return;
+    const r = sel.getRangeAt(0);
+    model.start = offset(r.startContainer, r.startOffset); model.end = offset(r.endContainer, r.endOffset);
+  });
+  ed.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    let { start, end } = model;
+    if (e.inputType.startsWith('delete') && start === end) start = Math.max(0, start - 1);
+    const data = e.inputType.startsWith('insert') ? (e.data || '') : '';
+    model.text = model.text.slice(0, start) + data + model.text.slice(end);
+    model.start = model.end = start + data.length;
+    ed.textContent = model.text;
+    if (ed.firstChild) { const c = document.createRange(); c.setStart(ed.firstChild, model.start); getSelection().removeAllRanges(); getSelection().addRange(c); }
+  });
+})();
+</script>
 <script>
 // Like Lexical (Threads' post box): takes each edit itself and draws it a moment later.
 (() => {
@@ -531,9 +559,11 @@ const DRAFT = `${head('Draft.js')}
 <script>
 window.__draft = { loaded: !!(window.React && window.ReactDOM && window.Draft), text: '' };
 if (window.__draft.loaded) {
-  const { Editor, EditorState } = Draft;
+  const { Editor, EditorState, ContentState } = Draft;
+  // ?text= starts the editor with text in it, as TikTok's caption box starts with the file's name.
+  const start = new URLSearchParams(location.search).get('text');
   function App() {
-    const [state, setState] = React.useState(() => EditorState.createEmpty());
+    const [state, setState] = React.useState(() => start ? EditorState.createWithContent(ContentState.createFromText(start)) : EditorState.createEmpty());
     window.__draft.text = state.getCurrentContent().getPlainText('\\n');
     return React.createElement(Editor, { editorState: state, onChange: setState, placeholder: "What's happening?", ariaLabel: 'Draft post text', spellCheck: true });
   }

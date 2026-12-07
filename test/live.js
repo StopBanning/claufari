@@ -292,6 +292,32 @@ class Mcp {
       await sleep(400);
       const draft = JSON.parse(await js(tab, "JSON.stringify({ text: window.__draft.text, shown: (document.querySelector('.public-DraftEditor-content') || {}).innerText || '' })"));
       check('the real Draft.js (X\'s post box) gets the text once, exactly', draft.text === line && draft.shown.trim() === line, JSON.stringify(draft));
+      // TikTok's caption box (Draft.js) starts with the video's file name in it (7 Dec 2026).
+      const draftState = async () => JSON.parse(await js(tab, "JSON.stringify({ text: window.__draft.text, shown: ((document.querySelector('.public-DraftEditor-content') || {}).innerText || '').trim() })"));
+      const caption = 'close the frame, then the light goes out in the hall and the door creaks open #shortfilm #horror #fyp';
+      await mcp.tool('navigate', { tabId: tab, url: U('/draft.html?text=my-video-final') });
+      await sleep(1500);
+      const draftBox = await findRef(tab, 'Draft post text');
+      await mcp.tool('form_input', { tabId: tab, ref: draftBox, value: caption });
+      await sleep(400);
+      let st = await draftState();
+      check('form_input replaces the text already in a Draft.js editor (TikTok\'s caption)', st.text === caption && st.shown === caption, JSON.stringify(st));
+      await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Draft post text'), value: '' });
+      await sleep(400);
+      st = await draftState();
+      check('form_input "" empties a Draft.js editor\'s own text, not only what it shows', st.text === '' && st.shown === '', JSON.stringify(st));
+      await mcp.tool('navigate', { tabId: tab, url: U('/draft.html?text=my-video-final') });
+      await sleep(1500);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Draft post text' });
+      await mcp.tool('computer', { action: 'key', tabId: tab, text: 'cmd+a' });
+      await mcp.tool('computer', { action: 'key', tabId: tab, text: 'Backspace' });
+      await sleep(300);
+      st = await draftState();
+      check('cmd+a then Backspace empties a Draft.js editor', st.text === '', JSON.stringify(st));
+      const typed = await mcp.tool('computer', { action: 'type', tabId: tab, text: caption });
+      await sleep(400);
+      st = await draftState();
+      check('a long caption typed into a Draft.js editor comes out whole', st.text === caption && !/blocked or ignored/.test(typed.text), JSON.stringify(st) + ' ' + typed.text);
     });
 
     // What the page's own requests returned, in real Safari (the harness checks the rest).
