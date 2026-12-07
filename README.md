@@ -19,10 +19,16 @@ If you live in Safari, running Chrome next to it just so an AI agent has a brows
 memory and battery, and the agent is not signed in to anything there. Claufari lets Claude
 Code and other MCP clients work in the browser you already use.
 
+It is for people who already run a coding agent on a Mac: it installs from Terminal and builds
+on your machine, because a ready-made signed download needs a paid Apple developer account.
+
 ## Quick start
 
 You need a Mac with Safari, [Node](https://nodejs.org) 18 or newer, the Xcode Command Line
-Tools (`xcode-select --install`), and Claude Code. Then paste one line into Terminal:
+Tools (`xcode-select --install`), and Claude Code or another MCP client (Codex, Cursor, Gemini
+CLI, Antigravity). For Safari to keep the extension across restarts, you also want a free
+"Apple Development" certificate: in Xcode, Settings > Accounts, add your Apple ID and press
+Manage Certificates (see [About signing](#about-signing)). Then paste one line into Terminal:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/StopBanning/claufari/main/scripts/get.sh | bash
@@ -58,7 +64,9 @@ checks every link and says how to fix the first thing that is wrong. If `claufar
 found, `~/.local/bin` is not on your shell's path; the installer prints the line that adds
 it.
 
-**About signing.** Safari only loads an extension that is properly signed. The build signs
+### About signing
+
+Safari only loads an extension that is properly signed. The build signs
 with an "Apple Development" certificate if your keychain has one; a free Apple ID can create
 it in Xcode (Settings > Accounts > Manage Certificates). Without one the build is signed ad
 hoc, which Safari calls unsigned: the extension stays out of Safari's list until you tick
