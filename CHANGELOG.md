@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.8 (7 Dec 2026)
 
 - **`form_input` replaces the text in editors like TikTok's caption box instead of adding to it.** Draft.js keeps its own copy of where the caret is and learns that the text was selected only a moment later, so a caption put into a box that already held the video's file name went in front of it, and clearing the box emptied what it showed but not the editor's own text (TikTok still counted 146 characters). `form_input` now waits until the page has seen the selection before putting the text in.
 - **`javascript_tool` stops a script that is still running after 40 s.** It used to answer "did not finish within 40 s" and leave the script running in the page: one that never ended kept growing a tab until it held 35.8 GB and froze a 16 GB Mac. Now Claufari checks whether the script is still running and, if it is, reloads the tab to stop it and says so. A loop with no pause holds the page so that Safari cannot reload it: the answer says that, and to close the tab.
