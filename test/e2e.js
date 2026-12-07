@@ -413,6 +413,26 @@ class Rig {
       check('js: an exception is an error result', boom.isError && /Error: boom/.test(boom.text), boom.text);
       const undef = await js('void 0');
       check('js: undefined', undef.text.trim() === 'undefined', undef.text);
+
+      // A script that never ends kept running after the 40 s answer and grew a tab to 35.8 GB,
+      // which froze the Mac (7 Dec 2026). Past the limit, the tab is reloaded to stop it.
+      const created = await mcp.tool('tabs_create', { url: U('/form.html?runaway=1') });
+      const rt = Number(/Opened tab (\d+)/.exec(created.text)[1]);
+      const rjs = (code) => mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: rt, text: code });
+      const runaway = await rjs('window.spins = 0; for (;;) { await new Promise((r) => setTimeout(r, 5)); window.spins++; }');
+      check('js: a script still running past the limit is stopped, and the answer says how', runaway.isError && /still running/.test(runaway.text) && /reloaded the tab/.test(runaway.text), runaway.text);
+      const spins1 = (await rjs('String(window.spins)')).text.trim();
+      await sleep(300);
+      const spins2 = (await rjs('String(window.spins)')).text.trim();
+      check('js: ... and it no longer runs in the page', spins1 === 'undefined' && spins2 === 'undefined', `${spins1} then ${spins2}`);
+      // A loop with no await holds the page itself; the reload must still get through.
+      // A loop with no await holds the page itself: Safari cannot reload it, and the answer
+      // must not say it was stopped.
+      const frozen = await rjs('window.stuck = true; for (;;) {}');
+      check('js: a script that holds the page with no pause is reported as still holding it, with what to do', frozen.isError && /still holds the page/.test(frozen.text) && /tabs_close/.test(frozen.text), frozen.text);
+      const closed = await mcp.tool('tabs_close', { tabId: rt });
+      check('js: ... and closing the tab works', !closed.isError, closed.text);
+      check('js: other tabs still answer after that', (await js('1 + 1')).text.trim() === '2');
     });
 
     await section('files', async () => {

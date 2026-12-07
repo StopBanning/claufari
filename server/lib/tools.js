@@ -142,7 +142,7 @@ const TOOLS = [
   },
   {
     name: 'javascript_tool',
-    description: 'Run JavaScript in the page and return the last expression\'s value (promises awaited). No top-level return. Credential-like values are redacted.',
+    description: 'Run JavaScript in the page and return the last expression\'s value (promises awaited). No top-level return. Credential-like values are redacted. A script still running after 40 s is stopped by reloading the tab.',
     inputSchema: {
       type: 'object',
       properties: {
