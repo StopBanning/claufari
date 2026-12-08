@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`form_input` ticks drawn checkboxes such as Google Forms'.** These are not real checkboxes but boxes the page draws, and they change only on a whole press. `form_input` sent a bare click, the box stayed empty, and the answer still read "Set checkbox ... to "unchecked"". It now presses the box as a click does and reads it back; a box that does not change is an error, never reported as set. It also takes "true" and "false" as text.
+
 ## 0.8.9 (7 Dec 2026)
 
 - **Pages that pass through a sign-in page on the never-list open.** Signed in to Google, a Google Form goes by accounts.google.com for a moment and comes straight back, and Claufari sent the tab back to its start page at that moment, so the form could not be opened. A tab now gets 4 seconds to move on from a never-listed page by itself; nothing of Claude's runs there meanwhile, and every tool still refuses such a page. A page that stops on one is sent back, and `navigate` and `tabs_create` now say so as an error naming the site. Before, the note was lost when Safari gave the tab a new id, and the answer read only "Now at ... start.html", as if the page had opened.

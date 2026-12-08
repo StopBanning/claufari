@@ -1417,6 +1417,16 @@ class Rig {
       check('form_input replaces the text in an editor that keeps its own selection (TikTok\'s caption)', !caption.isError && stale.text === 'close the frame #shortfilm', `${caption.text} | ${JSON.stringify(stale)}`);
       const cleared = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Caption editor'), value: '' });
       check('... and form_input "" empties its own copy of the text', !cleared.isError && JSON.parse(await draftish('JSON.stringify(window.__stale)')).text === '', `${cleared.text} | ${await draftish('JSON.stringify(window.__stale)')}`);
+      // Google Forms checkboxes (Jobs chat, 7 Dec 2026): form_input said "unchecked" and the box stayed empty.
+      const gbox = await findRef(tab, 'Remote OK');
+      const ticked = await mcp.tool('form_input', { tabId: tab, ref: gbox, value: true });
+      const gState = await draftish("document.getElementById('gbox').getAttribute('aria-checked')");
+      check('form_input ticks a drawn checkbox that wants a whole press (Google Forms)', !ticked.isError && gState === 'true' && /to "checked"/.test(ticked.text), `${ticked.text} | ${gState}`);
+      const unticked = await mcp.tool('form_input', { tabId: tab, ref: gbox, value: 'false' });
+      const gState2 = await draftish("document.getElementById('gbox').getAttribute('aria-checked')");
+      check('... and unticks it when given "false" as text', !unticked.isError && gState2 === 'false' && /to "unchecked"/.test(unticked.text), `${unticked.text} | ${gState2}`);
+      const locked = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Locked box'), value: true });
+      check('a checkbox that does not change is an error, never "Set ... to unchecked"', locked.isError && /did not change/.test(locked.text) && !/^Set /.test(locked.text), locked.text);
       // Field notes (Toaster, 30 Nov): a long reply was shown cut with "\u2026", so it was read back again to be sure.
       const long = 'This is a long reply that goes on for a while, so the read-back has to cut it short before the end, ' + 'and the reader still wants to know the whole text went in. '.repeat(2);
       const longFill = await mcp.tool('form_input', { tabId: tab, ref: edited, value: long });

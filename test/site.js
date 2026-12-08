@@ -388,7 +388,23 @@ const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h
 <div id="late" contenteditable="true" aria-label="Late editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"></div>
 <div id="edited" contenteditable="true" aria-label="Edit post editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px">Old words here</div>
 <div id="stale" contenteditable="true" aria-label="Caption editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px">my-video-final</div>
+<div id="gbox" role="checkbox" aria-checked="false" aria-label="Remote OK" tabindex="0" style="width:18px;height:18px;border:1px solid #333;margin-top:8px"></div>
+<div id="deadbox" role="checkbox" aria-checked="false" aria-label="Locked box" tabindex="0" style="width:18px;height:18px;border:1px solid #333;margin-top:8px"></div>
 <pre id="out"></pre>
+<script>
+// Like a Google Forms checkbox (7 Dec 2026): a drawn box that changes only on a whole press,
+// mousedown then click; a bare click() from script does nothing. The locked one never changes.
+(() => {
+  const box = document.getElementById('gbox');
+  let pressed = false;
+  box.addEventListener('mousedown', () => { pressed = true; });
+  box.addEventListener('click', () => {
+    if (!pressed) return;
+    pressed = false;
+    setTimeout(() => box.setAttribute('aria-checked', box.getAttribute('aria-checked') === 'true' ? 'false' : 'true'), 0);
+  });
+})();
+</script>
 <script>
 // Like Draft.js (TikTok's caption box, 7 Dec 2026): keeps its own copy of the selection, learnt
 // only from selectionchange events, and makes every edit itself at that selection. It starts
