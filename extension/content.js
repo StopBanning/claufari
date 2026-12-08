@@ -2479,11 +2479,20 @@
     }
 
     const roleAttr = el.getAttribute('role');
-    if ((roleAttr === 'checkbox' || roleAttr === 'switch') && typeof value === 'boolean') {
-      const current = el.getAttribute('aria-checked') === 'true';
-      if (current !== value) el.click();
-      return { target: describe(el), now: el.getAttribute('aria-checked') === 'true' ? 'checked' : 'unchecked' };
-    }
+    if (roleAttr === 'checkbox' || roleAttr === 'switch') return (async () => {
+      const want = typeof value === 'string' ? !/^(false|0|off|no|unchecked|)$/i.test(value.trim()) : !!value;
+      const state = () => el.getAttribute('aria-checked') === 'true';
+      const now = () => (state() ? 'checked' : 'unchecked');
+      if (state() !== want) {
+        // A whole press, as a person's click is: down, up, then click. Drawn checkboxes such as
+        // Google Forms' change only on that; a bare click() left them as they were (7 Dec 2026).
+        const t = resolveTarget({ ref: p.ref });
+        simulateClicks({ target: t, el: t.el, x: t.x, y: t.y, mods: parseModifiers(), button: 0, buttons: 1, count: 1 });
+        for (let i = 0; i < 10 && state() !== want; i++) await nextFrame();
+        if (state() !== want) throw new Error(`${describe(el)} did not change: it is still ${now()}. Try computer left_click on it.`);
+      }
+      return { target: describe(el), now: now() };
+    })();
 
     if (tag === 'input' && inputType(el) === 'file') throw new Error('This is a file input. Use file_upload with this ref.');
 

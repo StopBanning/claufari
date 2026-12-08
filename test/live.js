@@ -284,6 +284,10 @@ class Mcp {
       const paras = await js(tab, "JSON.stringify(Array.from(document.querySelectorAll('#rich p'), (p) => p.innerText))");
       // A blank line is one more Return, an empty paragraph, as a keyboard makes it (since PR 41: Threads lost the gap).
       check('form_input into a rich editor keeps the paragraphs, the blank line and line breaks', paras === JSON.stringify(['First paragraph.', '\n', 'Second paragraph,\nits second line.']), paras);
+      // A drawn checkbox that wants a whole press, like Google Forms' (7 Dec 2026).
+      const ticked = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Remote OK'), value: true });
+      const boxState = await js(tab, "document.getElementById('gbox').getAttribute('aria-checked')");
+      check('form_input ticks a drawn checkbox like Google Forms\'', !ticked.isError && boxState === 'true', `${ticked.text} | ${boxState}`);
       await mcp.tool('navigate', { tabId: tab, url: U('/draft.html') });
       await sleep(1500);
       if (!/true/.test(await js(tab, 'String(window.__draft.loaded)'))) { console.log('      the real Draft.js did not load from unpkg.com: not checked'); return; }
