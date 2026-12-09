@@ -1,0 +1,12 @@
+{
+  "name": "claufari",
+  "description": "Claufari: lets Claude drive your real Safari on a Mac (unofficial).",
+  "owner": { "name": "StopBanning" },
+  "plugins": [
+    {
+      "name": "claufari",
+      "source": "./",
+      "description": "Skills for Claufari, the unofficial Safari driver: how to use it well, and how to install and fix it."
+    }
+  ]
+}

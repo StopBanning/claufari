@@ -205,6 +205,20 @@ setup` offers to register it with the ones it finds on your Mac, each only after
 other tool, point it at `node <server>` over stdio. The site permissions are the same
 whoever is asking: every tool reads freely and acts only where you allowed it.
 
+## Skills for Claude Code
+
+Claufari also comes as a Claude Code plugin with two skills: one teaches Claude how to use
+Claufari well (the fast paths, rich editors, PDFs, what to do when a call fails), and one walks
+a new Mac through installing and fixing it. Inside Claude Code:
+
+```
+/plugin marketplace add StopBanning/claufari
+/plugin install claufari@claufari
+```
+
+The plugin holds no tools: the Safari tools still come from the app, so you install it as above
+(or ask Claude to "install Claufari" once the plugin is in).
+
 ## From a session that is already open
 
 A Claude session only gets MCP tools that were registered before it started. Any session
