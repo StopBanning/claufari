@@ -978,6 +978,16 @@ class Rig {
       const choose = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Choose file button') });
       check('a page that answers a real click by opening a file picker is stopped and Claude is told', /\(real click\)/.test(choose.text) && /file picker/.test(choose.text) && /file_upload/.test(choose.text) && (await out()) === 'asked for a file', choose.text);
 
+      // A real press on a button takes the focus off the field being edited, as a mouse does;
+      // Reddit's post editor only takes in the edit then, and Save did nothing before.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Draft editor') });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'draft text' });
+      const save = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Save draft') });
+      check('a real click on a button takes the focus off the field being edited', /\(real click\)/.test(save.text) && (await out()) === 'saved: draft text', save.text + ' / ' + (await out()));
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Draft editor') });
+      const bold = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Bold') });
+      check('... but not when the page cancels the press, as editor toolbars do', /\(real click\)/.test(bold.text) && (await out()) === 'bold, editor focused: true', bold.text + ' / ' + (await out()));
+
       check('no marker is left on the page', (await pageValue('/slow.html', "document.querySelectorAll('[class*=\"cfr-\"]').length")) === 0);
       check('the app in front did not change', (await front()) === frontBefore && frontBefore === false);
 

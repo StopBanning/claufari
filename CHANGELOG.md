@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Real clicks on buttons move the focus as a mouse does.** With real clicks on, Save on a Reddit post being edited did nothing: Safari's Accessibility press left the focus in the editor, and Reddit takes in an edit only when the editor loses focus. Now, once the genuine mousedown has been through the page, the field being edited loses the focus, as it would under a mouse. The other way round, a press on an editor's toolbar button (one that cancels mousedown to keep the text selected) no longer takes the focus out of the editor.
+
 ## 0.8.10 (7 Dec 2026)
 
 - **`form_input` ticks drawn checkboxes such as Google Forms'.** These are not real checkboxes but boxes the page draws, and they change only on a whole press. `form_input` sent a bare click, the box stayed empty, and the answer still read: Set checkbox ... to "unchecked". It now presses the box as a click does and reads it back; a box that does not change is an error, never reported as set. It also takes "true" and "false" as text.

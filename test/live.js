@@ -497,6 +497,18 @@ class Mcp {
       check('a file picker the page tries to open after a real click is stopped (look: no dialog should be open in Safari)', /\(real click\)/.test(choose.text) && /file picker/.test(choose.text), choose.text);
       check('no marker is left on the page', (await value("String(document.querySelectorAll('[class*=\"cfr-\"]').length)")) === '0');
 
+      // Reddit's post editor takes in an edit only when the editor loses focus. A mouse press on
+      // Save does that; Safari's Accessibility press did not, so Save did nothing.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Draft editor') });
+      await mcp.tool('computer', { action: 'type', tabId: tab, text: 'draft text' });
+      const save = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Save draft') });
+      watchFront('click on Save draft');
+      check('a real click on a button takes the focus off the field being edited', /\(real click\)/.test(save.text) && (await value("document.getElementById('out').textContent")) === 'saved: draft text', save.text + ' / ' + (await value("document.getElementById('out').textContent")));
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Draft editor') });
+      const bold = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Bold') });
+      watchFront('click on Bold');
+      check('... but not when the page cancels the press, as editor toolbars do', /\(real click\)/.test(bold.text) && (await value("document.getElementById('out').textContent")) === 'bold, editor focused: true', bold.text + ' / ' + (await value("document.getElementById('out').textContent")));
+
       await mcp.tool('navigate', { tabId: tab, url: U('/outer.html') });
       const inFrame = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Coupon code field') });
       watchFront('click on a field inside a frame');
