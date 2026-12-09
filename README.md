@@ -100,7 +100,9 @@ uses Chrome. A few things go further:
   that opened (with references to its controls), what the page announced, where the focus
   went, new controls and text, plus any console error or failed request they caused. Claude
   rarely needs to read the page again just to find out.
-- **Reads more.** Shadow DOM and frames, including frames embedded from other sites.
+- **Reads more.** Shadow DOM and frames, including frames embedded from other sites. PDFs too:
+  `get_page_text` fetches a PDF a page shows (with your sign-in) and reads it page by page on
+  your Mac.
 - **Hidden pages keep running.** Safari freezes timers and animations in windows that are
   not on screen; a small in-page layer restores them.
 - **Cleans up.** Windows close when their session ends, abandoned ones are found and closed,

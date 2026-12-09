@@ -10,3 +10,6 @@ echo "built: $ROOT/build/rig"
 swiftc -swift-version 5 -O -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macos13.0" \
   -framework AppKit "$ROOT/app/Helper/main.swift" -o "$ROOT/build/ax-helper" 2>&1 | grep -E "error" || true
 echo "built: $ROOT/build/ax-helper"
+swiftc -swift-version 5 -O -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macos13.0" \
+  "$ROOT/app/PdfText/main.swift" -o "$ROOT/build/pdftext" 2>&1 | grep -E "error" || true
+echo "built: $ROOT/build/pdftext"

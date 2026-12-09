@@ -13,6 +13,7 @@ const { VERSION, paths, ensureHome, readConfig } = require('./lib/config.js');
 const os = require('os');
 const { TOOLS, INSTRUCTIONS, CHROME_NAMES } = require('./lib/tools.js');
 const untrusted = require('./lib/untrusted.js');
+const pdf = require('./lib/pdf.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const text = (t) => ({ type: 'text', text: String(t) });
@@ -247,6 +248,11 @@ async function forward(name, args) {
   if (!result.isError && !untrusted.PLAIN_TOOLS.has(name)) {
     content = content.map((c) => (c && c.type === 'text' ? text(untrusted.wrap(c.text)) : c));
   }
+  if (result.pdf && !result.isError) {
+    const read = await readPdf(result.pdf, args);
+    content = [text(untrusted.wrap(String(result.pdf.head || '') + '\n' + read.text))];
+    if (read.isError) return { content, isError: true };
+  }
   if (res.notice) content.unshift(text(String(res.notice).slice(0, 200)));
   // Files the extension produced (a recording, for instance) are written here, on the Mac.
   for (const file of Array.isArray(result.files) ? result.files : []) {
@@ -257,6 +263,27 @@ async function forward(name, args) {
     }
   }
   return { content, isError: !!result.isError };
+}
+
+// A PDF the extension fetched from a page (get_page_text): read on the Mac, laid out by page.
+async function readPdf(file, args) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claufari-pdf-'));
+  const target = path.join(dir, 'document.pdf');
+  try {
+    fs.writeFileSync(target, Buffer.from(String(file.data || ''), 'base64'), { mode: 0o600 });
+    const { pages } = await pdf.extractPdf(target);
+    const r = pdf.formatPages(pages, { maxChars: args.max_chars, from: args.from, offset: args.offset });
+    const about = `PDF: ${file.src} (${pages.length} page${pages.length === 1 ? '' : 's'}, read on this Mac)`;
+    const own = file.pageText ? `\nThe page around it says: ${file.pageText}` : '';
+    if (r.notFound) return { text: `${about}${own}\n\n"${r.notFound}" is not in the PDF's text (${r.total} characters). Try a shorter phrase.` };
+    const where = r.start > 0 ? `From character ${r.start} of ${r.total}\n` : '';
+    const cut = r.truncated ? `\n\n[cut at the character limit, at character ${r.end} of ${r.total}: continue with offset ${r.end}, raise max_chars, or start elsewhere with from]` : '';
+    return { text: `${about}${own}\n${where}\n${r.text}${cut}` };
+  } catch (e) {
+    return { text: `This page shows a PDF (${file.src}), but its text could not be read: ${e.message} Take a screenshot to see it.`, isError: true };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function saveFile(file, folder) {

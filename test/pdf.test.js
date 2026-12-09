@@ -1,0 +1,48 @@
+'use strict';
+// Reading PDFs: the per-page text the Mac's PDF reader returns, laid out and cut like
+// get_page_text's other answers, and the reader itself on a real file.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { formatPages, extractPdf } = require('../server/lib/pdf');
+const { makePdf } = require('./pdf-fixture');
+
+test('pages are numbered and kept in order', () => {
+  const r = formatPages(['alpha words', 'beta words'], {});
+  assert.match(r.text, /--- Page 1 of 2 ---\nalpha words\n\n--- Page 2 of 2 ---\nbeta words/);
+  assert.strictEqual(r.truncated, false);
+});
+
+test('a long PDF is cut at max_chars and says where to go on', () => {
+  const pages = Array.from({ length: 30 }, (_, i) => `page ${i + 1} ` + 'x'.repeat(200));
+  const r = formatPages(pages, { maxChars: 1000 });
+  assert.strictEqual(r.truncated, true);
+  assert.ok(r.text.length <= 1000);
+  const next = formatPages(pages, { maxChars: 1000, offset: r.end });
+  assert.strictEqual(next.start, r.end);
+  assert.ok(next.text.length > 0 && !next.text.startsWith('--- Page 1 of'));
+});
+
+test('from starts at a phrase, and says so when the phrase is not there', () => {
+  const r = formatPages(['intro', 'the Results section', 'end'], { from: 'results section' });
+  assert.match(r.text, /^Results section/);
+  assert.ok(formatPages(['intro'], { from: 'nowhere' }).notFound);
+});
+
+test('pages with no text say so instead of returning nothing', () => {
+  const r = formatPages(['', '  '], {});
+  assert.match(r.text, /no text layer/i);
+});
+
+test('the Mac PDF reader returns the text of every page', { skip: !process.env.CIS_PDF_TEXT && 'CIS_PDF_TEXT not set (scripts/build-rig.sh builds build/pdftext)' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cfr-pdf-'));
+  const file = path.join(dir, 'two.pdf');
+  fs.writeFileSync(file, makePdf(['First page words', 'Second page words']));
+  const r = await extractPdf(file);
+  assert.deepStrictEqual(r.pages.map((p) => p.trim()), ['First page words', 'Second page words']);
+  fs.writeFileSync(file, 'not a pdf');
+  await assert.rejects(extractPdf(file), /not a PDF|could not be opened/i);
+  fs.rmSync(dir, { recursive: true });
+});

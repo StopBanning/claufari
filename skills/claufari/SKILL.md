@@ -37,13 +37,11 @@ descriptions and the server's own instructions cover the basics. This skill adds
   press the site's button. Check the result on the page or after a reload before saying it saved.
 - **Toggles:** "no lines" after an action doesn't prove nothing happened, because field values, shadow roots and
   frames aren't watched. Read the state before pressing a toggle a second time.
-- **PDFs in a page** (`<embed type="application/pdf">`, Safari's PDF viewer): `get_page_text` sees no text. Fetch
-  the file inside the page with `javascript_tool`:
-  `fetch(location.href, {credentials: 'include'})`, or the embed's `src`. Then extract what you need.
-  - Make sure every loop in that script ends. A script that runs forever keeps running in the user's tab after the
-    tool reports a timeout, and it can eat all the Mac's memory.
-  - In `javascript_tool`, wrap code that mixes top-level `await` with function declarations in
-    `(async () => { ... })()`.
+- **PDFs:** `get_page_text` reads a PDF opened in Safari, or one a page shows in an embed or frame (blob: links
+  included), page by page. A scanned PDF has no text layer, so take a screenshot instead. If you write your own
+  `javascript_tool` script for a PDF, make sure every loop in it ends: a script that runs forever keeps running in
+  the user's tab after the tool reports a timeout. In `javascript_tool`, wrap code that mixes top-level `await`
+  with function declarations in `(async () => { ... })()`.
 - **Dialogs** (alert, confirm, prompt) never block: confirm and prompt answer Cancel. To press OK, call
   `browser_dialogs` with `accept_next`, then repeat the action that opens the dialog.
 

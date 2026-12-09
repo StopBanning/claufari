@@ -4,6 +4,8 @@
 // tool that produced them.
 
 const http = require('http');
+const { makePdf } = require('./pdf-fixture');
+const PAPER = makePdf(['First page words', 'Second page words']);
 
 const head = (title, extra = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>
 <style>body{font:15px/1.5 -apple-system,sans-serif;margin:24px;max-width:760px}label{display:block;margin:10px 0}input,select,textarea,button{font:inherit}
@@ -827,6 +829,14 @@ var seen = [];
 dark.addEventListener('change', function (e) { seen.push(e.matches ? 'dark' : 'light'); document.documentElement.setAttribute('data-changes', seen.join(',')); });
 window.addLateRule = function () { var s = document.createElement('style'); s.textContent = '@media (prefers-color-scheme: dark){ #late::after{content:"late-dark"} }'; document.head.appendChild(s); };`;
 
+const PAPER_HTML = `${head('Paper portal')}<h1>Statement</h1><embed src="/paper.pdf" type="application/pdf" width="600" height="400"></body></html>`;
+// A portal that shows its PDF through a blob: link, as many signed-in sites do.
+const BLOB_PAPER_HTML = `${head('Blob portal')}<h1>Statement</h1><div id="slot"></div>
+<script>fetch('/paper.pdf').then(function (r) { return r.blob(); }).then(function (b) {
+  var e = document.createElement('embed'); e.type = 'application/pdf'; e.width = 600; e.height = 400;
+  e.src = URL.createObjectURL(b); document.getElementById('slot').appendChild(e); document.title = 'Blob portal ready';
+});</script></body></html>`;
+
 function start() {
   const hits = [];
   let innerOrigin = '';
@@ -850,6 +860,9 @@ function start() {
     if (url === '/tall.html') return html(TALL);
     if (url === '/hover.html') return html(HOVER);
     if (url === '/draft.html') return html(DRAFT);
+    if (url === '/paper.pdf') { res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store' }); return res.end(PAPER); }
+    if (url === '/paper.html') return html(PAPER_HTML);
+    if (url === '/blob-paper.html') return html(BLOB_PAPER_HTML);
     // Sends the browser on to ?to=, as a sign-in step does (a Google Form through accounts.google.com).
     // A page that moves on by itself at once, as Google's sign-in does for someone signed in.
     if (url === '/bounce') return html(`<!doctype html><title>One moment</title><script>location.replace(${JSON.stringify(new URL(req.url, 'http://x').searchParams.get('to'))})</script>`);

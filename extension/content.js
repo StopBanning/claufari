@@ -1185,6 +1185,54 @@
     return { title: document.title, url: location.href, source, text, truncated, start, end: start + text.length, total };
   }
 
+  // ------------------------------------------------------------------ PDFs
+  //
+  // A PDF shows no text to innerText: Safari draws it in a plugin. pdfSource finds the PDF a page
+  // shows (the page itself, or the largest embed, object or same-site frame holding one), and
+  // pdfBytes fetches it from here, inside the page, so the person's sign-in and the page's own
+  // blob: links work. The bridge reads the text on the Mac.
+
+  const PDF_MAX_BYTES = 30 * 1024 * 1024;
+  const PDF_CHUNK = 3 * 1024 * 1024;
+  const pdfCache = { src: '', bytes: null };
+
+  function pdfSource() {
+    if (document.contentType === 'application/pdf') return { src: location.href, whole: true };
+    const looksPdf = (type, url) => /application\/pdf/i.test(type || '') || /\.pdf([?#]|$)/i.test(url || '');
+    let best = null;
+    let bestArea = 0;
+    for (const el of document.querySelectorAll('embed, object, iframe')) {
+      const url = el.localName === 'object' ? el.data : el.src;
+      if (!url || !looksPdf(el.type, url)) continue;
+      const r = el.getBoundingClientRect();
+      const area = Math.max(r.width, 1) * Math.max(r.height, 1);
+      if (area > bestArea) { best = url; bestArea = area; }
+    }
+    return best ? { src: best, whole: false } : null;
+  }
+
+  async function pdfBytes(params) {
+    const p = params || {};
+    const src = String(p.src || '');
+    if (pdfCache.src !== src || !pdfCache.bytes) {
+      pdfCache.src = ''; pdfCache.bytes = null;
+      let res;
+      try { res = await fetch(src, { credentials: 'include' }); } catch (e) { return { error: 'The PDF could not be fetched from the page (' + (e && e.message || e) + ').' }; }
+      if (!res.ok) return { error: 'The PDF could not be fetched: the site answered ' + res.status + '.' };
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.length > PDF_MAX_BYTES) return { error: 'The PDF is ' + Math.round(bytes.length / 1048576) + ' MB; Claufari reads PDFs up to 30 MB.' };
+      pdfCache.src = src; pdfCache.bytes = bytes;
+    }
+    const all = pdfCache.bytes;
+    const from = Math.max(0, Number(p.offset) || 0);
+    const part = all.subarray(from, Math.min(from + PDF_CHUNK, all.length));
+    let bin = '';
+    for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
+    const end = from + part.length;
+    if (end >= all.length) { pdfCache.src = ''; pdfCache.bytes = null; }
+    return { data: btoa(bin), offset: from, end, total: all.length };
+  }
+
   // ------------------------------------------------------------------ hit testing
 
   function elementAtPoint(x, y) {
@@ -3311,7 +3359,7 @@
     return { heard: heard.filter((a) => a.at >= since) };
   }
 
-  const methods = { info, readPage, find, pageText, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, hoverClear, shotBegin, shotScroll, shotState, shotEnd,
+  const methods = { info, readPage, find, pageText, pdfSource, pdfBytes, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, hoverClear, shotBegin, shotScroll, shotState, shotEnd,
     locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, announcements, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
 
   globalThis.__cis = {
