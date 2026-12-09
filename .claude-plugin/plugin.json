@@ -1,0 +1,18 @@
+{
+  "name": "claufari",
+  "description": "Skills for Claufari, the unofficial Safari driver: how to use it well, and how to install and fix it. The Safari tools themselves come from the Claufari app, which this plugin helps install.",
+  "author": {
+    "name": "StopBanning"
+  },
+  "homepage": "https://github.com/StopBanning/claufari",
+  "repository": "https://github.com/StopBanning/claufari",
+  "license": "MIT",
+  "keywords": [
+    "safari",
+    "browser",
+    "macos",
+    "mcp",
+    "automation"
+  ],
+  "icon": "extension/icons/icon-512.png"
+}
