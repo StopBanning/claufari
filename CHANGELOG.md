@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.11 (8 Dec 2026)
 
 - **Real clicks on buttons move the focus as a mouse does.** With real clicks on, Save on a Reddit post being edited did nothing: Safari's Accessibility press left the focus in the editor, and Reddit takes in an edit only when the editor loses focus. Now, once the genuine mousedown has been through the page, the field being edited loses the focus, as it would under a mouse. The other way round, a press on an editor's toolbar button (one that cancels mousedown to keep the text selected) no longer takes the focus out of the editor.
 
