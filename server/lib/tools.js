@@ -127,7 +127,7 @@ const TOOLS = [
   },
   {
     name: 'get_page_text',
-    description: 'The page\'s readable text (its article or main region, else the body), with title and URL.',
+    description: 'The page\'s readable text (its article or main region, else the body), with title and URL. A PDF (opened as the page, or shown in an embed or frame) is fetched in the page and read page by page on the Mac.',
     inputSchema: {
       type: 'object',
       properties: {

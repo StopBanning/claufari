@@ -154,7 +154,7 @@ class Rig {
   }, extra || {})), { mode: 0o600 });
   writeConfig();
   fs.writeFileSync(path.join(extDir, 'config.js'), `globalThis.CIS_CONFIG = ${JSON.stringify({ port, token })};\n`);
-  const env = { ...process.env, CIS_HOME: home, CIS_NO_LAUNCH: '1', CIS_IDLE_EXIT_MS: '5000' };
+  const env = { ...process.env, CIS_HOME: home, CIS_NO_LAUNCH: '1', CIS_IDLE_EXIT_MS: '5000', CIS_PDF_TEXT: path.join(__dirname, '..', 'build', 'pdftext') };
 
   const rig = new Rig(extDir);
   // The helper may only look into the process named when it starts: here, the rig.
@@ -269,6 +269,17 @@ class Rig {
       check('get_page_text: title, url and body', /Title: Test form/.test(txt.text) && /I agree to the terms/.test(txt.text), txt.text);
       check('get_page_text leaves out text parked off the page, keeps screen-reader text in place', !/parked-label/.test(txt.text) && /Price: \$9\.99/.test(txt.text), txt.text);
       check('... and takes the parked copy, not a visible one with the same text, or a piece of a longer word', (txt.text.match(/\bCart\b/g) || []).length === 1 && /Bulk Sales\s+Cart/.test(txt.text) && !/\bSale\b/.test(txt.text.replace('Sale price', '')), txt.text);
+      // PDFs: get_page_text fetches the file inside the page and reads every page's text.
+      for (const [label, where, title] of [['a PDF in an embed', '/paper.html', null], ['a PDF shown through a blob: link', '/blob-paper.html', 'Blob portal ready'], ['a PDF opened as the page itself', '/paper.pdf', null]]) {
+        await mcp.tool('navigate', { tabId: tab, url: web.origin + where });
+        if (title) await mcp.tool('wait_for', { tabId: tab, text: 'Statement', timeout: 5 });
+        if (title) await new Promise((r) => setTimeout(r, 500));
+        const pdf = await mcp.tool('get_page_text', { tabId: tab });
+        check(`get_page_text reads ${label}, every page`, !pdf.isError && /--- Page 1 of 2 ---\s+First page words/.test(pdf.text) && /--- Page 2 of 2 ---\s+Second page words/.test(pdf.text) && /PDF/.test(pdf.text), pdf.text);
+      }
+      const later = await mcp.tool('get_page_text', { tabId: tab, from: 'second page' });
+      check('get_page_text on a PDF starts from a phrase', /^[\s\S]*\n\nSecond page words/.test(later.text) && !/First page words/.test(later.text), later.text);
+      await mcp.tool('navigate', { tabId: tab, url: web.origin + '/form.html' });
     });
 
     await section('typing and forms', async () => {

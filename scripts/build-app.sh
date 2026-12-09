@@ -54,6 +54,11 @@ echo "compiling helper"
 swiftc -swift-version 5 -O -target "$TARGET" -sdk "$SDK" -framework AppKit "$ROOT/app/Helper/main.swift" \
   -o "$HELPER/Contents/MacOS/ClaufariHelper"
 
+# The PDF reader get_page_text uses: a plain command-line tool, PDFKit only.
+echo "compiling PDF reader"
+swiftc -swift-version 5 -O -target "$TARGET" -sdk "$SDK" "$ROOT/app/PdfText/main.swift" \
+  -o "$APP/Contents/Helpers/pdftext"
+
 fill() { sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/g" -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" "$1" > "$2"; }
 fill "$ROOT/app/App/Info.plist" "$APP/Contents/Info.plist"
 fill "$ROOT/app/Extension/Info.plist" "$APPEX/Contents/Info.plist"
@@ -93,6 +98,7 @@ if [ -z "$IDENTITY" ]; then
 fi
 codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$ROOT/app/Extension/Extension.entitlements" "$APPEX"
 codesign --force --sign "$IDENTITY" --timestamp=none "$HELPER"
+codesign --force --sign "$IDENTITY" --timestamp=none "$APP/Contents/Helpers/pdftext"
 codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$ROOT/app/App/App.entitlements" "$APP"
 codesign --verify --strict --deep "$APP"
 

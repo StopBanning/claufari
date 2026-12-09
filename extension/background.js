@@ -1711,6 +1711,30 @@
     return new ToolError('The script did not finish within 40 s and was still running in the page, where a script that never ends keeps using memory and the processor, so Claufari reloaded the tab to stop it. Anything not saved on the page is gone.' + shared + ' Check that loops end, and split long work into shorter calls.');
   }
 
+  // The PDF a page shows, as bytes for the bridge to read, when the page's own text is short
+  // (a PDF opened as the page, or a portal page around one). null when there is none.
+  async function pdfForPage(tab, r) {
+    if ((r.total || 0) > 1500) return null;
+    let found = null;
+    try { found = await page(tab.id, 'pdfSource', {}); } catch (e) { return null; }
+    if (!found || !found.src) return null;
+    const parts = []; // 3 MB pieces, a multiple of 3 bytes, so their base64 joins cleanly
+    let offset = 0;
+    for (let i = 0; i < 20; i++) {
+      const c = await page(tab.id, 'pdfBytes', { src: found.src, offset }, 60000);
+      if (c.error) return done(`Title: ${r.title}\nURL: ${r.url}\n\nThis page shows a PDF (${found.src.slice(0, 200)}), but its text could not be read: ${c.error} Take a screenshot to see it.`);
+      parts.push(c.data);
+      offset = c.end;
+      if (c.end >= c.total) break;
+    }
+    const name = (found.src.startsWith('blob:') ? 'document' : decodeURIComponent(found.src.split(/[?#]/)[0].split('/').pop() || 'document')).replace(/[^\w.-]+/g, '_').slice(0, 80);
+    const pageOwn = found.whole ? '' : (r.text || '').trim().slice(0, 300);
+    return {
+      content: [text('Reading the PDF.')], // replaced by the bridge with the PDF's text
+      pdf: { head: `Title: ${r.title}\nURL: ${r.url}`, data: parts.join(''), name: /\.pdf$/i.test(name) ? name : name + '.pdf', src: found.src.startsWith('blob:') ? 'a blob: link in the page' : found.src.slice(0, 300), pageText: pageOwn },
+    };
+  }
+
   async function javascriptTool(client, args) {
     if (args.action && args.action !== 'javascript_exec') throw new ToolError('javascript_tool only supports action "javascript_exec".');
     const code = String(args.text || '');
@@ -2006,6 +2030,11 @@
     async get_page_text(client, args) {
       const tab = await scopedTab(client, args.tabId);
       const r = await page(tab.id, 'pageText', { maxChars: args.max_chars, from: args.from, offset: args.offset, refId: args.ref_id }, 30000);
+      // A page that is mostly a PDF: fetch the file in the page and let the bridge read its text.
+      if (!args.ref_id) {
+        const pdf = await pdfForPage(tab, r);
+        if (pdf) return pdf;
+      }
       const where = r.start > 0 ? `From character ${r.start} of ${r.total}\n` : '';
       const head = `Title: ${r.title}\nURL: ${r.url}\nSource: <${r.source}>\n${where}\n`;
       if (r.notFound) return done(head + `"${r.notFound}" is not in the page's readable text (${r.total} characters). Try a shorter phrase, or find to look for it.`);
