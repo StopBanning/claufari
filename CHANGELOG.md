@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.12 (9 Dec 2026)
 
 - **`get_page_text` reads PDFs.** A PDF opened in Safari, or one a page shows in an embed or frame (blob: links included), used to come back as "(no readable text)". Now the extension fetches the file inside the page, so your sign-in comes along, and a small tool in the app reads every page's text with Apple's PDFKit, on your Mac. The answer is numbered by page and can be cut and continued like any other page. Scanned PDFs, which have no text, say so. The limit is 30 MB.
 - **Claufari is also a Claude Code plugin.** `/plugin marketplace add StopBanning/claufari`, then `/plugin install claufari@claufari`, adds two skills: one that teaches Claude to use Claufari well (rich editors, drawn checkboxes, PDFs in a page, what to do when a call fails), and one that walks a new Mac through installing and fixing it. The plugin has no tools of its own; the Safari tools still come from the app.
