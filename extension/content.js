@@ -1660,7 +1660,8 @@
       pointerEvent(el, 'pointerdown', x, y, Object.assign({ button, buttons }, mods));
       const { marker, hadClass } = mark(press.el);
       guardPickers(2000);
-      pendingPress.set(marker, { target, el, pressEl: press.el, hadClass, x, y, mods, button, buttons, count, notes, focusBefore, byRef: !!p.ref });
+      const focusMove = followFocus(press.el, focusBefore);
+      pendingPress.set(marker, { target, el, pressEl: press.el, hadClass, x, y, mods, button, buttons, count, notes, focusBefore, byRef: !!p.ref, focusMove });
       return Object.assign({ pending: { marker }, notes }, where);
     }
     const out = simulateClicks({ target, el, x, y, mods, button, buttons, count });
@@ -1703,11 +1704,39 @@
     try { field.focus({ preventScroll: true }); } catch (e) { /* not focusable after all */ }
   }
 
+  // Safari's Accessibility press does not move the focus the way a mouse press does. On some
+  // pages it leaves the focus in the field being edited, so the page never learns the edit is
+  // finished: Reddit's post editor takes in an edit only when it loses focus, and its Save did
+  // nothing. On others it focuses the button even when the page cancelled the press, as editor
+  // toolbars do to keep the text selected. So, once the genuine mousedown has been through the
+  // page, the focus is put where a mouse would leave it. Returns the function that stops this.
+  function followFocus(pressEl, focusBefore) {
+    const win = winOf(pressEl);
+    const doc = pressEl.ownerDocument;
+    const onDown = (e) => {
+      if (!e.isTrusted || !e.composedPath().includes(pressEl)) return;
+      win.removeEventListener('mousedown', onDown, false);
+      const active = deepActive(doc);
+      if (e.defaultPrevented) {
+        // The page kept the focus where it was: give it back if the press took it.
+        const keep = focusBefore && focusBefore !== doc.body && focusBefore !== doc.documentElement && focusBefore.isConnected;
+        if (keep && active !== focusBefore) { try { focusBefore.focus({ preventScroll: true }); } catch (err) { /* not focusable now */ } }
+        return;
+      }
+      const takesText = pressEl.localName === 'textarea' || pressEl.localName === 'input' || pressEl.isContentEditable;
+      if (takesText || !active || active === doc.body || active === doc.documentElement || containsComposed(pressEl, active)) return;
+      if (isTextControl(active) || active.isContentEditable) { try { active.blur(); } catch (err) { /* nothing to blur */ } }
+    };
+    win.addEventListener('mousedown', onDown, false);
+    return () => win.removeEventListener('mousedown', onDown, false);
+  }
+
   // Second half of a real click. `ok` says whether the helper pressed the element.
   function finishClick(q) {
     const st = pendingPress.get(q.marker);
     if (!st) return { real: false, opened: null, prevented: false, notes: ['The page changed before the click could be completed.'] };
     pendingPress.delete(q.marker);
+    if (st.focusMove) st.focusMove();
     unmark(st.pressEl, q.marker, st.hadClass);
     if (q.ok) {
       // A press gives a single-line field the focus but, as measured, not a textarea. Where the
@@ -1756,6 +1785,7 @@
     const st = pendingPress.get(q.marker);
     if (!st) return { done: false };
     pendingPress.delete(q.marker);
+    if (st.focusMove) st.focusMove();
     unmark(st.pressEl, q.marker, st.hadClass);
     return { done: true };
   }

@@ -728,6 +728,8 @@ const SLOW = `${head('Slow page')}<body><h1>Slow page</h1>
 <div id="tile" tabindex="-1" style="padding:8px;border:1px solid #999;width:200px">Tile without a role</div>
 <label>Notes box <input id="box" type="text"></label>
 <input id="pick" type="file" hidden><button id="choose" type="button">Choose file</button>
+<div id="draft" contenteditable="true" aria-label="Draft editor" style="border:1px solid #999;min-height:2em;width:300px"></div>
+<button id="bold" type="button">Bold</button> <button id="savedraft" type="button">Save draft</button>
 <pre id="out"></pre>
 <script>
 const out = document.getElementById('out');
@@ -739,9 +741,18 @@ document.getElementById('hide').onclick = () => { setTimeout(() => { document.ge
 document.getElementById('plain').onclick = () => { out.textContent = 'plain clicked'; };
 document.getElementById('tile').addEventListener('click', () => { out.textContent = 'tile clicked'; });
 document.getElementById('choose').onclick = () => { document.getElementById('pick').click(); out.textContent = 'asked for a file'; };
+// Like Reddit's post editor: the draft is only taken in when the editor loses focus, so Save
+// sees the edit only if pressing it moved the focus away, as a real mouse press does.
+const draft = document.getElementById('draft');
+let committed = '';
+draft.addEventListener('blur', () => { committed = draft.textContent; });
+document.getElementById('savedraft').onclick = () => { out.textContent = 'saved: ' + committed; };
+// A toolbar button that keeps the editor focused by cancelling mousedown, as rich editors do.
+document.getElementById('bold').addEventListener('mousedown', (e) => e.preventDefault());
+document.getElementById('bold').onclick = () => { out.textContent = 'bold, editor focused: ' + (document.activeElement === draft); };
 // What kind of events arrived, for the tests of real clicks.
 window.seen = [];
-for (const id of ['plain', 'jump', 'tile', 'box', 'choose']) for (const type of ['mousedown', 'mouseup', 'click', 'focus', 'input']) document.getElementById(id).addEventListener(type, (e) => window.seen.push(id + ' ' + type + ' ' + (e.isTrusted ? 'real' : 'scripted')));
+for (const id of ['plain', 'jump', 'tile', 'box', 'choose', 'draft', 'bold', 'savedraft']) for (const type of ['mousedown', 'mouseup', 'click', 'focus', 'blur', 'input']) document.getElementById(id).addEventListener(type, (e) => window.seen.push(id + ' ' + type + ' ' + (e.isTrusted ? 'real' : 'scripted')));
 </script></body></html>`;
 
 // A small made-up shop, used for the picture at the top of the README. Everything on it is
