@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.13 (10 Dec 2026)
+
+- **Uploads up to 200 MB.** `file_upload` used to stop at 20 MB, because a whole file travelled as one message; a 23.9 MB TikTok reel had to be shrunk first. Files now go to Safari 6 MB at a time. A 60 MB file takes about 8 seconds.
+- **`type` says when a rich editor lost a letter.** TikTok's caption box (Draft.js) can drop a letter a moment after it showed, and `type` used to report every key as typed. Now it reads the editor back once it is still and, if the text is not all there, says what the editor reads.
+- **`form_input` sets drawn radio buttons.** Elements with role "radio" (YouTube Studio's "not made for kids") got "not a form control". They now get a whole press, like drawn checkboxes.
+- **"Post button" picks the button named "Post".** A target in words that fitted both "Post" and "Share Post" was a tie and nothing was clicked. The element named exactly those words now wins.
+- **Skill notes:** a real click counts as a user gesture (audio, full screen, pop-ups) and a simulated one does not; uploads and hidden file inputs; `cmd+Right` in wrapped text; what Claufari draws on a tab while recording.
+
 ## 0.8.12 (9 Dec 2026)
 
 - **`get_page_text` reads PDFs.** A PDF opened in Safari, or one a page shows in an embed or frame (blob: links included), used to come back as "(no readable text)". Now the extension fetches the file inside the page, so your sign-in comes along, and a small tool in the app reads every page's text with Apple's PDFKit, on your Mac. The answer is numbered by page and can be cut and continued like any other page. Scanned PDFs, which have no text, say so. The limit is 30 MB.
