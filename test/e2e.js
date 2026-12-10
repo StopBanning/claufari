@@ -959,6 +959,19 @@ class Rig {
       check('the page received genuine mousedown, mouseup and click', ['plain mousedown real', 'plain mouseup real', 'plain click real'].every((x) => first.includes(x)) && !first.some((x) => /scripted/.test(x)), JSON.stringify(first));
       check('... exactly once', first.filter((x) => x === 'plain click real').length === 1, JSON.stringify(first));
 
+      // Toaster, 9 Dec 2026: does a click give the page a user gesture, so audio can start?
+      // The simulated click goes first, on a fresh page: a gesture lasts a while once given.
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html?sound') });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Sound button'), modifiers: 'shift' });
+      await sleep(600);
+      const fakeSound = await pageValue('/slow.html', 'window.sound');
+      await mcp.tool('navigate', { tabId: tab, url: U('/slow.html') });
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Sound button') });
+      await sleep(600);
+      const realSound = await pageValue('/slow.html', 'window.sound');
+      console.log(`      (audio after a real click: ${realSound}; after a simulated one: ${fakeSound})`);
+      check('a real click is a user gesture: the page\'s audio starts', realSound === 'active running', realSound);
+      check('... and a simulated one is not a user gesture', /^inactive /.test(fakeSound), fakeSound);
       const point = pointOf(await mcp.tool('find', { tabId: tab, query: 'Plain button' }));
       const byPoint = await mcp.tool('computer', { action: 'left_click', tabId: tab, coordinate: point });
       const second2 = await seen();

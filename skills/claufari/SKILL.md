@@ -35,6 +35,15 @@ descriptions and the server's own instructions cover the basics. This skill adds
   them on with `claufari real-clicks on`. They need a macOS permission.
 - **Rich editors** (Reddit, Notion, Google Docs, Lexical or ProseMirror editors): click into the editor, type, then
   press the site's button. Check the result on the page or after a reload before saying it saved.
+  `type` reads an editor back once it is still: if it says the keys did not all stay (TikTok's caption box can lose
+  a letter after it showed), fix the part it quotes. In wrapped text, `cmd+Right` and `End` go to the end of the
+  line as it is shown on screen, not the end of the paragraph: click right after the last word instead.
+- **User gestures.** Audio, full screen and pop-ups often start only after a user gesture. A real click (a plain
+  left click while real clicks are on) counts as one; a simulated click does not.
+- **Uploads:** `file_upload` takes up to 200 MB in total. A hidden `<input type=file>` is fine: give the ref of the
+  visible button, label or drop zone around it.
+- **Recording the screen:** a tab Claude is using shows an orange outline, a Stop button and a label the whole time
+  (Claufari's own screenshots hide them). Claufari can resize its window but not move it or make it full screen.
 - **Toggles:** "no lines" after an action doesn't prove nothing happened, because field values, shadow roots and
   frames aren't watched. Read the state before pressing a toggle a second time.
 - **PDFs:** `get_page_text` reads a PDF opened in Safari, or one a page shows in an embed or frame (blob: links
