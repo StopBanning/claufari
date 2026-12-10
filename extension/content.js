@@ -2371,6 +2371,32 @@
     return { pressed: sequence.join(' ') + (repeat > 1 ? ` x${repeat}` : ''), focus: describe(focusedTarget()), notes: Array.from(notes) };
   }
 
+  // Rich editors (Draft.js, as on TikTok) can re-render from their own copy of the text a moment
+  // after the keys, and lose a letter that had already shown. Once the editor has been still for
+  // a moment, check the typed text is in it, and say what it reads if not.
+  async function keptTyping(start, text) {
+    const root = editableRoot(start);
+    if (!root || !root.isConnected) return '';
+    const squash = (t) => String(t || '').replace(/[\s\u00a0\u200b]+/g, ' ').trim();
+    const read = () => squash(root.innerText);
+    const want = squash(text);
+    if (!want) return '';
+    const began = Date.now();
+    let last = read();
+    let still = Date.now();
+    while (Date.now() - began < 600 && Date.now() - still < 120) {
+      await new Promise((r) => setTimeout(r, 30));
+      const now = read();
+      if (now !== last) { last = now; still = Date.now(); }
+    }
+    if (last.includes(want)) return '';
+    let k = want.length - 1;
+    while (k > 0 && !last.includes(want.slice(0, k))) k--;
+    const from = k > 0 ? Math.max(0, last.indexOf(want.slice(0, k))) : 0;
+    const shown = last.slice(from, from + want.length + 10);
+    return `The keys did not all stay: the editor changed the text after it showed, and it now reads ${JSON.stringify(clip(shown, 200))}. Read it back and fix the wrong part (select it and type again), or set the whole text with form_input.`;
+  }
+
   async function type(p) {
     const text = String(p.text == null ? '' : p.text);
     if (!text) throw new Error('The type action needs non-empty "text".');
@@ -2414,6 +2440,10 @@
     const accepts = isTextControl(start) || isEditable(start);
     if (!accepts) notes.push('No text field was focused, so the keys went to the page itself (useful for page shortcuts, but nothing was inserted). Click a field first.');
     else if (inserted < Array.from(text).length) notes.push('The page blocked or ignored some of the keystrokes.');
+    else if (isEditable(start) && !text.includes('\t')) {
+      const lost = await keptTyping(start, text);
+      if (lost) notes.push(lost);
+    }
     const result = { typed: inserted, into: describe(start), notes };
     if (isTextControl(target) && !isSensitive(target)) result.value = clip(target.value, 200);
     return result;

@@ -1461,6 +1461,14 @@ class Rig {
       check('form_input replaces the text in an editor that keeps its own selection (TikTok\'s caption)', !caption.isError && stale.text === 'close the frame #shortfilm', `${caption.text} | ${JSON.stringify(stale)}`);
       const cleared = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Caption editor'), value: '' });
       check('... and form_input "" empties its own copy of the text', !cleared.isError && JSON.parse(await draftish('JSON.stringify(window.__stale)')).text === '', `${cleared.text} | ${await draftish('JSON.stringify(window.__stale)')}`);
+      // TikTok's caption (Toaster, 10 Dec 2026) lost the "l" of "close" after it had shown, and
+      // type said all was well. Now type reads the field back once it has settled.
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Lossy caption') });
+      const lossy = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'we close it' });
+      check('type reads the field back and says when a letter did not stay', /did not all stay/.test(lossy.text) && /we cose it/.test(lossy.text), lossy.text);
+      await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: await findRef(tab, 'Rich text') });
+      const fine = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'all here' });
+      check('... and says nothing when the text stayed', !/did not all stay/.test(fine.text), fine.text);
       // Google Forms checkboxes (Jobs chat, 7 Dec 2026): form_input said "unchecked" and the box stayed empty.
       const gbox = await findRef(tab, 'Remote OK');
       const ticked = await mcp.tool('form_input', { tabId: tab, ref: gbox, value: true });
