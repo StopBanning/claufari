@@ -888,6 +888,12 @@
         const b = node.box;
         if (b && (b.x + b.w + window.scrollX < -500 || b.y + b.h + window.scrollY < -500) && !scrolledAway(el)) score -= 6;
         const base = score; // before the length tiebreak, for ordinals
+        // "Post button" means the button named "Post", ahead of "Share Post" (TikTok, 10 Dec 2026).
+        // Kept out of base: counting "first comments link" goes by the words alone.
+        if (!kindOnly && name !== query) {
+          const own = words.filter((t) => !(ROLE_WORDS[t] && ROLE_WORDS[t].includes(node.role)) && !FILLER.has(t)).join(' ');
+          if (own && name === own) score += 1;
+        }
         // Prefer the tightest match, except when the element was picked by its kind alone ("editor"):
         // an editor's name is all its text, however long.
         const byKind = words.length === 1 && !!ROLE_WORDS[words[0]] && ROLE_WORDS[words[0]].includes(node.role);
