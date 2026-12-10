@@ -390,9 +390,22 @@ const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h
 <div id="late" contenteditable="true" aria-label="Late editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"></div>
 <div id="edited" contenteditable="true" aria-label="Edit post editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px">Old words here</div>
 <div id="stale" contenteditable="true" aria-label="Caption editor" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px">my-video-final</div>
+<div id="lossy" contenteditable="true" aria-label="Lossy caption" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"></div>
 <div id="gbox" role="checkbox" aria-checked="false" aria-label="Remote OK" tabindex="0" style="width:18px;height:18px;border:1px solid #333;margin-top:8px"></div>
 <div id="deadbox" role="checkbox" aria-checked="false" aria-label="Locked box" tabindex="0" style="width:18px;height:18px;border:1px solid #333;margin-top:8px"></div>
 <pre id="out"></pre>
+<script>
+// Like TikTok's caption box (10 Dec 2026): a late re-render from its own copy of the text loses
+// a letter that had already shown, here the "l" of "close".
+(() => {
+  const ed = document.getElementById('lossy');
+  let timer = 0;
+  ed.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (/close/.test(ed.textContent)) ed.textContent = ed.textContent.replace('close', 'cose'); }, 40);
+  });
+})();
+</script>
 <script>
 // Like a Google Forms checkbox (7 Dec 2026): a drawn box that changes only on a whole press,
 // mousedown then click; a bare click() from script does nothing. The locked one never changes.
