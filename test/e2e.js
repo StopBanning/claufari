@@ -1156,6 +1156,11 @@ class Rig {
       const post = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Post button' });
       check('when one of two equally good matches is in an open dialog, that one is clicked', !post.isError && (await said()) === 'clicked post-dialog', post.text);
       check('... and the report says the dialog is still open', /The dialog "New thread" is still open\./.test(post.text), post.text);
+      // Toaster, 10 Dec 2026: "Post button" fitted both "Post" and "Share Post" and nothing was clicked.
+      const reply = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Reply button' });
+      check('a button named exactly the words given wins over one that only contains them ("Reply", not "Share Reply")', !reply.isError && (await said()) === 'clicked reply', reply.text);
+      const share = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Share Reply button' });
+      check('... and naming the longer one still clicks it', !share.isError && (await said()) === 'clicked share reply', share.text);
       const none = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Backgrounds sidebar' });
       check('when nothing fits every word, nothing is clicked and the closest are listed by ref', none.isError && /Closest, by ref:\n.*ref_\d+: button "Backgrounds43"/.test(none.text), none.text);
       const up = await mcp.tool('file_upload', { tabId: tab, target: 'file input', files: [{ name: 'hello.txt', data: Buffer.from('hi').toString('base64') }] });
