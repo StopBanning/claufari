@@ -207,7 +207,7 @@ const TOOLS = [
   },
   {
     name: 'file_upload',
-    description: 'Give files to a file input, or drop them on a drop zone, without the picker. 20 MB in total.',
+    description: 'Give files to a file input, or drop them on a drop zone, without the picker. Up to 200 MB in total; big files are sent in pieces.',
     inputSchema: {
       type: 'object',
       properties: {
