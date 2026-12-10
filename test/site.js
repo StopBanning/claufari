@@ -752,6 +752,7 @@ const SLOW = `${head('Slow page')}<body><h1>Slow page</h1>
 <button id="break" type="button">Break things</button>
 <button id="hide" type="button">Hide banner</button>
 <button id="plain" type="button">Plain button</button>
+<button id="sound" type="button" onclick="(() => { const active = !!(navigator.userActivation && navigator.userActivation.isActive); const ctx = new AudioContext(); window.sound = 'pending'; ctx.resume().catch(() => {}); setTimeout(() => { window.sound = (active ? 'active ' : 'inactive ') + ctx.state; ctx.close(); }, 300); })()">Sound button</button>
 <a id="jump" href="#here">Jump link</a>
 <a href="#first">More info</a> <a href="#second">More info</a>
 <div id="tile" tabindex="-1" style="padding:8px;border:1px solid #999;width:200px">Tile without a role</div>
