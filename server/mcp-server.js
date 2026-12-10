@@ -17,7 +17,8 @@ const pdf = require('./lib/pdf.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const text = (t) => ({ type: 'text', text: String(t) });
-const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const UPLOAD_PART_BYTES = 6 * 1024 * 1024; // a multiple of 3, so each piece's base64 stands alone
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 const FROM_CHROME_NAME = Object.fromEntries(Object.entries(CHROME_NAMES).map(([ours, theirs]) => [theirs, ours]));
 const USE_CHROME_NAMES = !!process.env.CIS_CHROME_NAMES;
@@ -199,14 +200,16 @@ function mimeFor(file) {
   }[ext] || 'application/octet-stream';
 }
 
-// Turn file paths into inline data for the extension. Only this process touches the disk.
-function resolveUpload(args) {
-  const files = [];
+// What file_upload was given, checked: inline data or files on this Mac. Only this process
+// touches the disk. Each source is read in pieces later, so a big file is never held whole.
+function uploadSources(args) {
+  const sources = [];
   let total = 0;
   for (const f of Array.isArray(args.files) ? args.files : []) {
     if (!f || typeof f.data !== 'string' || typeof f.name !== 'string') throw new Error('Each entry in "files" needs "data" (base64) and "name".');
-    total += Math.floor(f.data.length * 0.75);
-    files.push({ data: f.data, name: path.basename(f.name), mimeType: f.mimeType || mimeFor(f.name) });
+    const buf = Buffer.from(f.data, 'base64');
+    total += buf.length;
+    sources.push({ buf, size: buf.length, name: path.basename(f.name), mimeType: f.mimeType || mimeFor(f.name) });
   }
   for (const p of Array.isArray(args.paths) ? args.paths : []) {
     if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error(`"${p}" is not an absolute path.`);
@@ -214,18 +217,66 @@ function resolveUpload(args) {
     try { stat = fs.statSync(p); } catch (e) { throw new Error(`No such file: ${p}`); }
     if (!stat.isFile()) throw new Error(`Not a regular file: ${p}`);
     total += stat.size;
-    if (total > MAX_UPLOAD_BYTES) break;
-    files.push({ data: fs.readFileSync(p).toString('base64'), name: path.basename(p), mimeType: mimeFor(p) });
+    sources.push({ path: p, size: stat.size, name: path.basename(p), mimeType: mimeFor(p) });
   }
-  if (total > MAX_UPLOAD_BYTES) throw new Error('These files are larger than the 20 MB upload limit.');
-  if (!files.length) throw new Error('Give at least one file in "paths" (absolute paths) or "files".');
-  const { paths: _p, files: _f, ...rest } = args;
-  return { ...rest, files };
+  if (total > MAX_UPLOAD_BYTES) throw new Error(`These files come to ${(total / 1048576).toFixed(1)} MB, over the ${MAX_UPLOAD_BYTES / 1048576} MB upload limit.`);
+  if (!sources.length) throw new Error('Give at least one file in "paths" (absolute paths) or "files".');
+  return sources;
+}
+
+function readPiece(source, fd, offset) {
+  const len = Math.min(UPLOAD_PART_BYTES, source.size - offset);
+  if (source.buf) return source.buf.subarray(offset, offset + len);
+  const buf = Buffer.alloc(len);
+  let got = 0;
+  while (got < len) {
+    const n = fs.readSync(fd, buf, got, len - got, offset + got);
+    if (!n) throw new Error(`${source.name} got shorter while it was being sent.`);
+    got += n;
+  }
+  return buf;
+}
+
+// file_upload in steps, so no single message carries a whole big file: the extension finds
+// the target, takes each file a few MB at a time, then hands the files to the page.
+async function stagedUpload(args) {
+  let sources;
+  try { sources = uploadSources(args); } catch (e) { return { content: [text(e.message)], isError: true }; }
+  const { paths: _p, files: _f, ...where } = args;
+  const begin = await ask('file_upload', { ...where, staged: { step: 'begin' } });
+  const token = begin.ok && begin.result && begin.result.upload && begin.result.upload.token;
+  if (!token) return present('file_upload', where, begin);
+  const ids = [];
+  for (let i = 0; i < sources.length; i++) {
+    const source = sources[i];
+    const id = `u${Date.now().toString(36)}_${i}`;
+    ids.push(id);
+    let fd = null;
+    try {
+      if (source.path) fd = fs.openSync(source.path, 'r');
+      for (let offset = 0; offset < source.size || offset === 0; offset += UPLOAD_PART_BYTES) {
+        const data = source.size ? readPiece(source, fd, offset).toString('base64') : '';
+        const r = await ask('file_upload', { tabId: args.tabId, staged: { step: 'part', token, id, name: source.name, mimeType: source.mimeType, data } });
+        if (!r.ok || (r.result && r.result.isError)) return present('file_upload', where, r);
+        if (!source.size) break;
+      }
+    } catch (e) {
+      return { content: [text(`Could not read ${source.name}: ${e.message}`)], isError: true };
+    } finally {
+      if (fd !== null) try { fs.closeSync(fd); } catch (e) { /* already closed */ }
+    }
+  }
+  return present('file_upload', where, await ask('file_upload', { tabId: args.tabId, staged: { step: 'commit', token, ids } }));
 }
 
 // ---------------------------------------------------------------- tools
 
 async function forward(name, args) {
+  return present(name, args, await ask(name, args));
+}
+
+// Sends one tool call to the extension, starting Safari if it is not running.
+async function ask(name, args) {
   const msg = { type: 'call', tool: name, args, waitMs: 3500, timeoutMs: toolTimeout(name, args) };
   // `claufari doctor` (also run by the updater) is a check, not Claude at work.
   if (process.env.CIS_CHECK === '1') msg.check = true;
@@ -237,6 +288,11 @@ async function forward(name, args) {
   if (!res.ok && res.error && res.error.code === 'hub-gone') {
     res = await hub.request(msg);
   }
+  return res;
+}
+
+// Turns the extension's answer into what the MCP client gets.
+async function present(name, args, res) {
   if (!res.ok) {
     const code = res.error && res.error.code;
     const message = code === 'not-connected' ? await notConnectedHelp() : (res.error && res.error.message) || 'Safari reported an error.';
@@ -378,11 +434,7 @@ async function runTool(name, args, depth) {
     return { content: [text(`Waited ${seconds} s.`)] };
   }
 
-  if (name === 'file_upload') {
-    let resolved;
-    try { resolved = resolveUpload(args); } catch (e) { return { content: [text(e.message)], isError: true }; }
-    return forward(name, resolved);
-  }
+  if (name === 'file_upload') return stagedUpload(args);
 
   return forward(name, args);
 }

@@ -2113,6 +2113,7 @@
 
     async file_upload(client, args) {
       const tab = await scopedTab(client, args.tabId);
+      if (args.staged) return stagedUpload(client, tab, args);
       const files = Array.isArray(args.files) ? args.files : [];
       if (!files.length) throw new ToolError('file_upload needs files.');
       return sendFiles(client, tab, await resolveNamedTarget(tab, args, 'control'), files);
@@ -2224,8 +2225,8 @@
     },
   };
 
-  async function sendFiles(client, tab, args, files) {
-    const CHUNK = 1 << 19; // base64 characters; a multiple of 4 so each piece decodes on its own
+  // Where files for a tab go: the target's params and the frame it is in.
+  async function uploadTarget(tab, args) {
     let params = {};
     if (args.ref) params.ref = String(args.ref);
     else if (args.coordinate) params.point = toPage(tab.id, args.coordinate);
@@ -2244,23 +2245,64 @@
         }
       }
     }
+    return { params, frameId };
+  }
 
+  // Sends one file's base64 data (or a piece of it) into the page, in pieces small enough
+  // for one script call each.
+  async function pushFileData(tab, frameId, id, file) {
+    const CHUNK = 1 << 19; // base64 characters; a multiple of 4 so each piece decodes on its own
+    const data = String(file.data || '');
+    for (let offset = 0; offset < data.length || offset === 0; offset += CHUNK) {
+      await page(tab.id, 'uploadChunk', { id, name: file.name, type: file.mimeType, data: data.slice(offset, offset + CHUNK) }, 30000, frameId);
+      if (!data.length) break;
+    }
+  }
+
+  async function commitFiles(client, tab, target, ids) {
+    const seq = metaFor(tab.id).nav.seq;
+    await recheck(tab);
+    const r = await page(tab.id, 'uploadCommit', Object.assign({ ids }, target.params), 30000, target.frameId);
+    const how = r.how === 'drop' ? `Dropped onto ${r.target}` : `Attached to ${r.target}`;
+    return afterAction(client, tab, seq, [`${how}: ${r.files.join(', ')}.`]);
+  }
+
+  async function sendFiles(client, tab, args, files) {
+    const target = await uploadTarget(tab, args);
     const ids = [];
     let n = 0;
     for (const file of files) {
       const id = 'u' + Date.now().toString(36) + '_' + (n++);
       ids.push(id);
-      const data = String(file.data || '');
-      for (let offset = 0; offset < data.length || offset === 0; offset += CHUNK) {
-        await page(tab.id, 'uploadChunk', { id, name: file.name, type: file.mimeType, data: data.slice(offset, offset + CHUNK) }, 30000, frameId);
-        if (!data.length) break;
-      }
+      await pushFileData(tab, target.frameId, id, file);
     }
-    const seq = metaFor(tab.id).nav.seq;
-    await recheck(tab);
-    const r = await page(tab.id, 'uploadCommit', Object.assign({ ids }, params), 30000, frameId);
-    const how = r.how === 'drop' ? `Dropped onto ${r.target}` : `Attached to ${r.target}`;
-    return afterAction(client, tab, seq, [`${how}: ${r.files.join(', ')}.`]);
+    return commitFiles(client, tab, target, ids);
+  }
+
+  // Big files come from the server in several calls: "begin" finds the target, each "part"
+  // adds a piece of one file, and "commit" hands the files to the page.
+  const stagedUploads = new Map();
+
+  async function stagedUpload(client, tab, args) {
+    const step = args.staged;
+    if (step.step === 'begin') {
+      const target = await uploadTarget(tab, await resolveNamedTarget(tab, args, 'control'));
+      const token = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      for (const [key, old] of stagedUploads) if (Date.now() - old.began > 15 * 60000) stagedUploads.delete(key);
+      stagedUploads.set(token, { tabId: tab.id, target, began: Date.now() });
+      return { content: [{ type: 'text', text: 'Ready.' }], upload: { token } };
+    }
+    const entry = stagedUploads.get(String(step.token || ''));
+    if (!entry || entry.tabId !== tab.id) throw new ToolError('The upload was interrupted; try file_upload again.');
+    if (step.step === 'part') {
+      await pushFileData(tab, entry.target.frameId, String(step.id), { data: step.data, name: step.name, mimeType: step.mimeType });
+      return { content: [{ type: 'text', text: 'Sent.' }] };
+    }
+    if (step.step === 'commit') {
+      stagedUploads.delete(step.token);
+      return commitFiles(client, tab, entry.target, (step.ids || []).map(String));
+    }
+    throw new ToolError('Unknown upload step.');
   }
 
 
