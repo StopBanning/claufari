@@ -1477,6 +1477,13 @@ class Rig {
       const unticked = await mcp.tool('form_input', { tabId: tab, ref: gbox, value: 'false' });
       const gState2 = await draftish("document.getElementById('gbox').getAttribute('aria-checked')");
       check('... and unticks it when given "false" as text', !unticked.isError && gState2 === 'false' && /to "unchecked"/.test(unticked.text), `${unticked.text} | ${gState2}`);
+      // YouTube Studio's "not made for kids" (Toaster, 10 Dec 2026): a custom element with
+      // role="radio"; form_input said "not a form control".
+      const kidsNo = await mcp.tool('form_input', { tabId: tab, target: 'not made for kids', value: true });
+      const kids = await draftish("[document.getElementById('kids-yes').getAttribute('aria-checked'), document.getElementById('kids-no').getAttribute('aria-checked')].join()");
+      check('form_input checks a drawn radio button (YouTube Studio)', !kidsNo.isError && /checked/.test(kidsNo.text) && kids === 'false,true', `${kidsNo.text} | ${kids}`);
+      const kidsOff = await mcp.tool('form_input', { tabId: tab, target: 'not made for kids', value: false });
+      check('... and says a radio is unchecked by checking another', kidsOff.isError && /check another one/.test(kidsOff.text), kidsOff.text);
       const locked = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Locked box'), value: true });
       check('a checkbox that does not change is an error, never "Set ... to unchecked"', locked.isError && /did not change/.test(locked.text) && !/^Set /.test(locked.text), locked.text);
       // Field notes (Toaster, 30 Nov): a long reply was shown cut with "\u2026", so it was read back again to be sure.

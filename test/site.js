@@ -393,6 +393,10 @@ const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h
 <div id="lossy" contenteditable="true" aria-label="Lossy caption" style="border:1px solid #999;padding:6px;min-height:2em;margin-top:8px"></div>
 <div id="gbox" role="checkbox" aria-checked="false" aria-label="Remote OK" tabindex="0" style="width:18px;height:18px;border:1px solid #333;margin-top:8px"></div>
 <div id="deadbox" role="checkbox" aria-checked="false" aria-label="Locked box" tabindex="0" style="width:18px;height:18px;border:1px solid #333;margin-top:8px"></div>
+<div role="radiogroup" aria-label="Audience" style="margin-top:8px">
+<yt-radio id="kids-yes" role="radio" aria-checked="false" tabindex="0"><span class="dot"></span><div class="label">Yes, it's made for kids</div></yt-radio>
+<yt-radio id="kids-no" role="radio" aria-checked="false" tabindex="-1"><span class="dot"></span><div class="label">No, it's not made for kids</div></yt-radio>
+</div>
 <pre id="out"></pre>
 <script>
 // Like TikTok's caption box (10 Dec 2026): a late re-render from its own copy of the text loses
@@ -418,6 +422,14 @@ const REACTISH = `${head('React-style editors')}<body><h1>React-style editors</h
     pressed = false;
     setTimeout(() => box.setAttribute('aria-checked', box.getAttribute('aria-checked') === 'true' ? 'false' : 'true'), 0);
   });
+})();
+</script>
+<script>
+// Like YouTube Studio's audience question (10 Dec 2026): custom elements with role="radio" that
+// change on a click; form_input said "not a form control".
+(() => {
+  const radios = Array.from(document.querySelectorAll('yt-radio'));
+  for (const r of radios) r.addEventListener('click', () => { for (const o of radios) o.setAttribute('aria-checked', String(o === r)); });
 })();
 </script>
 <script>
