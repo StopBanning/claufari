@@ -2557,10 +2557,12 @@
     }
 
     const roleAttr = el.getAttribute('role');
-    if (roleAttr === 'checkbox' || roleAttr === 'switch') return (async () => {
+    if (['checkbox', 'switch', 'radio', 'menuitemcheckbox', 'menuitemradio'].includes(roleAttr)) return (async () => {
       const want = typeof value === 'string' ? !/^(false|0|off|no|unchecked|)$/i.test(value.trim()) : !!value;
       const state = () => el.getAttribute('aria-checked') === 'true';
       const now = () => (state() ? 'checked' : 'unchecked');
+      // Drawn radio buttons (YouTube Studio's audience question, 10 Dec 2026) behave as real ones.
+      if (/radio$/.test(roleAttr) && state() && !want) throw new Error('A radio button cannot be unchecked directly; check another one in its group.');
       if (state() !== want) {
         // A whole press, as a person's click is: down, up, then click. Drawn checkboxes such as
         // Google Forms' change only on that; a bare click() left them as they were (7 Dec 2026).

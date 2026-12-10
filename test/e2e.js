@@ -1438,6 +1438,13 @@ class Rig {
       check('form_input replaces the text in an editor that keeps its own selection (TikTok\'s caption)', !caption.isError && stale.text === 'close the frame #shortfilm', `${caption.text} | ${JSON.stringify(stale)}`);
       const cleared = await mcp.tool('form_input', { tabId: tab, ref: await findRef(tab, 'Caption editor'), value: '' });
       check('... and form_input "" empties its own copy of the text', !cleared.isError && JSON.parse(await draftish('JSON.stringify(window.__stale)')).text === '', `${cleared.text} | ${await draftish('JSON.stringify(window.__stale)')}`);
+      // YouTube Studio's "not made for kids" (Toaster, 10 Dec 2026): a custom element with
+      // role="radio"; form_input said "not a form control".
+      const kidsNo = await mcp.tool('form_input', { tabId: tab, target: 'not made for kids', value: true });
+      const kids = await draftish("[document.getElementById('kids-yes').getAttribute('aria-checked'), document.getElementById('kids-no').getAttribute('aria-checked')].join()");
+      check('form_input checks a drawn radio button (YouTube Studio)', !kidsNo.isError && /checked/.test(kidsNo.text) && kids === 'false,true', `${kidsNo.text} | ${kids}`);
+      const kidsOff = await mcp.tool('form_input', { tabId: tab, target: 'not made for kids', value: false });
+      check('... and says a radio is unchecked by checking another', kidsOff.isError && /check another one/.test(kidsOff.text), kidsOff.text);
       // Google Forms checkboxes (Jobs chat, 7 Dec 2026): form_input said "unchecked" and the box stayed empty.
       const gbox = await findRef(tab, 'Remote OK');
       const ticked = await mcp.tool('form_input', { tabId: tab, ref: gbox, value: true });
