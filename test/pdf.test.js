@@ -46,3 +46,9 @@ test('the Mac PDF reader returns the text of every page', { skip: !process.env.C
   await assert.rejects(extractPdf(file), /not a PDF|could not be opened/i);
   fs.rmSync(dir, { recursive: true });
 });
+
+test('from lands on the phrase even after letters that lower-case to two characters', () => {
+  // "İ" lower-cases to "i" plus a combining dot: two characters for one.
+  const r = formatPages(['İİİİİİİİİİ then the Results section'], { from: 'results section' });
+  assert.match(r.text, /^Results section/, JSON.stringify(r.text.slice(0, 40)));
+});
