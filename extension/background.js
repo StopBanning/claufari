@@ -136,8 +136,10 @@
         const owner = Array.from(state.clients.values()).find((c) => c.windowId === windowId);
         if (owner && stranger.length === 1) {
           note('tab-followed', { from: tabId, to: stranger[0].id });
-          const wasScoped = owner.tabs.has(currentId(tabId)) || state.tabs.has(currentId(tabId)) || true;
-          if (wasScoped) { moveTab(currentId(tabId), stranger[0].id); owner.tabs.add(stranger[0].id); metaFor(stranger[0].id); }
+          // The window belongs to this session, so the tab that replaced its tab is its tab.
+          moveTab(currentId(tabId), stranger[0].id);
+          owner.tabs.add(stranger[0].id);
+          metaFor(stranger[0].id);
           return stranger[0];
         }
       }
