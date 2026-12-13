@@ -677,6 +677,13 @@ class Rig {
       await mcp.tool('computer', { action: 'key', tabId: longTab, text: 'shift+a cmd+k Escape' });
       const out2 = await outText('/components.html');
       check('key chords reach page handlers with modifiers', /key A code=KeyA keyCode=65 meta=false shift=true/.test(out2) && /key k code=KeyK keyCode=75 meta=true shift=false/.test(out2) && /key Escape code=Escape keyCode=27/.test(out2), out2);
+      // A drag that starts and ends inside a frame moves through the frame, not through the page
+      // at the frame's own coordinates.
+      const fr = JSON.parse(await pageValue('/components.html', "(() => { const f = document.getElementById('inner'); f.scrollIntoView({ block: 'center' }); const d = f.contentDocument; window.__fmoves = { moves: 0, down: false, xs: [] }; d.addEventListener('mousedown', () => { __fmoves.down = true; }); d.addEventListener('mousemove', (e) => { if (__fmoves.down) { __fmoves.moves++; __fmoves.xs.push(Math.round(e.clientX)); } }); d.addEventListener('mouseup', () => { __fmoves.down = false; }); const r = f.getBoundingClientRect(); return JSON.stringify({ x: r.left, y: r.top }); })()"));
+      const inFrame = await mcp.tool('computer', { action: 'left_click_drag', tabId: longTab, start_coordinate: [Math.round(fr.x + 20), Math.round(fr.y + 110)], coordinate: [Math.round(fr.x + 380), Math.round(fr.y + 110)] });
+      const fm = JSON.parse(await pageValue('/components.html', 'JSON.stringify(window.__fmoves)'));
+      // Eight steps from x 20 to x 380 in the frame's own coordinates: every one lands in the frame, in order.
+      check('a drag inside a frame moves the mouse through the frame all the way', !inFrame.isError && fm.moves === 8 && fm.xs[0] > 40 && fm.xs[0] < 90 && fm.xs.every((x, i) => i === 0 || x > fm.xs[i - 1]), `${inFrame.text} | ${JSON.stringify(fm)}`);
       const from = pointOf(await mcp.tool('find', { tabId: longTab, query: 'drag me' }));
       const to = pointOf(await mcp.tool('find', { tabId: longTab, query: 'drop zone' }));
       const drag = await mcp.tool('computer', { action: 'left_click_drag', tabId: longTab, start_coordinate: from, coordinate: to });

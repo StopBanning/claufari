@@ -2487,7 +2487,8 @@
     let endEl = null;
     if (p.toRef) endEl = resolveTarget({ ref: p.toRef }).el;
     const from = resolveTarget(p.fromRef ? { ref: p.fromRef } : { point: p.from });
-    p = Object.assign({}, p, { from: [from.x, from.y] });
+    // from.x/y are in the start's own frame; the path is walked in the page's coordinates.
+    p = Object.assign({}, p, { from: [from.topX, from.topY] });
     if (endEl) {
       const seenEnd = clipToVisible(endEl, boxOf(endEl));
       if (!(seenEnd.w > 0 && seenEnd.h > 0)) throw new Error('The start and the end of the drag are not on screen together. Scroll so that both are visible, or resize the window.');
