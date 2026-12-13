@@ -402,6 +402,11 @@ class Rig {
       check('js: runs in the page\'s own world', world.text.trim() === 'visible-only-in-page-world', world.text);
       const obj = await js('({ user: "ada", apiToken: "abc123", nested: { password: "pw", ok: true } })');
       check('js: credential-looking keys are hidden', /"user": "ada"/.test(obj.text) && !/abc123/.test(obj.text) && !/"pw"/.test(obj.text) && /"ok": true/.test(obj.text), obj.text);
+      // Names that only contain a secret word are ordinary values, and a long path is not a token.
+      const ordinary = await js('({ passengers: 3, author: "Jane", compass: "N", authority: "court", file: "/Users/someone/Documents/Projects2026/Notes/Report.pdf", sessionId: "s-123", authorization: "Basic dXNlcjpwYXNz", pin: 1234 })');
+      check('js: names that merely contain pass/auth are not hidden', /"passengers": 3/.test(ordinary.text) && /"author": "Jane"/.test(ordinary.text) && /"compass": "N"/.test(ordinary.text) && /"authority": "court"/.test(ordinary.text), ordinary.text);
+      check('js: a long file path is not taken for a token', /Projects2026\/Notes\/Report\.pdf/.test(ordinary.text), ordinary.text);
+      check('js: session, authorization and PIN values are still hidden', !/s-123/.test(ordinary.text) && !/dXNlcjpwYXNz/.test(ordinary.text) && !/1234/.test(ordinary.text), ordinary.text);
       const jwt = await js('"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk"');
       check('js: token-shaped strings are hidden', /hidden/.test(jwt.text) && !/eyJhbGci/.test(jwt.text), jwt.text);
       const cookie = await js('document.cookie = "sid=supersecretvalue1"; document.cookie = "theme=dark"; document.cookie');
