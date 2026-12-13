@@ -971,6 +971,16 @@ class Rig {
       // Close the popup page again so later sections see the windows as before.
       const popupTab = where.find((t) => /popup\.html/.test(t.url));
       if (popupTab) await mcp.tool('tabs_close', { tabId: popupTab.tabId });
+      // Pages with no host to ask about: a page of a site nobody allowed sends its own tab to
+      // about:blank or to a blob: page it made, both of which keep the site's origin. Scripts
+      // must not run there without the site's approval (today the extension cannot run in them).
+      for (const [what, go] of [['about:blank', "'about:blank'"], ['a blob: page', "URL.createObjectURL(new Blob(['<p>made by the page</p>'], { type: 'text/html' }))"]]) {
+        await mcp.tool('navigate', { tabId: tab, url: other.origin + '/form.html' });
+        await rig.eval('/form.html', `document.cookie = 'hostless=from-the-site'; setTimeout(() => { location.href = ${go}; }, 50); 1`);
+        await sleep(800);
+        const ran = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: 'document.cookie' });
+        check(`a tab the page itself sent to ${what} does not run scripts without approval`, ran.isError || !/hostless=from-the-site/.test(ran.text), ran.text);
+      }
     });
 
     await section('page text is labelled', async () => {
