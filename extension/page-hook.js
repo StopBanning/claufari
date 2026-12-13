@@ -320,8 +320,11 @@
     undoKeepAlive.push(() => {
       active = false;
       mine.clearInterval(settler);
-      // Timers already handed out keep working; new ones go back to Safari's own.
-      for (const name of Object.keys(natives)) if (window[name] === mine[name]) window[name] = natives[name];
+      // Timers already handed out keep working; new ones go back to Safari's own. The clear
+      // functions stay this shim's (they pass any id they do not know to Safari's), so a timer
+      // or frame handed out while the hook was in the page can still be stopped.
+      const keep = ['clearTimeout', 'clearInterval', 'cancelAnimationFrame'];
+      for (const name of Object.keys(natives)) if (window[name] === mine[name] && (!keep.includes(name) || (!timers.size && !frames.size))) window[name] = natives[name];
       if (spoofed) {
         try { delete document.visibilityState; delete document.hidden; delete document.hasFocus; } catch (e) { /* ignore */ }
         window.removeEventListener('visibilitychange', quiet, true);

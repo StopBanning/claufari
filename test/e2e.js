@@ -1704,8 +1704,14 @@ class Rig {
       await sleep(300);
       const whileShared = first ? await mcp.tool('read_network_requests', { tabId: first.tabId, bodies: true, urlPattern: '/api/data' }) : { text: 'the shared tab is not among Claude\'s' };
       const marksWhile = (await rig.eval('own=2', "document.querySelectorAll('[data-claufari-hover]').length")).value;
+      // An interval the page starts while the hook is in it must still be stoppable after the hook leaves.
+      const ivMade = (await rig.eval('own=2', "window.__ticks = 0; window.__iv = setInterval(() => { window.__ticks++; }, 50); String(window.__iv)")).value;
       await viaPopup('api.unshare(t.id); return true;');
       await sleep(700);
+      await rig.eval('own=2', "clearInterval(window.__iv); window.__ticksAtStop = window.__ticks; 1");
+      await sleep(400);
+      const ticksAfter = (await rig.eval('own=2', "String(window.__ticks - window.__ticksAtStop)")).value;
+      check('an interval the page started while the hook was in it can still be stopped after it leaves', ticksAfter === '0', `interval ${ivMade}; ${ticksAfter} ticks after clearInterval`);
       const left = (await rig.eval('own=2', "[typeof window.__cisHook, /\\[native code\\]/.test(String(window.fetch)), /\\[native code\\]/.test(String(window.confirm))].join(' | ')")).value;
       check('while a tab is shared Claude sees its requests; once it is not, the hook has left it entirely', sharedOk === true && /got: .*"name":"Ada"/.test(whileShared.text) && left === 'undefined | true | true', `shared ${sharedOk}; ${left}; ${whileShared.text.slice(0, 200)}`);
       const marks = (await rig.eval('own=2', "document.querySelectorAll('[data-claufari-hover]').length + ' ' + !!document.getElementById('claufari-hover-styles')")).value;
