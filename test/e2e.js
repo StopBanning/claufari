@@ -1142,7 +1142,7 @@ class Rig {
 
       const listed = (await mcp.rpc('tools/list', {})).result.tools;
       const hint = (name) => { const t = listed.find((x) => x.name === name); return t && t.annotations ? t.annotations.readOnlyHint : undefined; };
-      check('tools say whether they only read', hint('read_page') === true && hint('wait_for') === true && hint('get_page_text') === true && hint('form_input') === false && hint('javascript_tool') === false, JSON.stringify(listed.map((x) => [x.name, x.annotations])));
+      check('tools say whether they only read', hint('tabs_context') === false && hint('read_page') === true && hint('wait_for') === true && hint('get_page_text') === true && hint('form_input') === false && hint('javascript_tool') === false, JSON.stringify(listed.map((x) => [x.name, x.annotations])));
       await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
     });
 

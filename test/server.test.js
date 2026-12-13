@@ -118,3 +118,25 @@ test('initialize agrees to a protocol version it can speak, and not to one it ca
     assert.ok(got >= '2024-11-05', got);
   }
 });
+
+test('tools are marked read-only only when they change nothing: tabs_context can open a window', async () => {
+  const proc = spawn(process.execPath, [SERVER], { env: { ...process.env, CIS_HOME: fs.mkdtempSync('/tmp/cis-srv-'), CIS_NO_LAUNCH: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const answer = new Promise((resolve) => { let out = ''; proc.stdout.on('data', (d) => { out += d; for (const l of out.split('\n')) { try { const m = JSON.parse(l); if (m.id === 2) resolve(m.result); } catch (e) { /* partial */ } } }); });
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } } }) + '\n');
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
+  const { tools } = await answer;
+  proc.kill();
+  const hint = (n) => tools.find((t) => t.name === n).annotations.readOnlyHint;
+  assert.strictEqual(hint('tabs_context'), false);
+  assert.strictEqual(hint('read_page'), true);
+  assert.strictEqual(hint('safari_status'), true);
+});
+
+test('tabs_context is still asked again after the bridge drops it: a second call opens no second window', async () => {
+  const bridge = await droppingBridge();
+  try {
+    const r = await callOnce(bridge.home, 'tabs_context', { createIfEmpty: true });
+    assert.deepStrictEqual(bridge.calls, ['tabs_context', 'tabs_context']);
+    assert.ok(r && !r.isError, JSON.stringify(r));
+  } finally { bridge.close(); }
+});
