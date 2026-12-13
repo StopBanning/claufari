@@ -356,6 +356,13 @@ class Rig {
       const span = await findRef(tab, 'styled span button');
       await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: span });
       check('click on a non-semantic clickable', /divbtn clicked/.test(await outText('/form.html')));
+      // right_click and triple_click (always simulated: only left clicks are made real).
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "const b = document.createElement('div'); b.id = 'rt'; b.innerHTML = '<button id=\"ctx\" type=\"button\">Context target</button><p id=\"para\">The quick brown fox jumps over the lazy dog.</p><p id=\"rtlog\"></p>'; document.body.prepend(b); const log = (t) => { document.getElementById('rtlog').textContent += t + ' '; }; document.getElementById('ctx').addEventListener('contextmenu', (e) => { e.preventDefault(); log('contextmenu(' + e.button + ')'); }); document.getElementById('para').addEventListener('click', (e) => log('click(' + e.detail + ')')); 1" });
+      const right = await mcp.tool('computer', { action: 'right_click', tabId: tab, target: 'Context target button' });
+      check('right_click fires contextmenu with the right button', !right.isError && /Right-clicked button "Context target"/.test(right.text) && /contextmenu\(2\)/.test(await pageValue('/form.html', "document.getElementById('rtlog').textContent")), right.text);
+      const triple = await mcp.tool('computer', { action: 'triple_click', tabId: tab, target: 'quick brown fox' });
+      check('triple_click fires clicks with detail 1, 2 and 3', !triple.isError && /Triple-clicked/.test(triple.text) && /click\(1\) click\(2\) click\(3\)/.test(await pageValue('/form.html', "document.getElementById('rtlog').textContent")), triple.text + ' / ' + await pageValue('/form.html', "document.getElementById('rtlog').textContent"));
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('rt').remove(); 1" });
 
       const zoom = await mcp.tool('computer', { action: 'zoom', tabId: tab, region: [0, 0, 400, 200] });
       check('zoom returns a sharper PNG crop', zoom.images.length === 1 && zoom.images[0].mimeType === 'image/png' && /800x400/.test(zoom.text), zoom.text);
