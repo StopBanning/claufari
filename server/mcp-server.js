@@ -296,7 +296,9 @@ async function present(name, args, res) {
   if (!res.ok) {
     const code = res.error && res.error.code;
     const message = code === 'not-connected' ? await notConnectedHelp() : (res.error && res.error.message) || 'Safari reported an error.';
-    return { content: [text(message)], isError: true };
+    // An error that quotes the page (names on it, what it announced, what a script threw) is page text too.
+    const fromPage = !!(res.error && res.error.fromPage) && !untrusted.PLAIN_TOOLS.has(name);
+    return { content: [text(fromPage ? untrusted.wrap(message) : message)], isError: true };
   }
   const result = res.result || {};
   let content = Array.isArray(result.content) && result.content.length ? result.content.slice() : [text('Done.')];
