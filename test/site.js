@@ -522,10 +522,12 @@ render();
 // header that must appear once, a sticky bar that must stay in its place, and a card.
 const TALL = `${head('Tall')}<body style="margin:0">
 <div id="bar" style="position:fixed;top:0;left:0;right:0;height:60px;background:#000;color:#fff;z-index:5">Fixed header</div>
-${['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff', '#ff8000', '#808080'].map((c, i) => `<div class="band" style="height:500px;background:${c}">${i === 4 ? '<div id="sticky" style="position:sticky;top:0;height:40px;background:#fff">Sticky bar</div>' : ''}${i === 6 ? '<img id="late" data-src="/slow.png" style="display:block;position:relative;top:100px;margin-left:100px;width:300px;height:200px">' : ''}${i === 4 ? '<div id="card" style="margin:200px 0 0 100px;width:300px;height:150px;background:#8000ff">Card</div>' : ''}</div>`).join('')}
+${['#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff', '#ff8000', '#808080'].map((c, i) => `<div class="band" style="height:500px;background:${c}">${i === 4 ? '<div id="sticky" style="position:sticky;top:0;height:40px;background:#fff">Sticky bar</div>' : ''}${i === 6 ? '<img id="late" data-src="/slow.png" style="display:block;position:relative;top:100px;margin-left:100px;width:300px;height:200px">' : ''}${i === 3 ? '<img id="later" data-src="/slow.png" style="display:block;position:relative;top:100px;margin-left:100px;width:300px;height:200px">' : ''}${i === 4 ? '<div id="card" style="margin:200px 0 0 100px;width:300px;height:150px;background:#8000ff">Card</div>' : ''}</div>`).join('')}
 <script>
 // Like Wikipedia's pictures: the address is filled in only once the picture scrolls into view.
 new IntersectionObserver((seen, obs) => { for (const e of seen) if (e.isIntersecting) { e.target.src = e.target.dataset.src; obs.unobserve(e.target); } }).observe(document.getElementById('late'));
+// A slower loader: it puts the address in 300 ms after the picture comes into view.
+new IntersectionObserver((seen, obs) => { for (const e of seen) if (e.isIntersecting) { obs.unobserve(e.target); setTimeout(() => { e.target.src = e.target.dataset.src; }, 300); } }).observe(document.getElementById('later'));
 </script>
 </body></html>`;
 
