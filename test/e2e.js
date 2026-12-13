@@ -283,6 +283,13 @@ class Rig {
         const pdf = await mcp.tool('get_page_text', { tabId: tab });
         check(`get_page_text reads ${label}, every page`, !pdf.isError && /--- Page 1 of 2 ---\s+First page words/.test(pdf.text) && /--- Page 2 of 2 ---\s+Second page words/.test(pdf.text) && /PDF/.test(pdf.text), pdf.text);
       }
+      // A PDF over 30 MB is refused from its size, before it is downloaded into the page.
+      await mcp.tool('navigate', { tabId: tab, url: web.origin + '/huge-paper.html' });
+      const t0 = Date.now();
+      const huge = await mcp.tool('get_page_text', { tabId: tab });
+      const hugeMs = Date.now() - t0;
+      check('a PDF over 30 MB is refused before it is downloaded', huge.isError !== undefined && /31 MB; Claufari reads PDFs up to 30 MB/.test(huge.text) && hugeMs < 1500, `${hugeMs} ms: ${huge.text.slice(0, 200)}`);
+      await mcp.tool('navigate', { tabId: tab, url: web.origin + '/paper.pdf' });
       const later = await mcp.tool('get_page_text', { tabId: tab, from: 'second page' });
       check('get_page_text on a PDF starts from a phrase', /^[\s\S]*\n\nSecond page words/.test(later.text) && !/First page words/.test(later.text), later.text);
       await mcp.tool('navigate', { tabId: tab, url: web.origin + '/form.html' });
