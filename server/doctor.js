@@ -74,7 +74,10 @@ const UNSIGNED_STEPS = [
 
 async function diagnose() {
   const checks = [];
-  const add = (ok, title, fix) => checks.push({ ok, title, fix: ok === true ? '' : fix || '' });
+  // area: 'safari' for Safari and the chain to it, 'other' for the rest (real clicks, updating,
+  // Claude Code). Only Safari's decide whether an update left Safari answering (safariFailed).
+  let area = 'safari';
+  const add = (ok, title, fix) => checks.push({ ok, title, fix: ok === true ? '' : fix || '', area });
 
   // 1. Node
   const major = Number(process.versions.node.split('.')[0]);
@@ -142,6 +145,7 @@ async function diagnose() {
   }
 
   // Real clicks (optional)
+  area = 'other';
   if (config) {
     const helper = require('./lib/axclient.js');
     const installed = !!helper.helperApp();
@@ -195,4 +199,7 @@ function format(checks) {
   return { text: lines.join('\n'), failed };
 }
 
-module.exports = { diagnose, format, askStatus, appPath, signature, UNSIGNED_STEPS };
+// Whether a check about Safari or the chain to it failed (warnings do not count).
+const safariFailed = (checks) => checks.some((c) => c.ok === false && c.area !== 'other');
+
+module.exports = { safariFailed, diagnose, format, askStatus, appPath, signature, UNSIGNED_STEPS };

@@ -59,12 +59,12 @@ function build(src) {
   });
 }
 
-// Safari answers the new copy: the same checks as `claufari doctor`, for up to two minutes.
+// Safari answers the new copy: the Safari checks of `claufari doctor`, for up to two minutes.
 async function safariAnswers() {
   if (process.env.CIS_UPDATE_NO_VERIFY === '1') return true;
   const doctor = require('./doctor.js');
   for (let t0 = Date.now(); Date.now() - t0 < 120000; await new Promise((r) => setTimeout(r, 10000))) {
-    try { if (!(await doctor.diagnose()).some((c) => c.ok === false)) return true; } catch (e) { /* try again */ }
+    try { if (!doctor.safariFailed(await doctor.diagnose())) return true; } catch (e) { /* try again */ }
   }
   return false;
 }
