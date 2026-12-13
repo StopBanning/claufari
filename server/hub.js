@@ -819,6 +819,9 @@ function pickUpUpdate() {
 pickUpUpdate();
 let updateTarget = null;
 let updateBusy = false;
+// After a check that found no network, the next try waits this long (git ls-remote can take 30 s).
+const OFFLINE_RETRY_MS = 30 * 60 * 1000;
+let offlineUntil = 0;
 
 function updateLockHeld() {
   try {
@@ -842,8 +845,10 @@ async function maybeUpdate() {
       try { src = fs.readFileSync(path.join(P.home, 'source'), 'utf8').trim(); } catch (e) { src = ''; }
       if (!src) return;
       if (!U.toolsReady()) { U.writeState({ checkedAt: Date.now(), target: null, skipped: U.NO_TOOLS }); return; }
+      if (Date.now() < offlineUntil) return;
       const tags = await U.releaseTags(src);
-      if (!tags) return; // no network: not counted as a check, so it runs again soon
+      // No network: not counted as a check, so it runs again within the hour, not every minute.
+      if (!tags) { offlineUntil = Date.now() + OFFLINE_RETRY_MS; return; }
       const tag = U.newestRelease(tags, U.installedVersion());
       // Already installed by an earlier run (the new version takes over when this bridge stops).
       if (!tag || (state.justUpdated && 'v' + state.justUpdated.to === tag)) { U.writeState({ checkedAt: Date.now(), target: tag, skipped: null }); return; }
