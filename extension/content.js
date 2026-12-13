@@ -3047,7 +3047,10 @@
   function shotState() {
     const root = document.scrollingElement || document.documentElement;
     const loading = Array.from(document.images).filter((img) => {
-      if (img.complete) return false;
+      // A picture with no address yet counts as complete; if a lazy loader is about to give it
+      // one (data-src and the like), it is still to come.
+      const waiting = !img.getAttribute('src') && !img.getAttribute('srcset') && ['data-src', 'data-srcset', 'data-lazy-src', 'data-original', 'data-lazy'].some((a) => img.hasAttribute(a));
+      if (img.complete && !waiting) return false;
       const r = img.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
     }).length;
