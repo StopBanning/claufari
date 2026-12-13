@@ -13,19 +13,8 @@ const os = require('os');
 const path = require('path');
 const site = require('./site.js');
 const { unwrap } = require('../server/lib/untrusted.js');
-const { paths } = require('../server/lib/config.js');
 
-// Claude may act only on sites the person allowed. A test has nobody to click the approval
-// window, so it puts its own throwaway test-site hosts into the bridge's settings file for the
-// length of the run and takes exactly those out again at the end.
-function editAllowedSites(add, hosts) {
-  const file = paths().config;
-  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const set = new Set(Array.isArray(cfg.allowedSites) ? cfg.allowedSites : []);
-  for (const h of hosts) { if (add) set.add(h); else set.delete(h); }
-  if (set.size) cfg.allowedSites = Array.from(set); else delete cfg.allowedSites;
-  fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n', { mode: 0o600 });
-}
+const liveHosts = require('./live-hosts.js');
 
 const ROOT = path.join(__dirname, '..');
 const SERVER = process.env.MCP_SERVER || path.join(ROOT, 'server', 'mcp-server.js');
@@ -90,7 +79,7 @@ class Mcp {
   const web = await site.start();
   const U = (p) => web.origin + p;
   const testHosts = [new URL(web.origin).host, new URL(web.innerOrigin).host];
-  editAllowedSites(true, testHosts);
+  liveHosts.allow(testHosts);
   const mcp = new Mcp();
   const mine = [];
   const refOf = (r) => { const m = /(ref_\d+)/.exec(r.text); return m ? m[1] : null; };
@@ -536,7 +525,7 @@ class Mcp {
     const failed = results.filter((r) => !r.ok);
     console.log(`\n${results.length - failed.length}/${results.length} live checks passed` + (failed.length ? `; FAILED: ${failed.map((f) => f.name).join(' | ')}` : ''));
     mcp.proc.kill();
-    try { editAllowedSites(false, testHosts); } catch (e) { console.log('could not restore the settings file: ' + e.message); }
+    try { liveHosts.release(); } catch (e) { console.log('could not restore the settings file: ' + e.message); }
     web.server.close();
     process.exit(failed.length ? 1 : 0);
   }

@@ -28,6 +28,32 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; }
 }
 
+// Settings files that tools read as JSON with comments (Gemini's settings.json): comments and
+// trailing commas outside strings are dropped. Used only to check, never to write back.
+function readJsonLoose(file) {
+  let src;
+  try { src = fs.readFileSync(file, 'utf8'); } catch (e) { return null; }
+  let out = '';
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < src.length && src[j] !== '"') j += src[j] === '\\' ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j;
+    } else if (c === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') i++;
+      out += '\n';
+    } else if (c === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end < 0 ? src.length : end + 1;
+    } else {
+      out += c;
+    }
+  }
+  try { return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1')); } catch (e) { return null; }
+}
+
 // Adds the server to a JSON settings file that keeps its servers under "mcpServers".
 // Everything else in the file is kept. A file that is there but does not read as plain JSON
 // (comments, a half-written file) is left untouched.
@@ -48,7 +74,7 @@ function list(server) {
   const home = os.homedir();
   const cursorFile = path.join(home, '.cursor', 'mcp.json');
   const geminiFile = path.join(home, '.gemini', 'settings.json');
-  const has = (file) => { const doc = readJson(file); return !!(doc && doc.mcpServers && doc.mcpServers.claufari); };
+  const has = (file) => { const doc = readJsonLoose(file); return !!(doc && doc.mcpServers && doc.mcpServers.claufari); };
   return [
     {
       id: 'codex',

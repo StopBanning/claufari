@@ -20,6 +20,9 @@
   const done = (...parts) => ({ content: parts.filter((p) => p !== '' && p != null).map((p) => (typeof p === 'string' ? text(p) : p)) });
 
   class ToolError extends Error {}
+  // An error whose words include the page's own (names on the page, what it announced, what a
+  // script threw): the server labels it as page text, as it does every result that reads a page.
+  const pageError = (message) => Object.assign(new ToolError(message), { fromPage: true });
 
   // A short in-memory trace of browser events, to diagnose behaviour in real Safari.
   // It holds ids and event names only: no addresses or titles of the person's own tabs.
@@ -537,7 +540,7 @@
       throw await accessProblem(tabId, e);
     }
     if (!out) throw new ToolError(STUCK);
-    if (out.__cisError) throw new ToolError(out.__cisError);
+    if (out.__cisError) throw pageError(out.__cisError);
     if (out.cross) throw new CrossFrame(out.cross);
     if (out.navigating) metaFor(currentId(tabId)).expectNavigation = true;
     return out.ok;
@@ -1165,7 +1168,8 @@
       let closest = [];
       try { closest = (await searchPage(tab, query, true)).matches.slice(0, 5); } catch (e) { closest = []; }
       const listed = closest.length ? ' Closest, by ref:\n' + closest.map((m) => describeMatch(tab, m)).join('\n') : ' Try other words, or use find or read_page to see what is there.';
-      throw new ToolError(`Nothing on the page matches all of "${query}", so nothing was done.${listed}`);
+      const message = `Nothing on the page matches all of "${query}", so nothing was done.${listed}`;
+      throw closest.length ? pageError(message) : new ToolError(message);
     }
     const best = matches[0].score || 0;
     let top = matches.filter((m) => (m.score || 0) >= best - 0.25); // names of similar length score within hundredths of each other
@@ -1763,7 +1767,7 @@
     const note = world === 'isolated'
       ? '\n(This site\'s Content-Security-Policy forbids eval in the page, so the code ran in the extension\'s isolated world: the DOM is the same, but variables defined by the page\'s own scripts are not visible.)'
       : '';
-    if (res.threw) throw new ToolError('The script threw ' + res.text + note);
+    if (res.threw) throw pageError('The script threw ' + res.text + note);
     // Said in full once per site in this tab; after that a word is enough.
     const meta = metaFor(tab.id);
     let site = '';
@@ -2198,7 +2202,7 @@
             const h = (await page(current.id, 'announcements', { since }, 3000, 0)).heard || [];
             if (h.length) heardLines = '\nThe page announced meanwhile: ' + h.slice(-5).map((a) => JSON.stringify(a.text)).join(', ') + '.';
           } catch (e) { /* nothing to add */ }
-          throw new ToolError(`${parts.join(', and ')}. The page is at ${current.url}. Read it to see what it shows instead.${heardLines}`);
+          throw pageError(`${parts.join(', and ')}. The page is at ${current.url}. Read it to see what it shows instead.${heardLines}`);
         }
         await shortWait(200);
       }
@@ -2869,7 +2873,7 @@
     } catch (e) {
       const message = e instanceof ToolError ? e.message : 'Safari extension error: ' + ((e && e.message) || String(e));
       note('tool-error', { tool: msg.tool, message: message.slice(0, 160), internal: !(e instanceof ToolError) });
-      reply(ws, msg.id, false, { message });
+      reply(ws, msg.id, false, e && e.fromPage ? { message, fromPage: true } : { message });
     }
   }
 

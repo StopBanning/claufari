@@ -61,8 +61,10 @@ function formatPages(pages, opts) {
     for (let i = 0; i < full.length; i++) {
       const c = /\s/.test(full[i]) ? ' ' : full[i];
       if (c === ' ' && folded.endsWith(' ')) continue;
-      folded += fold(c);
-      map.push(i);
+      // One character can lower-case to two ("İ" is "i" and a dot): each maps back to it.
+      const f = fold(c);
+      folded += f;
+      for (let k = 0; k < f.length; k++) map.push(i);
     }
     const at = folded.indexOf(want);
     if (at < 0) return { notFound: String(o.from), total };
