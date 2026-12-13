@@ -1381,11 +1381,29 @@
 
   // Runs inside the page. Must be self-contained: it is serialized and injected.
   async function pageEval(code, limit, runId) {
-    const KEY = /pass(word|wd)?|secret|token|auth|session|cookie|api[-_]?key|credential|private[-_]?key|csrf|xsrf|jwt|bearer/i;
+    // The same names and shapes page-hook.js hides in network bodies (keep the two in step): a
+    // secret word as a whole word of the name, so "apiToken" and "pin" count, and "author",
+    // "passengers" and "compass" do not. Numbers only under names for numbers people keep secret.
+    const STRONG = new RegExp([
+      'pass(word|wd|phrase|code)', '(^|_)pass(_|$)', 'passport_?(number|num|no)', '(^|_)pwd?(_|$)', 'secret', 'token(?!s(_|$))', 'cookie',
+      'credential', 'csrf', 'xsrf', 'jwt', 'bearer', '(api|access|secret|private|signing|encryption|client|master|license)_?key',
+      'signature', '(^|_)sig(_|$)', 'assertion', 'code_?verifier', '(^|_)(otp|totp|hotp|mfa|2fa)(_|$)', 'one_?time',
+      '(verification|recovery|backup|security)_?code', '(^|_)pin(_?code)?(_|$)', 'cvc', 'cvv', 'cvn', '(^|_)csc(_|$)',
+      '(^|_)cvd(_|$)', '(^|_)cid(_|$)', '(^|_)cv2(_|$)', 'verification_?value', 'card_?(verification|security)',
+      'card_?(number|num|no|code)(_|$)', '(^|_)cc_?(num|number)(_|$)', '(^|_)pan(_|$)', '(^|_)ssn(_|$)', 'social_?security', 'iban',
+      'routing_?number', 'account_?(number|num|no)(_|$)',
+    ].join('|'));
+    const WEAK = /session|(^|_)sid(_|$)|auth(?!or(?!i[sz]))/;
+    const NUMERIC = /pass|(^|_)pwd?(_|$)|(^|_)pin(_|$)|pin_?code|otp|cvc|cvv|cvn|csc|cvd|(^|_)cid(_|$)|cv2|verification|card|(^|_)cc_|(^|_)pan(_|$)|ssn|iban|routing|account|code/;
+    const normal = (name) => String(name).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const secretName = (name) => { const n = normal(name); return STRONG.test(n) || WEAK.test(n); };
     const HIDDEN = '[hidden: looks like a credential]';
-    const secretish = (s) => /^eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}$/.test(s) ||
-      (s.length >= 40 && s.length <= 4096 && /^[A-Za-z0-9+/_=.-]+$/.test(s) && /\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s)) ||
-      (s.length >= 40 && /^[0-9a-f]+$/i.test(s));
+    // A token's look: long, mixing both cases with digits, or long hex. Paths and file names are not tokens.
+    const secretish = (s) => {
+      if (/^eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{4,}$/.test(s)) return true;
+      if (s.length < 40 || (s.match(/\//g) || []).length > 1 || /\.(m?js|css|png|jpe?g|gif|svg|webp|avif|woff2?|ttf|json|html?|map|pdf)$/i.test(s)) return false;
+      return (s.length <= 4096 && /^[A-Za-z0-9+/_=.-]+$/.test(s) && /\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s)) || /^[0-9a-f]+$/i.test(s);
+    };
     const cookieish = (s) => s.length > 12 && /^\s*[\w.%~-]+=[^;]*(;\s*[\w.%~-]+=[^;]*)+;?\s*$/.test(s);
     const clean = (s) => {
       if (secretish(s)) return HIDDEN;
@@ -1394,7 +1412,10 @@
     };
     const seen = new WeakSet();
     const plain = (v, depth, key) => {
-      if (key && KEY.test(String(key)) && v != null && typeof v !== 'object' && typeof v !== 'boolean' && typeof v !== 'function' && String(v) !== '') return HIDDEN;
+      if (key && v != null && typeof v !== 'object' && typeof v !== 'boolean' && typeof v !== 'function' && String(v) !== '' && secretName(key)) {
+        if (typeof v !== 'number' && typeof v !== 'bigint') return HIDDEN;
+        if (NUMERIC.test(normal(key))) return HIDDEN;
+      }
       if (v === null || typeof v === 'number' || typeof v === 'boolean') return v;
       if (v === undefined) return undefined;
       if (typeof v === 'bigint') return v.toString() + 'n';
