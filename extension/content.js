@@ -1227,8 +1227,30 @@
       let res;
       try { res = await fetch(src, { credentials: 'include' }); } catch (e) { return { error: 'The PDF could not be fetched from the page (' + (e && e.message || e) + ').' }; }
       if (!res.ok) return { error: 'The PDF could not be fetched: the site answered ' + res.status + '.' };
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (bytes.length > PDF_MAX_BYTES) return { error: 'The PDF is ' + Math.round(bytes.length / 1048576) + ' MB; Claufari reads PDFs up to 30 MB.' };
+      const tooBig = (n) => ({ error: 'The PDF is ' + Math.round(n / 1048576) + ' MB; Claufari reads PDFs up to 30 MB.' });
+      // Refused from its size before it is downloaded, and, when the site does not say, as soon as
+      // more than 30 MB has come.
+      const said = Number(res.headers.get('content-length'));
+      if (said > PDF_MAX_BYTES) { try { res.body && res.body.cancel(); } catch (e) { /* closed */ } return tooBig(said); }
+      let bytes;
+      if (res.body && res.body.getReader) {
+        const reader = res.body.getReader();
+        const parts = [];
+        let got = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          got += value.length;
+          if (got > PDF_MAX_BYTES) { try { reader.cancel(); } catch (e) { /* closed */ } return tooBig(got); }
+          parts.push(value);
+        }
+        bytes = new Uint8Array(got);
+        let at = 0;
+        for (const part of parts) { bytes.set(part, at); at += part.length; }
+      } else {
+        bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.length > PDF_MAX_BYTES) return tooBig(bytes.length);
+      }
       pdfCache.src = src; pdfCache.bytes = bytes;
     }
     const all = pdfCache.bytes;

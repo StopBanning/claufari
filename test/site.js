@@ -890,6 +890,22 @@ function start() {
     if (url === '/tall.html') return html(TALL);
     if (url === '/hover.html') return html(HOVER);
     if (url === '/draft.html') return html(DRAFT);
+    if (url === '/huge-paper.html') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`${head('Huge paper')}<h1>Huge</h1><embed src="/huge.pdf" type="application/pdf" width="600" height="400"></body></html>`); }
+    if (url === '/huge.pdf') {
+      // 31 MB, over the 30 MB Claufari reads, sent slowly: 1 MB every 100 ms.
+      const total = 31 * 1024 * 1024;
+      const chunk = Buffer.alloc(1024 * 1024);
+      Buffer.from('%PDF-1.4\n').copy(chunk);
+      res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': String(total), 'cache-control': 'no-store' });
+      let sent = 0;
+      const timer = setInterval(() => {
+        if (res.destroyed || sent >= total) { clearInterval(timer); if (!res.destroyed) res.end(); return; }
+        res.write(chunk);
+        sent += chunk.length;
+      }, 100);
+      res.on('close', () => clearInterval(timer));
+      return;
+    }
     if (url === '/paper.pdf') { res.writeHead(200, { 'content-type': 'application/pdf', 'cache-control': 'no-store' }); return res.end(PAPER); }
     if (url === '/paper.html') return html(PAPER_HTML);
     if (url === '/blob-paper.html') return html(BLOB_PAPER_HTML);
