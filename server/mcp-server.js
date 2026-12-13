@@ -42,7 +42,8 @@ function noRealClicks() {
   return false;
 }
 
-const ONLY_READS = new Set(['tabs_context', 'read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'wait_for', 'safari_status', 'list_connected_browsers']);
+// tabs_context is not here: with createIfEmpty it opens a Safari window.
+const ONLY_READS = new Set(['read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'wait_for', 'safari_status', 'list_connected_browsers']);
 const LISTED_TOOLS = USE_CHROME_NAMES ? TOOLS.map((t) => (CHROME_NAMES[t.name] ? { ...t, name: CHROME_NAMES[t.name] } : t)) : TOOLS;
 
 // ---------------------------------------------------------------- hub connection
@@ -276,7 +277,8 @@ async function forward(name, args) {
 }
 
 // Calls that change nothing, so asking again after a dropped connection is harmless.
-const safeToRepeat = (name, args) => ONLY_READS.has(name) || (name === 'computer' && ['screenshot', 'zoom', 'wait'].includes(String((args && args.action) || '')));
+// tabs_context too: asked again, it finds the window the first call opened and opens none.
+const safeToRepeat = (name, args) => ONLY_READS.has(name) || name === 'tabs_context' || (name === 'computer' && ['screenshot', 'zoom', 'wait'].includes(String((args && args.action) || '')));
 
 // Sends one tool call to the extension, starting Safari if it is not running.
 async function ask(name, args) {
