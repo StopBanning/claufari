@@ -468,7 +468,10 @@ async function handle(msg) {
 
   switch (method) {
     case 'initialize': {
-      const requested = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05';
+      // A version from the oldest this server speaks on is agreed to as asked (newer ones are
+      // compatible for what it uses); anything else gets the version this server is written for.
+      const asked = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+      const requested = /^\d{4}-\d{2}-\d{2}$/.test(asked) && asked >= '2024-11-05' ? asked : '2025-06-18';
       if (params && params.clientInfo && params.clientInfo.name) hub.clientName = String(params.clientInfo.name).slice(0, 60);
       reply({
         protocolVersion: requested,

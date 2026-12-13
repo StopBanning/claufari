@@ -99,3 +99,22 @@ test('wait is kept to 10 s at most', async () => {
   const r = await waited(11);
   assert.match(r.text, /Waited 10 s/);
 });
+
+async function initializeWith(version) {
+  const proc = spawn(process.execPath, [SERVER], { env: { ...process.env, CIS_HOME: fs.mkdtempSync('/tmp/cis-srv-'), CIS_NO_LAUNCH: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const answer = new Promise((resolve) => { let out = ''; proc.stdout.on('data', (d) => { out += d; for (const l of out.split('\n')) { try { const m = JSON.parse(l); if (m.id === 1) resolve(m.result); } catch (e) { /* partial */ } } }); });
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: version, capabilities: {}, clientInfo: { name: 'test', version: '0' } } }) + '\n');
+  const r = await answer;
+  proc.kill();
+  return r.protocolVersion;
+}
+
+test('initialize agrees to a protocol version it can speak, and not to one it cannot', async () => {
+  assert.strictEqual(await initializeWith('2025-06-18'), '2025-06-18');
+  assert.strictEqual(await initializeWith('2024-11-05'), '2024-11-05');
+  for (const odd of ['1999-01-01', 'banana', '']) {
+    const got = await initializeWith(odd);
+    assert.notStrictEqual(got, odd);
+    assert.ok(got >= '2024-11-05', got);
+  }
+});
