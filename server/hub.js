@@ -839,6 +839,7 @@ async function maybeUpdate() {
     const U = require('./lib/updates.js');
     if (readConfig() && readConfig().autoUpdate === false) { U.writeState({ skipped: 'turned off' }); updateTarget = null; return; }
     if (!updateTarget) {
+      if (updateLockHeld()) return; // an updater is working: look again once it is done
       const state = U.readState();
       if (state.checkedAt && Date.now() - state.checkedAt < UPDATE_EVERY_MS) return;
       let src = '';
@@ -858,6 +859,10 @@ async function maybeUpdate() {
       log('a newer release is out; updating once Claude is quiet', { tag, quietMinutes: Math.round(UPDATE_QUIET_MS / 60000) });
     }
     if (pending.size || Date.now() - lastCommandAt < UPDATE_QUIET_MS || updateLockHeld()) return;
+    // A look that fell while an updater was working can have picked the release it was
+    // installing: once that updater has recorded it, there is nothing left to do.
+    const done = U.readState().justUpdated;
+    if (done && 'v' + done.to === updateTarget) { updateTarget = null; return; }
     fs.writeFileSync(path.join(P.home, 'update.lock'), JSON.stringify({ pid: process.pid, at: Date.now() }));
     const child = spawn(process.execPath, [path.join(__dirname, 'updater.js')], { detached: true, stdio: 'ignore', env: process.env });
     child.unref();

@@ -2380,6 +2380,17 @@ class Rig {
         check('... and does not update to the same release again', marks(a) === 1, `${marks(a)} installs`);
         ca.close();
 
+        // The bridge keeps looking while the updater works. A look that falls inside a slow
+        // install must not pick the same release again and start a second updater after it.
+        const s2 = await makeLab();
+        startHub(s2, { CIS_TEST_SLOW: '2' });
+        const cs = await connect(s2);
+        await cs.call();
+        await waitFor(() => marks(s2) > 0, 9000);
+        await sleep(5000);
+        check('... even when the install takes a while', marks(s2) === 1, `${marks(s2)} installs`);
+        cs.close();
+
         // Without the test setting, the wait is 30 quiet minutes (decided 2 Dec 2026: five
         // minutes can fall inside a task, while Claude waits for an answer).
         const g = await makeLab();
