@@ -1,0 +1,80 @@
+'use strict';
+// The MCP server on its own, in front of a stand-in bridge: what it does when the bridge goes
+// away in the middle of a call. Each test runs in a throwaway folder; nothing touches the real
+// settings or Safari.
+//
+//   node --test test/server.test.js
+
+const test = require('node:test');
+const assert = require('node:assert');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+
+const SERVER = path.join(__dirname, '..', 'server', 'mcp-server.js');
+
+// A stand-in bridge that takes the first call, then drops the connection without answering
+// (as a bridge that crashed would), and answers every later call.
+async function droppingBridge() {
+  const home = fs.mkdtempSync('/tmp/cis-srv-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: 1, token: crypto.randomBytes(32).toString('hex'), autoUpdate: false }), { mode: 0o600 });
+  const calls = [];
+  const server = net.createServer((socket) => {
+    let buffer = '';
+    socket.on('data', (chunk) => {
+      buffer += chunk;
+      let nl;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        const msg = JSON.parse(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+        if (msg.type === 'hello') socket.write(JSON.stringify({ type: 'hello-ok' }) + '\n');
+        if (msg.type === 'call') {
+          calls.push(msg.tool + (msg.args && msg.args.action ? ' ' + msg.args.action : ''));
+          if (calls.length === 1) setTimeout(() => socket.destroy(), 30);
+          else socket.write(JSON.stringify({ type: 'result', id: msg.id, ok: true, result: { content: [{ type: 'text', text: 'answered' }] } }) + '\n');
+        }
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(path.join(home, 'hub.sock'), resolve));
+  return { home, calls, close: () => { server.close(); fs.rmSync(home, { recursive: true, force: true }); } };
+}
+
+async function callOnce(home, name, args) {
+  const proc = spawn(process.execPath, [SERVER], { env: { ...process.env, CIS_HOME: home, CIS_NO_LAUNCH: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
+  let out = '';
+  const answer = new Promise((resolve) => {
+    proc.stdout.on('data', (d) => {
+      out += d;
+      for (const line of out.split('\n')) {
+        try { const m = JSON.parse(line); if (m.id === 2) resolve(m.result); } catch (e) { /* partial line */ }
+      }
+    });
+  });
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } } }) + '\n');
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }) + '\n');
+  const result = await Promise.race([answer, new Promise((resolve) => setTimeout(() => resolve(null), 15000))]);
+  proc.kill();
+  return result;
+}
+
+test('a read is asked again when the bridge goes away in the middle of it', async () => {
+  const bridge = await droppingBridge();
+  try {
+    const r = await callOnce(bridge.home, 'read_page', { tabId: 1 });
+    assert.deepStrictEqual(bridge.calls, ['read_page', 'read_page']);
+    assert.ok(r && !r.isError, JSON.stringify(r));
+  } finally { bridge.close(); }
+});
+
+test('an action is not sent again when the bridge goes away in the middle of it: it may have happened', async () => {
+  const bridge = await droppingBridge();
+  try {
+    const r = await callOnce(bridge.home, 'computer', { action: 'left_click', tabId: 1, target: 'Send button' });
+    assert.deepStrictEqual(bridge.calls, ['computer left_click']);
+    assert.ok(r && r.isError, JSON.stringify(r));
+    assert.match(r.content.map((c) => c.text).join('\n'), /may (already )?have happened/i);
+  } finally { bridge.close(); }
+});
