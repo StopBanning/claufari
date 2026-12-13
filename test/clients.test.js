@@ -122,3 +122,12 @@ test('without a keyboard, nothing is registered and each tool gets its manual li
   assert.match(say.text(), /Codex: not registered\. To do it yourself:/);
   assert.ok(!fs.existsSync(path.join(lab, 'codex.added')));
 });
+
+test('Gemini: a settings.json with comments that already lists Claufari counts as registered', async () => {
+  const dir = path.join(process.env.HOME, '.gemini');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'settings.json'), '{\n  // my servers\n  "mcpServers": {\n    /* added by setup */\n    "claufari": { "command": "node", "args": ["x"] },\n  },\n  "theme": "a // not a comment",\n}\n');
+  const ask = asker(['n', 'n', 'n', 'n']);
+  await clients.offer(ask, collect(), SERVER);
+  assert.ok(!ask.asked.some((q) => /Gemini/.test(q)), ask.asked.join(' | '));
+});
