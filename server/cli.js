@@ -63,8 +63,11 @@ function parseValue(raw) {
 }
 
 // Arguments are either one JSON object or key=value pairs (values are read as JSON when
-// they parse as JSON, otherwise as plain text).
-function parseArgs(rest) {
+// they parse as JSON, otherwise as plain text). A value the tool takes as text stays text,
+// so text=2024 types "2024" and query=true finds "true".
+function parseArgs(rest, toolName) {
+  const tool = toolName ? TOOLS.find((t) => t.name === toolName) : null;
+  const props = (tool && tool.inputSchema && tool.inputSchema.properties) || {};
   if (rest.length === 1 && /^\s*\{/.test(rest[0])) {
     let parsed;
     try { parsed = JSON.parse(rest[0]); } catch (e) { throw new Error('The arguments look like JSON but do not parse: ' + e.message); }
@@ -74,7 +77,8 @@ function parseArgs(rest) {
   for (const item of rest) {
     const at = item.indexOf('=');
     if (at <= 0) throw new Error(`"${item}" is not key=value. Run: claufari tools <tool>`);
-    out[item.slice(0, at)] = parseValue(item.slice(at + 1));
+    const key = item.slice(0, at), raw = item.slice(at + 1);
+    out[key] = props[key] && props[key].type === 'string' ? raw : parseValue(raw);
   }
   return out;
 }
@@ -323,7 +327,7 @@ async function main(argv) {
     console.log(last.isError ? 'Could not reach Safari, so there was nothing to close.' : `Done: the Safari window of session "${session}" is being closed.`);
     return 0;
   }
-  const result = await call(session, name, parseArgs(args));
+  const result = await call(session, name, parseArgs(args, name));
   // --value: only what came back, unwrapped and without notes, for a shell variable
   // (VALUE=$(claufari --value javascript_tool text=...)). The caller asked for the page's text
   // as plain data, so it is printed bare.

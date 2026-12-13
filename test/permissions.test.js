@@ -231,6 +231,11 @@ test('command-line arguments: key=value pairs or one JSON object', () => {
   assert.deepEqual(CLI.parseArgs(['coordinate=[640,300]', 'action=left_click']), { coordinate: [640, 300], action: 'left_click' });
   assert.deepEqual(CLI.parseArgs(['{"query":"email field","tabId":7}']), { query: 'email field', tabId: 7 });
   assert.deepEqual(CLI.parseArgs([]), {});
+  // A value the tool takes as text stays text, even when it looks like a number or true.
+  assert.deepEqual(CLI.parseArgs(['text=2024', 'timeout=2'], 'wait_for'), { text: '2024', timeout: 2 });
+  assert.deepEqual(CLI.parseArgs(['action=type', 'text=true', 'tabId=7'], 'computer'), { action: 'type', text: 'true', tabId: 7 });
+  assert.deepEqual(CLI.parseArgs(['query=2024'], 'find'), { query: '2024' });
+  assert.deepEqual(CLI.parseArgs(['ref=ref_3', 'value=true'], 'form_input'), { ref: 'ref_3', value: true });
   assert.throws(() => CLI.parseArgs(['just-a-word']), /key=value/);
   assert.throws(() => CLI.parseArgs(['{"broken": ']), /do not parse/);
   assert.match(CLI.describe('navigate'), /url \(required\)/);
