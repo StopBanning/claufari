@@ -275,6 +275,9 @@ async function forward(name, args) {
   return present(name, args, await ask(name, args));
 }
 
+// Calls that change nothing, so asking again after a dropped connection is harmless.
+const safeToRepeat = (name, args) => ONLY_READS.has(name) || (name === 'computer' && ['screenshot', 'zoom', 'wait'].includes(String((args && args.action) || '')));
+
 // Sends one tool call to the extension, starting Safari if it is not running.
 async function ask(name, args) {
   const msg = { type: 'call', tool: name, args, waitMs: 3500, timeoutMs: toolTimeout(name, args) };
@@ -286,6 +289,11 @@ async function ask(name, args) {
     res = await hub.request({ ...msg, waitMs: started ? 25000 : 6000 });
   }
   if (!res.ok && res.error && res.error.code === 'hub-gone') {
+    // A call that only reads is asked again. An action is not: the extension may have done it
+    // before the bridge went away, and doing it twice could send or buy something twice.
+    if (!safeToRepeat(name, args)) {
+      return { ok: false, error: { code: 'hub-gone', message: 'The bridge restarted while this action was under way, so it may already have happened. Read the page to see whether it did before trying it again.' } };
+    }
     res = await hub.request(msg);
   }
   return res;
