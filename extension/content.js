@@ -2532,6 +2532,7 @@
       }
       last = at;
     }
+    if (native && p.holdMs > 0 && last.el) return holdThenDrop({ p, from, last, source, transfer, mods, notes, accepted });
     if (native) {
       if (accepted) pointerEvent(last.el, 'drop', last.x, last.y, Object.assign({ dataTransfer: transfer }, mods));
       else notes.push('The element under the release point did not accept the drop.');
@@ -2540,6 +2541,25 @@
     pointerEvent(last.el, 'pointerup', last.x, last.y, Object.assign({ button: 0, buttons: 0 }, mods));
     pointerEvent(last.el, 'mouseup', last.x, last.y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
     return { from: describe(from.el), to: describe(last.el), htmlDragAndDrop: native, notes };
+  }
+
+  // Asked to hold an HTML drag: stay over the target before the drop, firing drag and dragover
+  // every 50 ms as a browser does while the button is held still.
+  async function holdThenDrop({ p, from, last, source, transfer, mods, notes, accepted }) {
+    const t0 = performance.now();
+    while (performance.now() - t0 < p.holdMs) {
+      await new Promise((r) => setTimeout(r, 50));
+      if (!last.el.isConnected) break;
+      pointerEvent(source, 'drag', last.x, last.y, Object.assign({ dataTransfer: transfer, buttons: 1 }, mods));
+      accepted = !pointerEvent(last.el, 'dragover', last.x, last.y, Object.assign({ dataTransfer: transfer, buttons: 1 }, mods));
+    }
+    const heldMs = Math.round(performance.now() - t0);
+    if (accepted && last.el.isConnected) pointerEvent(last.el, 'drop', last.x, last.y, Object.assign({ dataTransfer: transfer }, mods));
+    else notes.push('The element under the release point did not accept the drop.');
+    pointerEvent(source.isConnected ? source : last.el, 'dragend', last.x, last.y, Object.assign({ dataTransfer: transfer }, mods));
+    pointerEvent(last.el, 'pointerup', last.x, last.y, Object.assign({ button: 0, buttons: 0 }, mods));
+    pointerEvent(last.el, 'mouseup', last.x, last.y, Object.assign({ button: 0, buttons: 0, detail: 1 }, mods));
+    return { from: describe(from.el), to: describe(last.el), htmlDragAndDrop: true, heldMs, notes };
   }
 
   async function pacedDrag({ p, from, mods, steps, notes }) {

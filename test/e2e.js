@@ -1396,6 +1396,12 @@ class Rig {
       const refs = (found.text.match(/ref_\d+/g) || []).slice(0, 2);
       const byRef = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_ref: refs[0], ref: refs[1] });
       check('a drag can name both ends in words, or by ref', !byWords.isError && afterWords === 'BA' && !byRef.isError && (await order()) === 'AB', byWords.text + ' / ' + byRef.text);
+      // A hold on an HTML drag-and-drop keeps the drag over the target before the drop, as it does for a mouse drag.
+      await value("window.__dnd = {}; const c = document.getElementById('columns'); c.addEventListener('dragstart', () => { __dnd.start = performance.now(); }, true); c.addEventListener('drop', () => { __dnd.drop = performance.now(); }, true); c.addEventListener('dragend', () => { __dnd.end = performance.now(); }, true); 1");
+      const heldDnd = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_target: 'banner A', target: 'banner B', hold: 0.8 });
+      const dndMs = Number(await value("String(Math.round((__dnd.drop || __dnd.end || 0) - (__dnd.start || 0)))"));
+      check('an HTML drag-and-drop can hold at the end too', !heldDnd.isError && dndMs >= 700 && /held \d+\.\d s before release/.test(heldDnd.text) && (await order()) === 'BA', `${heldDnd.text} | ${dndMs} ms`);
+      await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_target: 'banner B', target: 'banner A' });
       // WebGames' block stack (round two, 29 Nov): a game that reads the mouse once a frame never saw the drag.
       const b2 = JSON.parse(await value("document.getElementById('phys').scrollIntoView({ block: 'center' }); JSON.stringify(document.getElementById('phys').getBoundingClientRect())"));
       const phys = await mcp.tool('computer', { action: 'left_click_drag', tabId: tab, start_coordinate: [Math.round(b2.left + 30), Math.round(b2.top + 60)], coordinate: [Math.round(b2.left + 230), Math.round(b2.top + 60)] });
