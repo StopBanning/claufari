@@ -68,7 +68,7 @@ case ":$PATH:" in *":$BIN:"*) ;; *) ON_PATH=no ;; esac
 # copying would let those sessions restart the old one.)
 SETTINGS="${CIS_HOME:-$HOME/Library/Application Support/Claufari}"
 if [ -z "${SKIP_REGISTER:-}" ]; then
-  if [ -f "$SETTINGS/hub.pid" ]; then kill "$(cat "$SETTINGS/hub.pid")" 2>/dev/null || true; fi
+  bash "$ROOT/scripts/stop-bridge.sh" "$SETTINGS"
   pkill -f "Claufari Helper.app/Contents/MacOS/ClaufariHelper" 2>/dev/null || true
 fi
 

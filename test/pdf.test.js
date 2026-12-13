@@ -25,6 +25,23 @@ test('a long PDF is cut at max_chars and says where to go on', () => {
   assert.ok(next.text.length > 0 && !next.text.startsWith('--- Page 1 of'));
 });
 
+test('a cut is exactly max_chars long, and the next part starts where it ended', () => {
+  const pages = Array.from({ length: 30 }, (_, i) => `page ${i + 1} ` + 'abcdefghij'.repeat(20));
+  const all = formatPages(pages, { maxChars: 1000000 }).text;
+  const first = formatPages(pages, { maxChars: 1000 });
+  assert.strictEqual(first.text.length, 1000);
+  assert.strictEqual(first.text, all.slice(0, 1000));
+  const second = formatPages(pages, { maxChars: 1000, offset: first.end });
+  assert.strictEqual(second.text, all.slice(1000, 2000));
+});
+
+test('max_chars is kept between 500 and 1,000,000', () => {
+  const big = ['y'.repeat(1200000)];
+  assert.strictEqual(formatPages(big, { maxChars: 5000000 }).text.length, 1000000);
+  assert.strictEqual(formatPages(big, { maxChars: 10 }).text.length, 500);
+  assert.strictEqual(formatPages(big, {}).text.length, 50000);
+});
+
 test('from starts at a phrase, and says so when the phrase is not there', () => {
   const r = formatPages(['intro', 'the Results section', 'end'], { from: 'results section' });
   assert.match(r.text, /^Results section/);
@@ -45,4 +62,10 @@ test('the Mac PDF reader returns the text of every page', { skip: !process.env.C
   fs.writeFileSync(file, 'not a pdf');
   await assert.rejects(extractPdf(file), /not a PDF|could not be opened/i);
   fs.rmSync(dir, { recursive: true });
+});
+
+test('from lands on the phrase even after letters that lower-case to two characters', () => {
+  // "İ" lower-cases to "i" plus a combining dot: two characters for one.
+  const r = formatPages(['İİİİİİİİİİ then the Results section'], { from: 'results section' });
+  assert.match(r.text, /^Results section/, JSON.stringify(r.text.slice(0, 40)));
 });

@@ -216,3 +216,45 @@ test('a call to a copy that went silent does not wait out its timeout: it goes t
   await copy.close();
   await back.close();
 });
+
+// Anything on this Mac can open the bridge's port. Only a copy that proves it holds the secret
+// may connect; one that cannot is closed without an answer, and is never sent a session's calls.
+async function helloWith(h, proof, origin) {
+  const ws = new WebSocket(`ws://127.0.0.1:${h.port}/bridge`, { headers: { Origin: origin || 'safari-web-extension://stand-in' } });
+  const seen = [];
+  const closed = new Promise((resolve) => ws.addEventListener('close', (e) => resolve(e.code)));
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    seen.push(msg.type);
+    if (msg.type === 'challenge') {
+      const nonce = crypto.randomBytes(16).toString('hex');
+      ws.send(JSON.stringify({ type: 'hello', proof: proof(msg.nonce), nonce, version: 'test', browser: 'Safari', profile: 'Forged', stopped: false, stoppedAt: 0 }));
+    }
+  };
+  const code = await Promise.race([closed, sleep(3000).then(() => 'still open')]);
+  try { ws.close(); } catch (e) { /* closed */ }
+  return { code, seen };
+}
+
+test('the bridge closes a copy that cannot prove it holds the secret, and sends it nothing', async (t) => {
+  const h = await makeHome();
+  const hub = await startHub(h);
+  t.after(async () => { await stopHub(hub); fs.rmSync(h.home, { recursive: true, force: true }); });
+  const wrongKey = crypto.randomBytes(32).toString('hex');
+  for (const [what, proof] of [
+    ['a proof made with another secret', (n) => hmac(wrongKey, 'ext|' + n)],
+    ['a made-up proof', () => 'f'.repeat(64)],
+    ['no proof at all', () => undefined],
+    ['the right secret over the wrong message', (n) => hmac(h.token, 'client|' + n)],
+  ]) {
+    const r = await helloWith(h, proof);
+    assert.notEqual(r.code, 'still open', `${what}: the connection was left open`);
+    assert.deepStrictEqual(r.seen, ['challenge'], `${what}: the bridge answered with ${r.seen.join(', ')}`);
+  }
+  // The same stand-in with the right proof is let in, so the refusals above are about the proof.
+  const ok = await connectCopy(h, 'the real extension', 'Profile 1');
+  const session = await connectSession(h, 'session-after-forgeries');
+  assert.match((await session.call('read_page')).text, /answered by the real extension/);
+  session.close();
+  await ok.close();
+});
