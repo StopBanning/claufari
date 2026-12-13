@@ -439,7 +439,9 @@ async function runTool(name, args, depth) {
   }
 
   if (name === 'computer' && args.action === 'wait') {
-    const seconds = Math.min(Math.max(Number(args.duration) || 1, 0), 10);
+    // 0 means no wait; only a missing or unreadable duration means the default second.
+    const asked = Number(args.duration);
+    const seconds = Math.min(Math.max(Number.isFinite(asked) && args.duration !== '' && args.duration !== null ? asked : 1, 0), 10);
     await sleep(seconds * 1000);
     return { content: [text(`Waited ${seconds} s.`)] };
   }

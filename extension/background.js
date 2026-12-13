@@ -1253,7 +1253,8 @@
   async function computer(client, args) {
     const action = String(args.action || '');
     if (action === 'wait') {
-      const seconds = Math.min(Math.max(Number(args.duration) || 1, 0), 10);
+      const asked = Number(args.duration);
+      const seconds = Math.min(Math.max(Number.isFinite(asked) && args.duration !== '' && args.duration !== null ? asked : 1, 0), 10);
       await sleep(seconds * 1000);
       return done(`Waited ${seconds} s.`);
     }

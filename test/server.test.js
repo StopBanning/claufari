@@ -78,3 +78,24 @@ test('an action is not sent again when the bridge goes away in the middle of it:
     assert.match(r.content.map((c) => c.text).join('\n'), /may (already )?have happened/i);
   } finally { bridge.close(); }
 });
+
+// computer action=wait is answered by the server itself, without the bridge.
+async function waited(duration) {
+  const home = fs.mkdtempSync('/tmp/cis-srv-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: 1, token: 't', autoUpdate: false }), { mode: 0o600 });
+  const started = Date.now();
+  const r = await callOnce(home, 'computer', { action: 'wait', duration });
+  fs.rmSync(home, { recursive: true, force: true });
+  return { text: r.content.map((c) => c.text).join('\n'), ms: Date.now() - started };
+}
+
+test('wait with duration 0 does not wait a second', async () => {
+  const r = await waited(0);
+  assert.match(r.text, /Waited 0 s/);
+  assert.ok(r.ms < 900, `took ${r.ms} ms`);
+});
+
+test('wait is kept to 10 s at most', async () => {
+  const r = await waited(11);
+  assert.match(r.text, /Waited 10 s/);
+});
