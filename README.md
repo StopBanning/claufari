@@ -322,7 +322,13 @@ almost entirely by Claude under one person's direction), and it has been used on
 ```
 claude mcp remove claufari -s user
 rm -rf ~/Applications/Claufari.app ~/Library/"Application Support"/Claufari ~/.local/bin/claufari
+rm -rf ~/.claufari    # the source the one-line install keeps
 ```
+
+If setup registered Claufari with other tools, remove it there too: `codex mcp remove claufari`,
+`gemini mcp remove -s user claufari`, and the `claufari` entry in Antigravity's MCP settings and in
+`~/.cursor/mcp.json`. In the Claude desktop app, remove the Claufari extension under Settings >
+Extensions.
 
 ## License
 
