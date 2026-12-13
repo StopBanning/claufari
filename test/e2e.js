@@ -252,6 +252,12 @@ class Rig {
       check('read_page: labelled textbox with placeholder', /textbox "Email address" \[ref_\d+\] type="email" placeholder="you@example.com"/.test(all.text), all.text);
       check('read_page: select with options', /combobox "Plan" \[ref_\d+\] value="Choose…" options=\["Choose…", "Free", "Pro plan", "Team"\]/.test(all.text), all.text);
       check('read_page: password value is hidden', !/hunter2/.test(all.text) && /textbox "Password" \[ref_\d+\] type="password" value=\[hidden\]/.test(all.text), all.text);
+      // A field is hidden for a secret word in its name, not for one hidden inside another word.
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "const box = document.createElement('div'); box.id = 'namecheck'; box.innerHTML = '<label>Footprint <input name=\"footprint\" value=\"12 kg\"></label><label>Spot <input id=\"spotPrice\" value=\"42.50\"></label><label>Boss <input name=\"bossName\" value=\"Rita\"></label><label>Code <input name=\"otpCode\" value=\"654321\"></label><label>Key <input name=\"user_token\" value=\"tkn-778\"></label><label>Pass <input name=\"pass\" value=\"open-sesame\"></label>'; document.body.prepend(box); 1" });
+      const names = await mcp.tool('read_page', { tabId: tab });
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('namecheck').remove(); 1" });
+      check('read_page: fields whose names only contain a secret word are shown (footprint, spotPrice, bossName)', /12 kg/.test(names.text) && /42\.50/.test(names.text) && /Rita/.test(names.text), names.text.slice(0, 1500));
+      check('read_page: otpCode, user_token and pass are still hidden', !/654321|tkn-778|open-sesame/.test(names.text), names.text.slice(0, 1500));
       check('read_page: link with href and new-tab mark', /link "Opens elsewhere" \[ref_\d+\] href="\/long\.html\?from=blank" new-tab/.test(all.text), all.text);
       check('read_page: viewport footer', /Viewport \d+x\d+, scrolled to 0,0/.test(all.text), all.text.slice(-200));
       const inter = await mcp.tool('read_page', { tabId: tab, filter: 'interactive' });

@@ -356,8 +356,10 @@
     if (inputType(el) === 'password') return true;
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     if (/password|one-time-code|cc-(number|csc|exp)/.test(ac)) return true;
-    const hint = ((el.getAttribute('name') || '') + ' ' + (el.id || '')).toLowerCase();
-    return /passw|pwd|secret|otp|one.?time|cvv|cvc|card.?num|ccnum|ssn|social.?sec|routing|iban|api.?key|token/.test(hint);
+    // The field's name and id as words ("spotPrice" is spot_price), and a secret word as a whole
+    // word of them: "otpCode" and "user_token" count, "footprint", "bossName" and "depotPostcode" do not.
+    const hint = '_' + ((el.getAttribute('name') || '') + ' ' + (el.id || '')).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_';
+    return /_(pass(word|wd|code|phrase)?|passw[a-z]*|pwd|secrets?|client_?secret|otp|totp|one_?time[a-z]*|cvv\d?|cvc\d?|card_?(num|number|no)|cc_?(num|number)|ccnum|ssn|social_?sec[a-z]*|routing_?(number|num|no)?|iban|api_?key|apikey|(access_|auth_|refresh_|id_)?token)_/.test(hint);
   }
 
   // The words an element is named by, as a screen reader reads them: without what <style>, <script>
