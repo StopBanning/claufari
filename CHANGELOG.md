@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.14 (14 Dec 2026)
+
+- **Whole tooltips and messages on request.** After a click, hover, type or key, new text in the change report is cut at 60 characters. Add `full_text: true` and each piece comes whole (up to 2,000 characters), up to ten of them; it works in `browser_batch` steps too.
+- **Change reports leave out ad and tracker noise.** Failed requests and console errors from ad and tracking services (doubleclick, prebid, Criteo, Taboola and the like) no longer crowd the lines after an action. On an ad site's own pages they still show, and the console and network tools still list everything.
+- **A plain description finds the one control that fits.** "60+ tab in Passive Tree section" used to fail because not every word was in the tab's name. When exactly one visible control of the kind named carries a word of the description, it is used, and the answer says which one it took. With none, or several, nothing is clicked, as before.
+- **`javascript_tool` returns the value after a loop or `if` block.** A script with `await` whose last line came after a `for` or `if` block answered `undefined`. It now gives that last value.
+- **Back and forward stay right on pages that report their address twice.** Safari can report the same address twice in quick succession; the late copy could make `forward` land on the wrong page.
+- **Plainer words when a real click fell back.** "helper-timeout" now reads: the real-click helper was slow to answer, so the page got a simulated click instead.
+- **Fixes from a full bug sweep:**
+  - An action is not sent a second time when the bridge goes away in the middle of it.
+  - Fields and `javascript_tool` values are hidden for whole secret words in their names (password, token), not for any name that merely contains those letters.
+  - Text from the page inside an error message is marked as page content, like every other page text.
+  - Full-page screenshots wait for pictures a lazy loader fills in late.
+  - Drags hold on HTML drag-and-drop targets too, and a drag that starts inside a frame moves through it.
+  - A PDF over 30 MB is refused before it is downloaded; `from` in a PDF lands right after letters that lower-case to two.
+  - `wait` with a duration of 0 waits no time.
+  - Offline, the update check waits half an hour before trying again, and the updater does not start twice for the release it just installed. After an update, the "reopen Safari" note goes by Safari's own checks only.
+  - Command-line text arguments stay text; a Gemini settings file with comments still counts as set up; the installer stops only the bridge.
+  - The README's uninstall steps remove everything install and setup add.
+
 ## 0.8.13 (10 Dec 2026)
 
 - **Uploads up to 200 MB.** `file_upload` used to stop at 20 MB, because a whole file travelled as one message; a 23.9 MB TikTok reel had to be shrunk first. Files now go to Safari 6 MB at a time. A 60 MB file takes about 8 seconds.
