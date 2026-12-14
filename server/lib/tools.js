@@ -80,6 +80,7 @@ const TOOLS = [
         start_coordinate: { ...coordinate, description: 'Drag start.' },
         start_ref: { type: 'string', description: 'Drag start, as a ref.' },
         start_target: { type: 'string', description: 'Drag start, in words.' },
+        full_text: { type: 'boolean', description: 'After a click, hover, type or key: give each piece of new text in full (up to 2,000 characters) instead of cut at 60. For tooltips and popups whose text is the data.' },
         hold: { type: 'number', minimum: 0, maximum: 10, description: 'Seconds to hold the button: a long press for clicks; for a mouse-event drag, held at the end before release.' },
         region: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4, description: 'For zoom: [x0, y0, x1, y1].' },
         duration: { type: 'number', minimum: 0, maximum: 10, description: 'Seconds, for wait.' },
