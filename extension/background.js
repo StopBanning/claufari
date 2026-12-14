@@ -1468,8 +1468,8 @@
       return out;
     };
 
-    // Places in the code where a new statement can begin at the top level (after a ";" or a
-    // line break that is not inside brackets, a string, a template or a comment).
+    // Places in the code where a new statement can begin at the top level (after a ";", a
+    // line break or a block's "}" that is not inside brackets, a string, a template or a comment).
     const cutPoints = (src) => {
       const cuts = [0];
       const templates = [];
@@ -1493,7 +1493,9 @@
         if (c === '(' || c === '[' || c === '{') { depth++; continue; }
         if (c === ')' || c === ']' || c === '}') {
           depth--;
-          if (templates.length && templates[templates.length - 1] === depth) { templates.pop(); mode = '`'; }
+          if (templates.length && templates[templates.length - 1] === depth) { templates.pop(); mode = '`'; continue; }
+          // A block that ends at the top level ("for (...) { ... } out.join()") ends a statement too.
+          if (c === '}' && depth === 0) cuts.push(i + 1);
           continue;
         }
         if ((c === ';' || c === '\n') && depth === 0) cuts.push(i + 1);
