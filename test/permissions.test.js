@@ -256,3 +256,23 @@ test('a cancelled request to another site is not reported as a failure', () => {
   assert.strictEqual(P.cancelledElsewhere({ url: 'https://log.tracker.net/event', error: 'net::ERR_ABORTED' }, ''), false);
   assert.strictEqual(P.cancelledElsewhere({ url: 'not a url', error: 'net::ERR_ABORTED' }, host), false);
 });
+
+test('ad and tracker noise is told apart from the page\'s own failures', () => {
+  const site = 'mobalytics.gg';
+  // Failed requests to ad services, as the poe2 session saw them.
+  assert.strictEqual(P.adNoise('https://prebid-server.rubiconproject.com/openrtb2/auction', site), true);
+  assert.strictEqual(P.adNoise('https://pixel.quantserve.com/pixel', site), true);
+  assert.strictEqual(P.adNoise('https://tlx.3lift.com/header/auction', site), true);
+  assert.strictEqual(P.adNoise('https://securepubads.g.doubleclick.net/gampad/ads', site), true);
+  // Console errors from them, with or without an address.
+  assert.strictEqual(P.adNoise('Failed to load <img>: https://id5-sync.com/i/123/8.gif', site), true);
+  assert.strictEqual(P.adNoise('[sodar] Error: could not load bg program', site), true);
+  assert.strictEqual(P.adNoise('pbjs: bidder timed out', site), true);
+  // The page's own failures, and anything that names another site too, stay.
+  assert.strictEqual(P.adNoise('https://mobalytics.gg/api/builds', site), false);
+  assert.strictEqual(P.adNoise('TypeError: undefined is not an object (evaluating \'a.b\')', site), false);
+  assert.strictEqual(P.adNoise('https://api.example.com/x and https://pixel.quantserve.com/y', site), false);
+  assert.strictEqual(P.adNoise('https://notdoubleclick.net/x', site), false);
+  // On an ad service's own site, its failures are the page's own.
+  assert.strictEqual(P.adNoise('https://www.criteo.com/api/x', 'criteo.com'), false);
+});

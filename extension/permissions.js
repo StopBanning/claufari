@@ -226,7 +226,31 @@
     try { return site(new URL(entry.url).host) !== site(tabHost); } catch (e) { return false; }
   }
 
-  const api = { hostKey, kindOf, covers, create, cancelledElsewhere, DEFAULT_NEVER, KEY };
+  // Ad and tracking services: their failed requests and console errors are noise in the
+  // report after an action (they still show in read_console_messages and read_network_requests).
+  const AD_HOSTS = ['doubleclick.net', 'googlesyndication.com', 'googletagservices.com', 'googleadservices.com', 'google-analytics.com',
+    'googletagmanager.com', 'adservice.google.com', 'amazon-adsystem.com', 'rubiconproject.com', 'pubmatic.com', 'openx.net', '3lift.com',
+    'criteo.com', 'criteo.net', 'quantserve.com', 'quantcount.com', 'id5-sync.com', 'adnxs.com', 'casalemedia.com', 'indexww.com',
+    'taboola.com', 'outbrain.com', 'scorecardresearch.com', 'moatads.com', 'adsrvr.org', 'smartadserver.com', 'sharethrough.com',
+    'teads.tv', 'yieldmo.com', 'media.net', 'lijit.com', 'sovrn.com', 'bidswitch.net', 'gumgum.com', '33across.com', 'onetag-sys.com',
+    'adform.net', 'contextweb.com', 'rlcdn.com', 'liadm.com', 'crwdcntrl.net', 'adsafeprotected.com', 'doubleverify.com', 'yahoo.net',
+    'connatix.com', 'kargo.com', 'districtm.io', 'sonobi.com', 'nativo.com', 'trustx.org', 'richaudience.com', 'seedtag.com', 'hotjar.com'];
+  const AD_WORDS = /\b(prebid|pbjs|googletag|apstag|sodar|id5)\b/i;
+  function isAdHost(host) {
+    const h = String(host || '').split(':')[0].toLowerCase();
+    return !!h && (AD_HOSTS.some((d) => h === d || h.endsWith('.' + d)) || /(^|[.-])prebid([.-]|$)/.test(h));
+  }
+  // True when the text (a request's address, or a console error) is about ad services only.
+  function adNoise(text, tabHost) {
+    const t = String(text || '');
+    if (isAdHost(tabHost)) return false;
+    const hosts = [];
+    for (const u of t.match(/https?:\/\/[^\/\s'"<>)]+/gi) || []) { try { hosts.push(new URL(u).hostname); } catch (e) { /* not an address */ } }
+    if (hosts.length) return hosts.every(isAdHost);
+    return AD_WORDS.test(t);
+  }
+
+  const api = { hostKey, kindOf, covers, create, cancelledElsewhere, adNoise, DEFAULT_NEVER, KEY };
   root.CISPermissions = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

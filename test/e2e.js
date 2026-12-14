@@ -1172,6 +1172,11 @@ class Rig {
       const broke = await press('Break things');
       check('the result of an action reports a console error it caused', !broke.isError && /Console errors? since this action/.test(broke.text) && /widget exploded/.test(broke.text), broke.text);
       check('... and a request that failed', /failed/.test(broke.text) && /\/api\/missing/.test(broke.text) && /404/.test(broke.text), broke.text);
+      // Errors from ad and tracking services are noise there; the page's own still show.
+      await pageValue('/slow.html', "(() => { const b = document.createElement('button'); b.textContent = 'Ad noise'; b.onclick = () => { console.error('[sodar] could not load bg program'); console.error('Failed to load <img>: https://id5-sync.com/i/1/8.gif'); }; const c = document.createElement('button'); c.textContent = 'Mixed noise'; c.onclick = () => { console.error('pbjs: bidder timed out'); console.error('cart widget failed'); }; document.body.prepend(b, c); return 1; })()");
+      const adOnly = await press('Ad noise');
+      const mixed = await press('Mixed noise');
+      check('... but not console errors from ad and tracking services', !adOnly.isError && !/Console error/.test(adOnly.text) && /Console error since this action \(1\): "cart widget failed"/.test(mixed.text), adOnly.text + ' /// ' + mixed.text);
       const calm = await press('Plain');
       check('... and says nothing of the kind when nothing went wrong', !/Console error|failed/.test(calm.text), calm.text);
 
