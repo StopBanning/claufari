@@ -349,12 +349,13 @@
     if (!since) return [];
     const notes = [];
     const clipTo = (t, n) => (t.length > n ? t.slice(0, n) + '...' : t);
-    const errors = meta.console.filter((e) => e.time >= since && (e.level === 'error' || e.level === 'exception' || e.level === 'rejection'));
+    // Ad and tracking services fail all the time on ad-heavy sites: left out here (see permissions.js).
+    const errors = meta.console.filter((e) => e.time >= since && (e.level === 'error' || e.level === 'exception' || e.level === 'rejection') && !PERM.adNoise(String(e.text || '') + ' ' + String(e.source || ''), meta.host));
     if (errors.length) {
       notes.push(`Console error${errors.length === 1 ? '' : 's'} since this action (${errors.length}): ` + errors.slice(0, 3).map((e) => JSON.stringify(clipTo(String(e.text || ''), 160))).join('; ') + (errors.length > 3 ? '; ...' : ''));
     }
     // A cancelled request to another site (an analytics ping) is not news: see permissions.js.
-    const failed = meta.network.filter((e) => e.started >= since - 30 && (e.error || (typeof e.status === 'number' && e.status >= 400)) && !PERM.cancelledElsewhere(e, meta.host));
+    const failed = meta.network.filter((e) => e.started >= since - 30 && (e.error || (typeof e.status === 'number' && e.status >= 400)) && !PERM.cancelledElsewhere(e, meta.host) && !PERM.adNoise(String(e.url || ''), meta.host));
     if (failed.length) {
       notes.push(`Request${failed.length === 1 ? '' : 's'} that failed since this action (${failed.length}): ` + failed.slice(0, 3).map((e) => `${e.method} ${clipTo(String(e.url || ''), 120)} (${e.error || e.status})`).join('; ') + (failed.length > 3 ? '; ...' : ''));
     }
