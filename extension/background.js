@@ -1201,7 +1201,8 @@
     if (!kind) return [];
     let lines = [];
     try {
-      const out = await page(tab.id, 'changes', { typing: kind === 'type' }, 1500, 0);
+      const out = await page(tab.id, 'changes', { typing: kind === 'type', full: meta.fullText === true }, 1500, 0);
+      meta.fullText = false;
       lines = out && Array.isArray(out.lines) ? out.lines.filter((l) => typeof l === 'string' && l) : [];
     } catch (e) { return []; }
     return lines.length ? ['What changed on the page:'].concat(lines.map((l) => '- ' + l)) : [];
@@ -1267,6 +1268,7 @@
     const watched = { left_click: 'click', right_click: 'click', double_click: 'click', triple_click: 'click', left_click_drag: 'click', hover: 'hover', type: 'type', key: 'type' }[action];
     if (!watched) return runComputer(client, tab, action, args, meta, seq);
     await watchFor(tab, watched);
+    meta.fullText = args.full_text === true;
     try {
       return await runComputer(client, tab, action, args, meta, seq);
     } finally {

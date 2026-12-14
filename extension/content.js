@@ -3257,7 +3257,10 @@
     stopWatching();
     const doc = document;
     const lines = [];
-    const say = (s) => { if (lines.length < 6) lines.push(clip(s, 220)); };
+    // full_text: each new text whole (to 2,000 characters), and up to ten of them.
+    const full = !!(p && p.full);
+    const textCut = full ? 2000 : 60;
+    const say = (s) => { if (lines.length < 6) lines.push(clip(s, full ? 22000 : 220)); };
     const withRef = (el) => `${describe(el)} [${refFor(el)}]`;
     const target = actionTarget && actionTarget.deref();
     const focusNow = deepActive(doc);
@@ -3364,17 +3367,18 @@
       // New controls come with references; their names are not repeated as new text.
       for (const c of controls) if (newControls.length < 4 && isShown(c)) newControls.push(c);
       const shown = seenText(n, hiddenCache);
-      if (shown && shown !== collapse(controls.map((c) => seenText(c, hiddenCache)).join(' '))) fresh.push(`"${clip(shown, 60)}"`);
+      if (shown && shown !== collapse(controls.map((c) => seenText(c, hiddenCache)).join(' '))) fresh.push(`"${clip(shown, textCut)}"`);
     }
     // Text changed in place, as frameworks do it ("Enter your email" becoming an error message).
     for (const [node, before] of w.edited) {
       const el = node.parentElement;
       if (!node.isConnected || quiet(el) || ownNode(el) || tops.some((t) => t === el || (t.nodeType === 1 && t.contains(el)))) continue;
       const now = collapse(node.nodeValue || '');
-      if (now.length >= 2 && now !== collapse(before)) fresh.push(`"${clip(now, 60)}"`);
+      if (now.length >= 2 && now !== collapse(before)) fresh.push(`"${clip(now, textCut)}"`);
     }
     if (newControls.length) say(`New: ${newControls.map(withRef).join(', ')}`);
-    if (fresh.length) say(`New text: ${fresh.slice(0, 3).join(', ')}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ''}`);
+    const shownCount = full ? 10 : 3;
+    if (fresh.length) say(`New text: ${fresh.slice(0, shownCount).join(', ')}${fresh.length > shownCount ? ` and ${fresh.length - shownCount} more` : ''}`);
     const gone = removedControls.filter((d) => !addedControls.has(d));
     for (const d of Array.from(new Set(gone)).slice(0, 2)) say(`Gone: ${d}`);
     return { lines };

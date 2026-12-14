@@ -363,6 +363,18 @@ class Rig {
       const span = await findRef(tab, 'styled span button');
       await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: span });
       check('click on a non-semantic clickable', /divbtn clicked/.test(await outText('/form.html')));
+      // A tooltip's text is the data: full_text gives it whole instead of cut to 60 characters.
+      const tip = 'Grants 12% increased attack speed, 30% increased critical strike chance and +25 to maximum life while wielding a mace in the main hand';
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: `const h = document.createElement('span'); h.id = 'tipnode'; h.textContent = 'Passive node'; h.addEventListener('mouseenter', () => { const t = document.createElement('div'); t.id = 'tipbox'; t.textContent = ${JSON.stringify(tip)}; document.body.appendChild(t); }); h.addEventListener('mouseleave', () => { const t = document.getElementById('tipbox'); if (t) t.remove(); }); document.body.prepend(h); 1` });
+      const shortTip = await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Passive node' });
+      await mcp.tool('computer', { action: 'hover', tabId: tab, coordinate: [5, 400] });
+      const fullTip = await mcp.tool('computer', { action: 'hover', tabId: tab, target: 'Passive node', full_text: true });
+      check('new text is cut short by default, and given whole with full_text', !shortTip.isError && !shortTip.text.includes(tip) && /…/.test(shortTip.text) && !fullTip.isError && fullTip.text.includes(tip), shortTip.text + ' /// ' + fullTip.text);
+      await mcp.tool('computer', { action: 'hover', tabId: tab, coordinate: [5, 400] });
+      const batchTip = await mcp.tool('browser_batch', { actions: [{ name: 'computer', input: { action: 'hover', tabId: tab, target: 'Passive node', full_text: true } }] });
+      check('... in a browser_batch step too', !batchTip.isError && batchTip.text.includes(tip), batchTip.text);
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('tipnode').remove(); const t = document.getElementById('tipbox'); if (t) t.remove(); 1" });
+
       // right_click and triple_click (always simulated: only left clicks are made real).
       await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "const b = document.createElement('div'); b.id = 'rt'; b.innerHTML = '<button id=\"ctx\" type=\"button\">Context target</button><p id=\"para\">The quick brown fox jumps over the lazy dog.</p><p id=\"rtlog\"></p>'; document.body.prepend(b); const log = (t) => { document.getElementById('rtlog').textContent += t + ' '; }; document.getElementById('ctx').addEventListener('contextmenu', (e) => { e.preventDefault(); log('contextmenu(' + e.button + ')'); }); document.getElementById('para').addEventListener('click', (e) => log('click(' + e.detail + ')')); 1" });
       const right = await mcp.tool('computer', { action: 'right_click', tabId: tab, target: 'Context target button' });
