@@ -456,6 +456,10 @@ class Rig {
       check('js: cookie values are hidden, names kept', /cookie values hidden; names: sid, theme/.test(cookie.text) && !/supersecretvalue1/.test(cookie.text), cookie.text);
       const awaited = await js('await fetch("/api/echo").then((r) => r.json())');
       check('js: top-level await', /"ok": true/.test(awaited.text), awaited.text);
+      // After await, a loop or block straight before the final expression (no ";" between them).
+      const afterLoop = await js('await new Promise((r) => setTimeout(r, 10)); const out = []; for (const n of [1, 2, 3]) { out.push(n * 3); } [out.length, ...out].join("-")');
+      const afterIf = await js('await null; let v = 0; if (true) { v = 7 } `v is ${v}`');
+      check('js: after await, the final expression right after a block is returned', /3-3-6-9/.test(afterLoop.text) && /v is 7/.test(afterIf.text), afterLoop.text + ' /// ' + afterIf.text);
       const multi = await js('const a = [1, 2, 3]; a.map((n) => n * 2)');
       check('js: statements then a final expression', /2,\s*4,\s*6/.test(multi.text.replace(/\s+/g, ' ')), multi.text);
       const nodes = await js('document.querySelector("#send")');
