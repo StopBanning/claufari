@@ -201,8 +201,12 @@
     const meta = metaFor(tabId);
     if (meta.traversing) {
       const { to } = meta.traversing;
+      if (to >= 0 && to < meta.trail.length && sameAddress(meta.trail[to], url)) { meta.traversing = null; meta.at = to; meta.trail[to] = url; return; }
+      // Safari reports each address more than once. A late report of where the tab still is
+      // must not use up the back/forward being waited for: the arrival that follows would be
+      // taken for a new visit and added after the current entry.
+      if (meta.at >= 0 && sameAddress(meta.trail[meta.at], url)) return;
       meta.traversing = null;
-      if (to >= 0 && to < meta.trail.length && sameAddress(meta.trail[to], url)) { meta.at = to; meta.trail[to] = url; return; }
     }
     if (meta.at >= 0 && meta.trail[meta.at] === url) return;
     if (meta.at >= 0 && sameAddress(meta.trail[meta.at], url) && meta.trail[meta.at].split('#')[0] === url) return;
