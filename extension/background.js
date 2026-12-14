@@ -2388,7 +2388,8 @@
       'safari-not-running': 'the helper could not find Safari',
       'element-not-found': 'Safari did not show that element to the helper',
       'press-refused': 'Safari refused the press',
-    }[reason] || reason;
+      'helper-timeout': 'the real-click helper was slow to answer, so the page got a simulated click instead; the change report says what it did',
+    }[reason] || `the real-click helper could not press it (${reason})`;
     return `: ${text}`;
   }
 
