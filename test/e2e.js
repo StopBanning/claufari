@@ -375,6 +375,17 @@ class Rig {
       check('... in a browser_batch step too', !batchTip.isError && batchTip.text.includes(tip), batchTip.text);
       await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('tipnode').remove(); const t = document.getElementById('tipbox'); if (t) t.remove(); 1" });
 
+      // A description with words about where it is ("in Passive Tree section") that fit nothing:
+      // the one control on screen of the kind named, carrying a word of the description, is used.
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "const w = document.createElement('div'); w.id = 'fitzone'; w.innerHTML = '<div role=\"tablist\"><button role=\"tab\" id=\"t1\">1-20</button><button role=\"tab\" id=\"t60\">60+</button></div><input id=\"treeSearch\" placeholder=\"Search nodes\"><div style=\"position:absolute;left:-3000px;top:0\"><div role=\"tablist\"><button role=\"tab\">60+</button></div><input placeholder=\"Search items\"></div><p id=\"fitout\"></p>'; document.body.prepend(w); document.getElementById('t60').onclick = () => { document.getElementById('fitout').textContent = 'tab 60 picked'; }; 1" });
+      const fitTab = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: '60+ tab in Passive Tree section' });
+      check('a description with extra words uses the one visible control that fits it, and says so', !fitTab.isError && /tab 60 picked/.test(await pageValue('/form.html', "document.getElementById('fitout').textContent")) && /only one on screen/.test(fitTab.text), fitTab.text);
+      const fitField = await mcp.tool('form_input', { tabId: tab, target: 'Search input in passive tree toolbar', value: 'mace' });
+      check('... and form_input does the same for a field', !fitField.isError && (await pageValue('/form.html', "document.getElementById('treeSearch').value")) === 'mace', fitField.text);
+      const noFit = await mcp.tool('computer', { action: 'left_click', tabId: tab, target: 'Delete account link in settings' });
+      check('... but a description nothing on screen fits still does nothing', noFit.isError && /nothing was done/.test(noFit.text), noFit.text);
+      await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "document.getElementById('fitzone').remove(); 1" });
+
       // right_click and triple_click (always simulated: only left clicks are made real).
       await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: tab, text: "const b = document.createElement('div'); b.id = 'rt'; b.innerHTML = '<button id=\"ctx\" type=\"button\">Context target</button><p id=\"para\">The quick brown fox jumps over the lazy dog.</p><p id=\"rtlog\"></p>'; document.body.prepend(b); const log = (t) => { document.getElementById('rtlog').textContent += t + ' '; }; document.getElementById('ctx').addEventListener('contextmenu', (e) => { e.preventDefault(); log('contextmenu(' + e.button + ')'); }); document.getElementById('para').addEventListener('click', (e) => log('click(' + e.detail + ')')); 1" });
       const right = await mcp.tool('computer', { action: 'right_click', tabId: tab, target: 'Context target button' });
