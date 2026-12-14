@@ -938,8 +938,23 @@
     let closest = false;
     // Partial matches, best first: each missing word costs points, so the element that fits
     // the most words leads. Any one word that fits is enough to be listed.
+    let soleFit = null;
     if (!scored.length && params && params.loose && tokens.length > 1) {
-      scored = rank(tokens, tokens.length - 1).slice(0, 8);
+      const loose = rank(tokens, tokens.length - 1);
+      // Words about where it is ("in Passive Tree section") can leave every element short of
+      // the whole description. When exactly one element on screen is of the kind the words
+      // name and carries a word of them in its own name, that one is meant.
+      const split = (t) => foldQuotes(String(t || '').toLowerCase()).split(/[^\p{L}\p{N}_@.#/-]+/u).filter(Boolean);
+      const fits = loose.filter(({ node }) => {
+        if (!node.el || node.role === 'text' || !node.name) return false;
+        if (!tokens.some((t) => ROLE_WORDS[t] && ROLE_WORDS[t].includes(node.role))) return false;
+        const own = split(node.name);
+        if (!tokens.some((t) => !ROLE_WORDS[t] && !FILLER.has(t) && own.includes(t))) return false;
+        const shown = node.seen || clipToVisible(node.el, node.box || boxOf(node.el), ctx.clips);
+        return shown.w > 0 && shown.h > 0;
+      });
+      if (fits.length === 1) soleFit = { ref: refFor(fits[0].node.el), role: fits[0].node.role, name: clip(fits[0].node.name, 120) };
+      scored = loose.slice(0, 8);
       closest = scored.length > 0;
     }
     const scoreOf = new Map(scored.map((entry) => [entry.node, entry.score]));
@@ -982,7 +997,7 @@
         inDialog: inOpenDialog(el),
       });
     }
-    return { matches: matches.slice(0, 20), total: matches.length, closest, foreignFrames: Array.from(document.querySelectorAll('iframe, frame')).filter(isForeignFrame).length };
+    return { matches: matches.slice(0, 20), total: matches.length, closest, soleFit, foreignFrames: Array.from(document.querySelectorAll('iframe, frame')).filter(isForeignFrame).length };
   }
 
   // ------------------------------------------------------------------ page text

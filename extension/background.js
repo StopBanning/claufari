@@ -1143,7 +1143,7 @@
     // Nothing fits every word: for find (never for an action) show what comes closest.
     if (!matches.length && loose) {
       r = await page(tab.id, 'find', { query, loose: true }, 30000);
-      return { matches: r.matches.slice(), total: r.total, closest: !!r.closest };
+      return { matches: r.matches.slice(), total: r.total, closest: !!r.closest, soleFit: r.soleFit || null };
     }
     return { matches, total, closest: false };
   }
@@ -1160,6 +1160,7 @@
   const isControl = (m) => CONTROL_ROLES.includes(m.role) || (m.attrs || []).includes('editable');
 
   async function resolveNamedTarget(tab, args, want) {
+    metaFor(tab.id).targetNote = '';
     if (args.ref || args.coordinate || typeof args.target !== 'string' || !args.target.trim()) return args;
     const query = args.target.trim();
     let { matches } = await searchPage(tab, query);
@@ -1169,7 +1170,13 @@
     if (!matches.length) {
       // Say what came closest, with refs, so the next call can act on one of them at once.
       let closest = [];
-      try { closest = (await searchPage(tab, query, true)).matches.slice(0, 5); } catch (e) { closest = []; }
+      let loose = null;
+      try { loose = await searchPage(tab, query, true); closest = loose.matches.slice(0, 5); } catch (e) { closest = []; }
+      const sole = loose && loose.soleFit;
+      if (sole && (want !== 'control' || CONTROL_ROLES.includes(sole.role))) {
+        metaFor(tab.id).targetNote = `Nothing matches every word of "${query}"; used ${sole.role} "${sole.name}", the only one on screen of that kind with a word of it.`;
+        return Object.assign({}, args, { ref: sole.ref });
+      }
       const listed = closest.length ? ' Closest, by ref:\n' + closest.map((m) => describeMatch(tab, m)).join('\n') : ' Try other words, or use find or read_page to see what is there.';
       const message = `Nothing on the page matches all of "${query}", so nothing was done.${listed}`;
       throw closest.length ? pageError(message) : new ToolError(message);
@@ -1219,6 +1226,8 @@
 
   async function afterAction(client, tab, seqBefore, lines, opened, point, pointerKind) {
     const notes = [];
+    const picked = metaFor(tab.id).targetNote;
+    if (picked) { metaFor(tab.id).targetNote = ''; lines = [picked].concat(lines); }
     // Show the person watching where Claude just pointed. Not waited for.
     if (point) page(tab.id, 'pointerShow', { x: point[0], y: point[1], kind: pointerKind || 'click', style: settings.pointer }, 1500, 0).catch(() => {});
     if (opened && perms.isNever(PERM.hostKey(opened))) {
