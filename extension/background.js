@@ -1311,7 +1311,7 @@
           const pressed = await axAct(tab, { marker: r.pending.marker });
           const finished = await page(tab.id, 'finishClick', { marker: r.pending.marker, ok: !!pressed.ok, reason: pressed.reason || '' }, undefined, frameId);
           r = Object.assign({}, r, finished);
-          how = finished.real ? ' (real click)' : ` (simulated click${axWhy(pressed.reason, finished.hidden)})`;
+          how = finished.real ? ' (real click)' : ` (simulated click${axWhy(client, pressed.reason, finished.hidden)})`;
         }
         const at = fromPage(tab.id, r.x, r.y);
         const verb = { left_click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', triple_click: 'Triple-clicked' }[action];
@@ -2360,7 +2360,6 @@
 
   const axWaiting = new Map();
   let axSeq = 1;
-  let axExplained = '';
 
   async function axAct(tab, body) {
     if (!settings.realClicks) return { ok: false, reason: 'switched-off' };
@@ -2377,11 +2376,12 @@
     });
   }
 
-  // Why a click that could have been real was simulated. Said once per reason, not on every click.
-  function axWhy(reason, hidden) {
+  // Why a click that could have been real was simulated. Said once per reason in a row, not on
+  // every click, and kept per chat: one chat hearing it must not leave another with no reason.
+  function axWhy(client, reason, hidden) {
     const key = reason + '|' + (hidden || '');
-    if (!reason || reason === 'switched-off' || key === axExplained) return '';
-    axExplained = key;
+    if (!reason || reason === 'switched-off' || key === client.axExplained) return '';
+    client.axExplained = key;
     if (reason === 'element-not-found') {
       return `: Safari did not show that element to the helper${hidden ? ' (' + hidden + ')' : ''}. A simulated click works on most pages; the change report says what it did`;
     }
