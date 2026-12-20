@@ -245,6 +245,24 @@ const TOOLS = [
     },
   },
   {
+    name: 'save_download',
+    description: 'Save a file the page offers to this Mac (default ~/Downloads): click its Download button (ref, target or coordinate) and keep the file the page makes, or give url. Uses your sign-in; up to 50 MB. Safari\'s own download is not used, so its "allow downloads?" question does not come up. Use this, not a click, to download.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId,
+        ref: { type: 'string', description: 'The Download button or link.' },
+        target: { type: 'string', description: 'Instead of ref, in words.' },
+        coordinate,
+        url: { type: 'string', description: 'Instead of clicking: the file\'s link (http(s), blob: or data:).' },
+        filename: { type: 'string', description: 'Name to save as (default: the page\'s or the site\'s name for it).' },
+        path: { type: 'string', description: 'Folder (default ~/Downloads).' },
+        wait: { type: 'number', description: 'Seconds to wait for the page to make the file after the click (default 15, max 30).' },
+      },
+      required: ['tabId'],
+    },
+  },
+  {
     name: 'gif_creator',
     description: 'Record your actions on a tab as a GIF: start_recording, act (one frame each, up to 50), stop_recording, export (saves it and returns the path). clear discards.',
     inputSchema: {

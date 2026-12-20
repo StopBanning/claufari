@@ -7,7 +7,8 @@
 //   3. keeps the page running although its window is not on screen (see "staying alive");
 //   4. keeps what the page's own requests sent and got back, for read_network_requests;
 //   5. notes which media queries the page listens to, so emulate_media can tell those
-//      listeners when the dark mode or print setting it fakes changes what they match.
+//      listeners when the dark mode or print setting it fakes changes what they match;
+//   6. while save_download waits, keeps the file a Download button makes.
 //
 // It can arrive two ways. Normally the extension injects it into a tab it knows is Claude's
 // and confirms it at once. While Claude is in the middle of navigating, it is also
@@ -759,12 +760,114 @@
     });
   }
 
+  // ---------------------------------------------------------------- downloads
+  //
+  // save_download clicks a page's Download button and keeps the file the page makes. Pages
+  // build such a file in memory (a Blob), point an <a download> at a blob: link, click it and
+  // revoke the link at once, so the file must be held at the moment it is made. Only while
+  // save_download is waiting (armed): the Blobs the page makes are kept, and the save itself is
+  // caught and kept from Safari, so no second copy or download prompt comes of it.
+  let downloadsInstalled = false;
+  function installDownloads() {
+    if (downloadsInstalled) return;
+    downloadsInstalled = true;
+    const state = hook.download = { until: 0, blobs: new Map(), caught: null };
+    const armed = () => Date.now() < state.until;
+    const U = window.URL;
+    const nativeCreate = U.createObjectURL;
+    const create = function createObjectURL(obj) {
+      const url = nativeCreate.apply(this, arguments);
+      try {
+        if (armed() && obj instanceof Blob) {
+          state.blobs.set(url, obj);
+          if (state.blobs.size > 20) state.blobs.delete(state.blobs.keys().next().value);
+        }
+      } catch (e) { /* keep the page working */ }
+      return url;
+    };
+    U.createObjectURL = create;
+    undo.push(() => { if (U.createObjectURL === create) U.createObjectURL = nativeCreate; });
+
+    // An anchor that saves: one with a download attribute, or one pointing at a blob: or data: link.
+    const saving = (a) => {
+      try {
+        if (!a || a.localName !== 'a' || !a.href) return false;
+        return a.hasAttribute('download') || /^(blob|data):/i.test(a.href);
+      } catch (e) { return false; }
+    };
+    const take = (a) => {
+      if (state.caught) return;
+      state.caught = { href: String(a.href), name: String(a.getAttribute('download') || ''), at: Date.now() };
+    };
+    const A = HTMLAnchorElement.prototype;
+    const nativeClick = A.click;
+    const click = function click() {
+      if (armed() && saving(this)) { take(this); return undefined; }
+      return nativeClick.apply(this, arguments);
+    };
+    A.click = click;
+    // FileSaver-style code dispatches its own click event at an anchor not in the page.
+    const hadDispatch = Object.prototype.hasOwnProperty.call(A, 'dispatchEvent');
+    const nativeDispatch = A.dispatchEvent;
+    const dispatch = function dispatchEvent(event) {
+      if (armed() && event && event.type === 'click' && saving(this)) { take(this); return false; }
+      return nativeDispatch.apply(this, arguments);
+    };
+    A.dispatchEvent = dispatch;
+    // An anchor in the page, clicked by the person-like click save_download sends.
+    const onClick = (event) => {
+      if (!armed()) return;
+      const a = event.target && event.target.closest ? event.target.closest('a') : null;
+      if (saving(a)) { take(a); event.preventDefault(); }
+    };
+    window.addEventListener('click', onClick, true);
+    undo.push(() => {
+      if (A.click === click) A.click = nativeClick;
+      if (A.dispatchEvent === dispatch) { if (hadDispatch) A.dispatchEvent = nativeDispatch; else delete A.dispatchEvent; }
+      window.removeEventListener('click', onClick, true);
+      state.blobs.clear();
+      state.caught = null;
+      if (hook.download === state) hook.download = null;
+    });
+
+    hook.armDownload = (ms) => {
+      state.blobs.clear();
+      state.caught = null;
+      state.until = Date.now() + Math.max(0, Math.min(Number(ms) || 0, 60000));
+      return true;
+    };
+    hook.disarmDownload = () => { state.until = 0; return true; };
+    // What was caught: its link, the name the page gave, and the file's size and type when the
+    // page made it in memory. The bytes are read with downloadPiece.
+    hook.caughtDownload = () => {
+      const c = state.caught;
+      if (!c) return null;
+      const blob = state.blobs.get(c.href) || null;
+      return { href: c.href.slice(0, 2000), name: c.name.slice(0, 300), held: !!blob, size: blob ? blob.size : null, type: blob ? String(blob.type || '') : '' };
+    };
+    hook.downloadPiece = (offset, length) => {
+      const c = state.caught;
+      const blob = c ? state.blobs.get(c.href) : null;
+      if (!blob) return Promise.resolve({ error: 'The file the page made is no longer held.' });
+      const from = Math.max(0, Number(offset) || 0);
+      const part = blob.slice(from, Math.min(from + Math.max(1, Number(length) || 1), blob.size));
+      return part.arrayBuffer().then((buf) => {
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        return { data: btoa(bin), end: from + bytes.length, total: blob.size };
+      });
+    };
+    hook.forgetDownload = () => { state.until = 0; state.blobs.clear(); state.caught = null; return true; };
+  }
+
   // ---------------------------------------------------------------- confirm, or leave
 
   hook.confirm = (options) => {
     if (hook.confirmed) return true;
     hook.confirmed = true;
     installDialogs();
+    installDownloads();
     if (options && options.keepAlive === false) { for (const fn of undoKeepAlive.splice(0)) { try { fn(); } catch (e) { /* ignore */ } } }
     return true;
   };

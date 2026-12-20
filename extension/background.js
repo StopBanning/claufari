@@ -1781,6 +1781,175 @@
     };
   }
 
+  // ---------------------------------------------------------------- save_download
+  //
+  // Saves a file the page offers to this Mac, without Safari's own download (which waits on
+  // Safari's per-site "allow downloads?" question, a prompt Claude cannot see). Either a link
+  // ("url"), fetched in the page with the person's sign-in, or a Download button: page-hook.js
+  // is armed, the button is clicked, and the file the page then makes is caught and read.
+
+  const DOWNLOAD_MAX = 50 * 1024 * 1024;
+  const DOWNLOAD_PIECE = 3 * 1024 * 1024;
+
+  async function inFrames(tab, func, args, frameIds) {
+    const target = frameIds ? { tabId: tab.id, frameIds } : { tabId: tab.id, allFrames: true };
+    let results = [];
+    try { results = await B.scripting.executeScript({ target, world: 'MAIN', func, args: args || [] }); } catch (e) {
+      if (frameIds) throw e;
+      try { results = await B.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func, args: args || [] }); } catch (e2) { results = []; }
+    }
+    return (Array.isArray(results) ? results : []).filter((r) => r && typeof r === 'object');
+  }
+
+  const DOWNLOAD_TYPES = {
+    'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/ogg': '.ogg', 'audio/mp4': '.m4a', 'audio/aac': '.aac', 'audio/flac': '.flac', 'audio/webm': '.weba',
+    'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov', 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/svg+xml': '.svg',
+    'application/pdf': '.pdf', 'application/zip': '.zip', 'application/json': '.json', 'text/csv': '.csv', 'text/plain': '.txt', 'text/html': '.html',
+  };
+
+  // A file name the page or the site suggested, made safe: no folders, no leading dots, no
+  // control characters, and an extension from the file's type when it has none.
+  function downloadName(given, src, type) {
+    let name = String(given || '');
+    if (!name) {
+      try {
+        const u = new URL(src);
+        if (u.protocol === 'http:' || u.protocol === 'https:') name = decodeURIComponent(u.pathname.split('/').pop() || '');
+      } catch (e) { name = ''; }
+    }
+    name = name.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f:]/g, '').replace(/^[.\s]+/, '').trim().slice(0, 120);
+    if (!name) name = 'download';
+    const ext = DOWNLOAD_TYPES[String(type || '').split(';')[0].trim().toLowerCase()];
+    if (ext && !/\.[A-Za-z0-9]{1,6}$/.test(name)) name += ext;
+    return name;
+  }
+
+  function dispositionName(disposition) {
+    const d = String(disposition || '');
+    const star = d.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/);
+    if (star) { try { return decodeURIComponent(star[1].trim()); } catch (e) { /* fall through */ } }
+    const plain = d.match(/filename\s*=\s*"([^"]*)"|filename\s*=\s*([^;]+)/);
+    return plain ? (plain[1] || plain[2] || '').trim() : '';
+  }
+
+  function dataUrlBytes(src) {
+    const m = String(src).match(/^data:([^,]*?),(.*)$/s);
+    if (!m) throw new ToolError('That data: link is not readable.');
+    const meta = m[1] || '';
+    const type = meta.split(';')[0] || 'text/plain';
+    let data;
+    if (/;base64$/i.test(meta)) data = m[2].replace(/\s+/g, '');
+    else {
+      const bin = unescape(encodeURIComponent(decodeURIComponent(m[2])));
+      data = btoa(bin);
+    }
+    const size = Math.floor(data.length * 3 / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+    if (size > DOWNLOAD_MAX) throw new ToolError(`The file is ${Math.round(size / 1048576)} MB; save_download saves files up to 50 MB.`);
+    return { data, type, size };
+  }
+
+  // A link, read in the page with the person's sign-in.
+  async function linkBytes(tab, src, frameId) {
+    const parts = [];
+    let offset = 0;
+    let type = '';
+    let disposition = '';
+    let total = 0;
+    for (let i = 0; i < 40; i++) {
+      const c = await page(tab.id, 'downloadBytes', { src, offset }, 60000, frameId);
+      if (c.error) throw new ToolError(c.error);
+      parts.push(c.data);
+      type = type || c.type || '';
+      disposition = disposition || c.disposition || '';
+      offset = c.end;
+      total = c.total;
+      if (c.end >= c.total) break;
+    }
+    return { data: parts.join(''), type, disposition, size: total };
+  }
+
+  // A file the page made in memory and save_download caught, read from the page's world.
+  async function heldBytes(tab, frameId, size) {
+    if (size > DOWNLOAD_MAX) throw new ToolError(`The file is ${Math.round(size / 1048576)} MB; save_download saves files up to 50 MB.`);
+    const parts = [];
+    let offset = 0;
+    for (let i = 0; i < 40 && offset < size; i++) {
+      const [r] = await inFrames(tab, (o, n) => (window.__cisHook && window.__cisHook.downloadPiece ? window.__cisHook.downloadPiece(o, n) : { error: 'The page changed before the file could be read.' }), [offset, DOWNLOAD_PIECE], [frameId]);
+      const c = r && r.result;
+      if (!c || c.error) throw new ToolError((c && c.error) || 'The file the page made could not be read.');
+      parts.push(c.data);
+      offset = c.end;
+    }
+    return parts.join('');
+  }
+
+  async function saveDownload(client, args) {
+    const tab = await scopedTab(client, args.tabId);
+    const seq = metaFor(tab.id).nav.seq;
+    await page(tab.id, 'info'); // reachable and prepared, with a clear error if not
+    let src = '';
+    let givenName = typeof args.filename === 'string' ? args.filename : '';
+    let file = null;
+    let how = '';
+    if (typeof args.url === 'string' && args.url.trim()) {
+      src = args.url.trim();
+      if (!/^(https?|blob|data):/i.test(src)) throw new ToolError('"url" must be an http(s), blob: or data: link.');
+      await recheck(tab);
+      if (/^data:/i.test(src)) file = dataUrlBytes(src);
+      else {
+        const got = await linkBytes(tab, src, 0);
+        file = got;
+        givenName = givenName || dispositionName(got.disposition);
+      }
+      how = 'from the link';
+    } else {
+      const named = await resolveNamedTarget(tab, args);
+      const params = Object.assign(targetParams(tab.id, named), { button: 'left', count: 1 });
+      const waitS = Math.min(Math.max(Number(args.wait) || 15, 1), 30);
+      const armed = await inFrames(tab, (ms) => !!(window.__cisHook && window.__cisHook.armDownload && window.__cisHook.armDownload(ms)), [(waitS + 5) * 1000]);
+      if (!armed.some((r) => r.result === true)) throw new ToolError('Claufari\'s page script is not in this tab yet, so a download cannot be caught. Reload the tab (navigate to its address) and try again, or give "url" with the file\'s link.');
+      let caught = null;
+      let clicked = null;
+      try {
+        clicked = await act(tab, 'click', params, undefined, 'pointer');
+        const until = Date.now() + waitS * 1000;
+        while (!caught && Date.now() < until) {
+          const found = await inFrames(tab, () => (window.__cisHook && window.__cisHook.caughtDownload ? window.__cisHook.caughtDownload() : null));
+          const hit = found.find((r) => r.result && typeof r.result.href === 'string');
+          if (hit) { caught = Object.assign({ frameId: typeof hit.frameId === 'number' ? hit.frameId : 0 }, hit.result); break; }
+          await sleep(200);
+        }
+      } finally {
+        await inFrames(tab, () => (window.__cisHook && window.__cisHook.disarmDownload ? window.__cisHook.disarmDownload() : false));
+      }
+      if (!caught) {
+        throw new ToolError(`Clicked ${clicked && clicked.target ? clicked.target : 'it'}, but the page made no download within ${waitS} s. If the file takes longer to prepare, raise "wait" (up to 30). If the button is a plain link to the file, give "url" with its address (read_page shows links).`);
+      }
+      src = caught.href;
+      givenName = givenName || caught.name;
+      try {
+        if (caught.held) {
+          file = { data: await heldBytes(tab, caught.frameId, caught.size), type: caught.type, size: caught.size };
+        } else if (/^data:/i.test(src)) {
+          file = dataUrlBytes(src);
+        } else {
+          const got = await linkBytes(tab, src, caught.frameId);
+          file = got;
+          givenName = givenName || dispositionName(got.disposition);
+        }
+      } finally {
+        await inFrames(tab, () => (window.__cisHook && window.__cisHook.forgetDownload ? window.__cisHook.forgetDownload() : false), [], [caught.frameId]).catch(() => []);
+      }
+      how = `after clicking ${clicked && clicked.target ? clicked.target : 'it'}`;
+    }
+    const name = downloadName(givenName, src, file.type);
+    const where = /^blob:/i.test(src) ? 'a file the page made' : /^data:/i.test(src) ? 'a data: link' : src.slice(0, 300);
+    const type = String(file.type || '').split(';')[0] || 'type not given';
+    const res = await afterAction(client, tab, seq, [`Got ${name} (${file.size} bytes, ${type}) ${how}: ${where}.`]);
+    res.files = [{ name, data: file.data, download: true }];
+    return res;
+  }
+
   async function javascriptTool(client, args) {
     if (args.action && args.action !== 'javascript_exec') throw new ToolError('javascript_tool only supports action "javascript_exec".');
     const code = String(args.text || '');
@@ -2164,6 +2333,8 @@
       if (!files.length) throw new ToolError('file_upload needs files.');
       return sendFiles(client, tab, await resolveNamedTarget(tab, args, 'control'), files);
     },
+
+    save_download: saveDownload,
 
     async upload_image(client, args) {
       const tab = await scopedTab(client, args.tabId);

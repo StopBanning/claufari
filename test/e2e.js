@@ -212,7 +212,7 @@ class Rig {
       check('initialize carries instructions', typeof init.instructions === 'string' && init.instructions.length > 200);
       const list = (await mcp.rpc('tools/list', {})).result.tools.map((t) => t.name);
       const expected = ['tabs_context', 'tabs_create', 'tabs_close', 'navigate', 'computer', 'read_page', 'find', 'form_input', 'get_page_text', 'javascript_tool',
-        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'gif_creator', 'browser_dialogs', 'browser_batch', 'emulate_media', 'safari_status', 'wait_for', 'list_connected_browsers', 'select_browser', 'switch_browser'];
+        'read_console_messages', 'read_network_requests', 'resize_window', 'file_upload', 'upload_image', 'save_download', 'gif_creator', 'browser_dialogs', 'browser_batch', 'emulate_media', 'safari_status', 'wait_for', 'list_connected_browsers', 'select_browser', 'switch_browser'];
       check('tools/list has every tool', expected.every((n) => list.includes(n)), list.join(','));
       // The rig takes from under a second to several to start its extension on a busy Mac
       // (measured 0.5 to 5.8 s), and the extension, having found no bridge yet, retries every
@@ -543,6 +543,47 @@ class Rig {
       await rig.eval('/form.html', `(() => { const i = document.querySelector('input[type=file]'); i.addEventListener('change', () => { i.value = ''; }, { once: true }); })()`);
       const cleared = await mcp.tool('file_upload', { tabId: tab, ref, paths: [file] });
       check('file_upload: names the file even when the page clears its input at once', !cleared.isError && /cis-upload\.txt \(24 bytes\)/.test(cleared.text), cleared.text);
+    });
+
+    await section('downloads', async () => {
+      // Field note, 20 Dec: ElevenLabs' Download buttons made the file in memory and saved it
+      // through a blob: link; Safari held each download on its "allow downloads?" question and
+      // nothing was saved. save_download keeps the file itself and writes it on the Mac.
+      // A tab of its own, so the shared tab's page and history stay as the sections after it expect.
+      const created = await mcp.tool('tabs_create', { url: U('/downloads.html') });
+      const dt = Number(/Opened tab (\d+)/.exec(created.text)[1]);
+      const out = path.join(home, 'downloads');
+      const want = (n) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = (i * 7 + 3) & 255; return b; };
+      const savedAt = (r) => ((r.text || '').match(/Saved to (.+)$/m) || [])[1] || '';
+      const marked = (f) => { try { return /^0081;/.test(require('child_process').execFileSync('/usr/bin/xattr', ['-p', 'com.apple.quarantine', f]).toString()); } catch (e) { return false; } };
+      const one = await mcp.tool('save_download', { tabId: dt, target: 'Download take button', path: out });
+      const f1 = savedAt(one);
+      check('save_download: keeps a file the page made and revoked at once', !one.isError && path.basename(f1) === 'take-1.mp3' && fs.existsSync(f1) && fs.readFileSync(f1).equals(want(70001)), one.text);
+      check('save_download: says what it got', /Got take-1\.mp3 \(70001 bytes, audio\/mpeg\) after clicking/.test(one.text), one.text);
+      check('save_download: the file is marked as from the web, as Safari marks downloads', f1 && marked(f1), f1);
+      const later = await mcp.tool('save_download', { tabId: dt, ref: await findRef(dt, 'Download later take'), path: out });
+      const f2 = savedAt(later);
+      check('save_download: waits for a file made later and saved by a dispatched click', !later.isError && path.basename(f2) === 'take-2.mp3' && fs.readFileSync(f2).equals(want(5000)), later.text);
+      const big = await mcp.tool('save_download', { tabId: dt, target: 'Download big take button', path: out });
+      const f3 = savedAt(big);
+      check('save_download: a 4 MB file arrives whole, in pieces', !big.isError && f3 && fs.readFileSync(f3).equals(want(4194309)), big.text);
+      const again = await mcp.tool('save_download', { tabId: dt, target: 'Download take button', path: out });
+      check('save_download: never writes over a file already there', !again.isError && path.basename(savedAt(again)) === 'take-1-2.mp3' && fs.readFileSync(f1).equals(want(70001)), again.text);
+      const odd = await mcp.tool('save_download', { tabId: dt, target: 'Download odd name button', path: out });
+      const f4 = savedAt(odd);
+      check('save_download: a name from the page cannot leave the folder or hide the file', !odd.isError && path.dirname(f4) === out && path.basename(f4) === 'odd.sh', odd.text);
+      const none = await mcp.tool('save_download', { tabId: dt, target: 'Download nothing button', wait: 2, path: out });
+      check('save_download: a click that makes no file says so', none.isError && /made no download within 2 s/.test(none.text), none.text);
+      const csv = await mcp.tool('save_download', { tabId: dt, url: U('/files/report.csv'), path: out });
+      const f5 = savedAt(csv);
+      check('save_download: a link, named as the site names it', !csv.isError && path.basename(f5) === 'report.csv' && fs.readFileSync(f5, 'utf8') === 'name,score\nada,10\n', csv.text);
+      const note = await mcp.tool('save_download', { tabId: dt, target: 'Data note link', path: out });
+      const f6 = savedAt(note);
+      check('save_download: a data: link with a download name', !note.isError && path.basename(f6) === 'note.txt' && fs.readFileSync(f6, 'utf8') === 'hello data', note.text);
+      const bad = await mcp.tool('save_download', { tabId: dt, url: 'file:///etc/hosts', path: out });
+      check('save_download: only web, blob: and data: links', bad.isError && /http\(s\), blob: or data:/.test(bad.text), bad.text);
+      check('the page counted every save it made', (await pageValue('/downloads.html', 'String(window.saves)')) === '5', await pageValue('/downloads.html', 'String(window.saves)'));
+      await mcp.tool('tabs_close', { tabId: dt });
     });
 
     await section('navigation', async () => {
