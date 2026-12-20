@@ -33,7 +33,7 @@ test('which tools act', () => {
   for (const action of ['screenshot', 'zoom', 'scroll', 'scroll_to', 'hover', 'wait']) {
     assert.equal(P.kindOf('computer', { action }), 'read', action);
   }
-  for (const tool of ['form_input', 'file_upload', 'upload_image', 'javascript_tool']) assert.equal(P.kindOf(tool, {}), 'act', tool);
+  for (const tool of ['form_input', 'file_upload', 'upload_image', 'save_download', 'javascript_tool']) assert.equal(P.kindOf(tool, {}), 'act', tool);
   for (const tool of ['read_page', 'find', 'get_page_text', 'read_console_messages', 'read_network_requests', 'navigate', 'tabs_context', 'tabs_create', 'tabs_close', 'resize_window', 'emulate_media', 'gif_creator', 'safari_status']) {
     assert.equal(P.kindOf(tool, {}), 'read', tool);
   }

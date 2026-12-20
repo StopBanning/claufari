@@ -867,6 +867,31 @@ const BLOB_PAPER_HTML = `${head('Blob portal')}<h1>Statement</h1><div id="slot">
   e.src = URL.createObjectURL(b); document.getElementById('slot').appendChild(e); document.title = 'Blob portal ready';
 });</script></body></html>`;
 
+// Download buttons as sites build them: a file made in memory, saved through a blob: link that
+// is revoked at once (ElevenLabs), the same after a pause and through a dispatched click
+// (FileSaver), plain links to a file, and a button that makes nothing.
+const DOWNLOADS = `${head('Downloads')}<body><h1>Downloads</h1>
+<button id="take" onclick="saveTake(70001, 'take-1.mp3', false, 0)">Download take</button>
+<button id="later" onclick="saveTake(5000, 'take-2.mp3', true, 800)">Download later take</button>
+<button id="big" onclick="saveTake(4194309, 'big-take.mp3', false, 0)">Download big take</button>
+<button id="odd" onclick="saveTake(10, '../../.odd\u0001.sh', false, 0)">Download odd name</button>
+<button id="none" onclick="document.title = 'nothing made'">Download nothing</button>
+<p><a id="csv" href="/files/report.csv">Report CSV</a> · <a id="note" href="data:text/plain,hello%20data" download="note.txt">Data note</a></p>
+<script>
+window.saves = 0;
+function bytes(n) { const b = new Uint8Array(n); for (let i = 0; i < n; i++) b[i] = (i * 7 + 3) & 255; return b; }
+function saveTake(n, name, dispatch, delay) {
+  setTimeout(function () {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes(n)], { type: 'audio/mpeg' }));
+    a.download = name;
+    if (dispatch) a.dispatchEvent(new MouseEvent('click')); else a.click();
+    URL.revokeObjectURL(a.href);
+    window.saves++;
+  }, delay);
+}
+</script></body></html>`;
+
 function start() {
   const hits = [];
   let innerOrigin = '';
@@ -875,6 +900,8 @@ function start() {
     hits.push(req.method + ' ' + req.url);
     const html = (body, headers = {}) => { res.writeHead(200, Object.assign({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }, headers)); res.end(body); };
     if (url === '/form.html') return html(FORM);
+    if (url === '/downloads.html') return html(DOWNLOADS);
+    if (url === '/files/report.csv') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"', 'cache-control': 'no-store' }); return res.end('name,score\nada,10\n'); }
     if (url === '/long.html') return html(LONG);
     if (url === '/components.html') return html(COMPONENTS);
     if (url === '/docs.html') return html(DOCS);

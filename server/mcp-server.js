@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const { VERSION, paths, ensureHome, readConfig } = require('./lib/config.js');
 const os = require('os');
 const { TOOLS, INSTRUCTIONS, CHROME_NAMES } = require('./lib/tools.js');
@@ -182,6 +182,7 @@ function toolTimeout(name, args) {
   if (name === 'navigate') return 75000;
   if (name === 'javascript_tool') return 90000; // 40 s for the script, then time to stop one that runs on
   if (name === 'file_upload' || name === 'upload_image') return 90000;
+  if (name === 'save_download') return 120000; // up to 30 s for the page, then up to 50 MB in pieces
   if (name === 'gif_creator') return 180000;
   if (name === 'computer' && args && args.action === 'screenshot' && (args.full_page || args.ref || args.target)) return 120000;
   if (name === 'switch_browser') return 130000; // waits up to 2 minutes for the person
@@ -367,13 +368,24 @@ function saveFile(file, folder) {
   if (dir.startsWith('~/')) dir = path.join(os.homedir(), dir.slice(2));
   if (!path.isAbsolute(dir)) throw new Error(`"${folder}" is not an absolute folder path.`);
   fs.mkdirSync(dir, { recursive: true });
-  const base = path.basename(String(file.name || 'file'));
+  // A name from a page (save_download) is the page's choice: no folders, hidden names or control characters.
+  const base = path.basename(String(file.name || 'file')).replace(/[\u0000-\u001f\u007f:]/g, '').replace(/^[.\s]+/, '').trim() || 'file';
   const ext = path.extname(base);
   const stem = base.slice(0, base.length - ext.length);
   let target = path.join(dir, base);
   for (let n = 2; fs.existsSync(target); n++) target = path.join(dir, `${stem}-${n}${ext}`);
-  fs.writeFileSync(target, Buffer.from(String(file.data || ''), 'base64'));
+  fs.writeFileSync(target, Buffer.from(String(file.data || ''), 'base64'), { flag: 'wx' });
+  if (file.download) quarantine(target);
   return target;
+}
+
+// A file from the web is marked as Safari marks its downloads, so macOS asks before it opens
+// anything that runs (an app, a script, an installer).
+function quarantine(target) {
+  const value = `0081;${Math.floor(Date.now() / 1000).toString(16)};Claufari;`;
+  try {
+    execFileSync('/usr/bin/xattr', ['-w', 'com.apple.quarantine', value, target], { stdio: 'ignore' });
+  } catch (e) { /* the file is saved; macOS just will not ask first */ }
 }
 
 async function status() {

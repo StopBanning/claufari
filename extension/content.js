@@ -1234,48 +1234,79 @@
     return best ? { src: best, whole: false } : null;
   }
 
+  // The whole body of a link, fetched here in the page with the person's sign-in. Refused from
+  // its size before it is downloaded, and, when the site does not say, as soon as more than
+  // `max` bytes have come. { bytes, type, disposition } or { error }.
+  async function fetchAll(src, max, what, limitWords) {
+    let res;
+    try { res = await fetch(src, { credentials: 'include' }); } catch (e) { return { error: 'The ' + what + ' could not be fetched from the page (' + (e && e.message || e) + ').' }; }
+    if (!res.ok) return { error: 'The ' + what + ' could not be fetched: the site answered ' + res.status + '.' };
+    const tooBig = (n) => ({ error: 'The ' + what + ' is ' + Math.round(n / 1048576) + ' MB; ' + limitWords });
+    const said = Number(res.headers.get('content-length'));
+    if (said > max) { try { res.body && res.body.cancel(); } catch (e) { /* closed */ } return tooBig(said); }
+    let bytes;
+    if (res.body && res.body.getReader) {
+      const reader = res.body.getReader();
+      const parts = [];
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.length;
+        if (got > max) { try { reader.cancel(); } catch (e) { /* closed */ } return tooBig(got); }
+        parts.push(value);
+      }
+      bytes = new Uint8Array(got);
+      let at = 0;
+      for (const part of parts) { bytes.set(part, at); at += part.length; }
+    } else {
+      bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.length > max) return tooBig(bytes.length);
+    }
+    return { bytes, type: String(res.headers.get('content-type') || ''), disposition: String(res.headers.get('content-disposition') || '') };
+  }
+
+  function pieceOf(all, offset, size) {
+    const from = Math.max(0, Number(offset) || 0);
+    const part = all.subarray(from, Math.min(from + size, all.length));
+    let bin = '';
+    for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
+    return { data: btoa(bin), offset: from, end: from + part.length, total: all.length };
+  }
+
   async function pdfBytes(params) {
     const p = params || {};
     const src = String(p.src || '');
     if (pdfCache.src !== src || !pdfCache.bytes) {
       pdfCache.src = ''; pdfCache.bytes = null;
-      let res;
-      try { res = await fetch(src, { credentials: 'include' }); } catch (e) { return { error: 'The PDF could not be fetched from the page (' + (e && e.message || e) + ').' }; }
-      if (!res.ok) return { error: 'The PDF could not be fetched: the site answered ' + res.status + '.' };
-      const tooBig = (n) => ({ error: 'The PDF is ' + Math.round(n / 1048576) + ' MB; Claufari reads PDFs up to 30 MB.' });
-      // Refused from its size before it is downloaded, and, when the site does not say, as soon as
-      // more than 30 MB has come.
-      const said = Number(res.headers.get('content-length'));
-      if (said > PDF_MAX_BYTES) { try { res.body && res.body.cancel(); } catch (e) { /* closed */ } return tooBig(said); }
-      let bytes;
-      if (res.body && res.body.getReader) {
-        const reader = res.body.getReader();
-        const parts = [];
-        let got = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          got += value.length;
-          if (got > PDF_MAX_BYTES) { try { reader.cancel(); } catch (e) { /* closed */ } return tooBig(got); }
-          parts.push(value);
-        }
-        bytes = new Uint8Array(got);
-        let at = 0;
-        for (const part of parts) { bytes.set(part, at); at += part.length; }
-      } else {
-        bytes = new Uint8Array(await res.arrayBuffer());
-        if (bytes.length > PDF_MAX_BYTES) return tooBig(bytes.length);
-      }
-      pdfCache.src = src; pdfCache.bytes = bytes;
+      const got = await fetchAll(src, PDF_MAX_BYTES, 'PDF', 'Claufari reads PDFs up to 30 MB.');
+      if (got.error) return { error: got.error };
+      pdfCache.src = src; pdfCache.bytes = got.bytes;
     }
-    const all = pdfCache.bytes;
-    const from = Math.max(0, Number(p.offset) || 0);
-    const part = all.subarray(from, Math.min(from + PDF_CHUNK, all.length));
-    let bin = '';
-    for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
-    const end = from + part.length;
-    if (end >= all.length) { pdfCache.src = ''; pdfCache.bytes = null; }
-    return { data: btoa(bin), offset: from, end, total: all.length };
+    const r = pieceOf(pdfCache.bytes, p.offset, PDF_CHUNK);
+    if (r.end >= r.total) { pdfCache.src = ''; pdfCache.bytes = null; }
+    return r;
+  }
+
+  // save_download of a link (not a file the page made in memory): its bytes, in pieces.
+  const DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024;
+  const downloadCache = { src: '', got: null };
+
+  async function downloadBytes(params) {
+    const p = params || {};
+    const src = String(p.src || '');
+    if (downloadCache.src !== src || !downloadCache.got) {
+      downloadCache.src = ''; downloadCache.got = null;
+      const got = await fetchAll(src, DOWNLOAD_MAX_BYTES, 'file', 'save_download saves files up to 50 MB.');
+      if (got.error) return { error: got.error };
+      downloadCache.src = src; downloadCache.got = got;
+    }
+    const got = downloadCache.got;
+    const r = pieceOf(got.bytes, p.offset, PDF_CHUNK);
+    r.type = got.type.slice(0, 200);
+    r.disposition = got.disposition.slice(0, 500);
+    if (r.end >= r.total) { downloadCache.src = ''; downloadCache.got = null; }
+    return r;
   }
 
   // ------------------------------------------------------------------ hit testing
@@ -3464,7 +3495,7 @@
     return { heard: heard.filter((a) => a.at >= since) };
   }
 
-  const methods = { info, readPage, find, pageText, pdfSource, pdfBytes, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, hoverClear, shotBegin, shotScroll, shotState, shotEnd,
+  const methods = { info, readPage, find, pageText, pdfSource, pdfBytes, downloadBytes, click, hover, scroll, scrollTo, key, type, drag, formInput, uploadChunk, uploadCommit, setOverlay, boxFor, hoverClear, shotBegin, shotScroll, shotState, shotEnd,
     locate, listFrames, frameToken, setFrame, frameOrigin, pulse, hasText, announcements, finishClick, beginInput, finishInput, pointerShow, watchChanges, unwatch, changes };
 
   globalThis.__cis = {

@@ -42,6 +42,9 @@ descriptions and the server's own instructions cover the basics. This skill adds
   left click while real clicks are on) counts as one; a simulated click does not.
 - **Uploads:** `file_upload` takes up to 200 MB in total. A hidden `<input type=file>` is fine: give the ref of the
   visible button, label or drop zone around it.
+- **Downloads:** use `save_download` on the Download button (or give `url`), never a plain click. A click hands the
+  file to Safari, which may hold it on an "allow downloads?" question Claude cannot see, and nothing is saved. The
+  tool keeps the file the page makes (blob: links included) and writes it to ~/Downloads; up to 50 MB.
 - **Recording the screen:** a tab Claude is using shows an orange outline, a Stop button and a label the whole time
   (Claufari's own screenshots hide them). Claufari can resize its window but not move it or make it full screen.
 - **Toggles:** "no lines" after an action doesn't prove nothing happened, because field values, shadow roots and

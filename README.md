@@ -81,7 +81,7 @@ project does not have.
 |---|---|
 | Tabs | `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `resize_window`, `emulate_media` |
 | Reading | `read_page`, `find`, `get_page_text`, `wait_for`, `read_console_messages`, `read_network_requests` |
-| Acting | `computer` (click, type, keys, scroll, hover, drag, screenshot of the screen, the whole page or one element, zoom), `form_input`, `file_upload`, `upload_image`, `javascript_tool` |
+| Acting | `computer` (click, type, keys, scroll, hover, drag, screenshot of the screen, the whole page or one element, zoom), `form_input`, `file_upload`, `upload_image`, `save_download`, `javascript_tool` |
 | Profiles | `list_connected_browsers`, `select_browser`, `switch_browser` |
 | Other | `browser_batch`, `browser_dialogs`, `gif_creator`, `safari_status` |
 
@@ -305,6 +305,8 @@ almost entirely by Claude under one person's direction), and it has been used on
   served from another site; mouse-over handlers run as well.
 - Console and network logs start when a tab enters Claude's scope.
 - Native pop-ups do not open: use `form_input` for `<select>` and `file_upload` for files.
+- Downloads go through `save_download`, which saves files up to 50 MB itself and marks them as downloaded from
+  the web. Safari's own download list and its per-site download setting are not used.
 - Safari profiles are tested with two copies of the extension in the test rig, not yet with
   real profiles. Sites you allow from the toolbar stay in the profile where you allowed them.
 - Tested on macOS 27.2 with Safari 27.2.

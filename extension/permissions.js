@@ -20,7 +20,7 @@
   ];
 
   const ACT_ACTIONS = new Set(['left_click', 'right_click', 'double_click', 'triple_click', 'type', 'key', 'left_click_drag']);
-  const ACT_TOOLS = new Set(['form_input', 'file_upload', 'upload_image', 'javascript_tool']);
+  const ACT_TOOLS = new Set(['form_input', 'file_upload', 'upload_image', 'save_download', 'javascript_tool']);
   const KEY = 'cisPermissions';
 
   // "https://www.Example.com:8443/x" -> "example.com:8443". Empty for anything but http(s).
