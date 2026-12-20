@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.15 (20 Dec 2026)
+
+- **`save_download` saves a file a page offers.** Give it the page's Download button, or a link, and the file goes to ~/Downloads (or a folder you name). Files a page makes in memory are kept as the page makes them, even when it lets go of them at once, as ElevenLabs does. Safari's own download is not used, so its "allow downloads on this site?" question, which Claude cannot see or answer, no longer leaves a download stuck at nothing. Up to 50 MB. An existing file is never written over, names from the page cannot point outside the folder, and the file is marked as downloaded from the web, so macOS asks before opening anything that runs. It needs the same permission on the site as a click.
+- **Every chat hears why a click was simulated.** When a real click falls back to a simulated one, the reason is said once per chat. Before, it was said once for all chats, so a second chat got a bare "(simulated click)".
+
 ## 0.8.14 (14 Dec 2026)
 
 - **Whole tooltips and messages on request.** After a click, hover, type or key, new text in the change report is cut at 60 characters. Add `full_text: true` and each piece comes whole (up to 2,000 characters), up to ten of them; it works in `browser_batch` steps too.
