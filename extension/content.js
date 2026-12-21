@@ -1759,6 +1759,11 @@
       notes.push('This is a file input: its picker cannot be opened by a synthetic click. Use file_upload with this ref.');
     }
     if (button === 2 && simulated) notes.push('Safari\'s own context menu does not open for synthetic clicks; only the page\'s "contextmenu" handlers ran.');
+    // A disabled control takes no click: say so, since nothing on the page will change.
+    const off = closestComposed(target.refEl, ':disabled');
+    const marked = off ? null : closestComposed(target.refEl, '[aria-disabled="true"]');
+    if (off) notes.push(`${describe(off)} is disabled, so the click did nothing. Pages often enable a button after a moment or once a form is filled in; read_page shows "disabled" until then.`);
+    else if (marked) notes.push(`${describe(marked)} is marked disabled (aria-disabled), so the page may have ignored the click.`);
     return notes;
   }
 
@@ -1777,6 +1782,10 @@
 
     const focusBefore = deepActive(el.ownerDocument);
     hoverTo(el, x, y, mods);
+    // A person's click on a disabled control does nothing, but WebKit hands a click made by a
+    // script to it all the same: GitHub's Authorize button, disabled for its first seconds, would
+    // have run. So nothing is pressed, and the answer says why.
+    if (closestComposed(target.refEl, ':disabled')) return Object.assign({ notes: notes.concat(controlNotes(target, button, true)) }, where);
     if (p.holdMs > 0) return heldClick({ target, el, x, y, mods, button, buttons, notes, where, ms: p.holdMs });
     const plain = button === 0 && count === 1 && !mods.ctrlKey && !mods.shiftKey && !mods.altKey && !mods.metaKey;
     const press = p.real && plain ? pressableFor(target, el, !!p.ref) : null;

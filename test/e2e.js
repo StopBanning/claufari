@@ -317,6 +317,16 @@ class Rig {
         check('type: across boxes that move the focus on, says so and reads every box', !code.isError && /the focus moved on through 8 fields/.test(code.text) && /They now read: "7", "7", "0", "0", "D", "E", "9", "1"/.test(code.text), code.text);
         check('type: ... and does not read the last box back as the first one\'s', !/The field now reads/.test(code.text), code.text);
         check('the boxes really hold the code', await pageValue('/codes.html', "Array.from(document.querySelectorAll('#boxes input')).map((i) => i.value).join('')") === '7700DE91');
+        // Field note, 21 Dec: GitHub's Authorize button is disabled for a few seconds after the page
+        // loads, and a click on it then said only "Clicked".
+        const off = await mcp.tool('computer', { action: 'left_click', tabId: ct, target: 'Authorize button' });
+        const offTitle = await pageValue('/codes.html', 'document.title');
+        check('a click on a disabled button does nothing, and says so', !off.isError && /disabled, so the click did nothing/.test(off.text) && offTitle !== 'authorized', JSON.stringify({ err: off.isError, offTitle }) + ' ' + off.text);
+        const ariaOff = await mcp.tool('computer', { action: 'left_click', tabId: ct, target: 'Continue button' });
+        check('... and a button only marked disabled (aria-disabled) is said to be marked so', !ariaOff.isError && /marked disabled/.test(ariaOff.text), ariaOff.text);
+        await rig.eval('/codes.html', "document.getElementById('authorize').disabled = false");
+        const on = await mcp.tool('computer', { action: 'left_click', tabId: ct, target: 'Authorize button' });
+        check('... and once enabled the click goes through, with no such note', !on.isError && !/disabled/.test(on.text) && await pageValue('/codes.html', 'document.title') === 'authorized', on.text);
         await mcp.tool('tabs_close', { tabId: ct });
       }
 
