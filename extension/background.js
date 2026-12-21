@@ -1329,7 +1329,9 @@
       case 'type': {
         if (typeof args.text !== 'string' || !args.text) throw new ToolError('type needs non-empty "text".');
         const r = await act(tab, 'type', { text: args.text }, 60000, 'keyboard');
-        const lines = [`Typed ${r.typed} character(s) into ${r.into}.`];
+        const lines = r.across > 1
+          ? [`Typed ${r.typed} character(s), starting in ${r.into}; the focus moved on through ${r.across} fields.${r.values ? ' They now read: ' + r.values.map((v) => JSON.stringify(v)).join(', ') + '.' : ''}`]
+          : [`Typed ${r.typed} character(s) into ${r.into}.`];
         if (r.value !== undefined) lines.push(`The field now reads: ${JSON.stringify(r.value)}`);
         return afterAction(client, tab, seq, lines.concat(r.notes || []));
       }

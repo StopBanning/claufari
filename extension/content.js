@@ -2489,6 +2489,7 @@
 
     let inserted = 0;
     let first = true;
+    const visited = [isEditable(start) ? editableRoot(start) : start]; // the fields the keys went to, in order: a page may move the focus on
     const held = new Map(); // field -> what puts its correction back
     const hold = (el) => { const field = isEditable(el) ? editableRoot(el) : el; if (!held.has(field)) held.set(field, holdCorrection(el)); };
     try {
@@ -2496,6 +2497,7 @@
         if (!first) await nextTask();
         first = false;
         hold(focusedTarget());
+        { const now = focusedTarget(); const field = isEditable(now) ? editableRoot(now) : now; if (!visited.includes(field)) visited.push(field); }
         if (ch === '\n') { pressOne('Enter'); inserted++; continue; }
         if (ch === '\t') { pressOne('Tab'); inserted++; continue; }
         const el = focusedTarget();
@@ -2521,7 +2523,13 @@
       if (lost) notes.push(lost);
     }
     const result = { typed: inserted, into: describe(start), notes };
-    if (isTextControl(target) && !isSensitive(target)) result.value = clip(target.value, 200);
+    const fields = visited.filter((el) => isTextControl(el) || isEditable(el));
+    if (fields.length > 1) {
+      // Code boxes that take one character each and move the focus on: say so, and read each,
+      // so the last box's value is not taken for the first one's.
+      result.across = fields.length;
+      if (fields.every((el) => isTextControl(el) && !isSensitive(el)) && fields.length <= 12) result.values = fields.map((el) => clip(el.value, 40));
+    } else if (isTextControl(target) && !isSensitive(target)) result.value = clip(target.value, 200);
     return result;
   }
 

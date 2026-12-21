@@ -306,6 +306,20 @@ class Rig {
       check('key events carry key/code/keyCode', await pageValue('/form.html', "document.documentElement.getAttribute('data-key-email')") === 'm/KeyM/77',
         await pageValue('/form.html', "document.documentElement.getAttribute('data-key-email')"));
 
+      // Field note, 21 Dec: on github.com/login/device the code went into eight boxes that move the
+      // focus on, but the answer named the first box and read back the last ("reads: "1""), as if
+      // the typing had failed.
+      {
+        const created = await mcp.tool('tabs_create', { url: U('/codes.html') });
+        const ct = Number(/Opened tab (\d+)/.exec(created.text)[1]);
+        await mcp.tool('computer', { action: 'left_click', tabId: ct, ref: await findRef(ct, 'User code 0') });
+        const code = await mcp.tool('computer', { action: 'type', tabId: ct, text: '7700DE91' });
+        check('type: across boxes that move the focus on, says so and reads every box', !code.isError && /the focus moved on through 8 fields/.test(code.text) && /They now read: "7", "7", "0", "0", "D", "E", "9", "1"/.test(code.text), code.text);
+        check('type: ... and does not read the last box back as the first one\'s', !/The field now reads/.test(code.text), code.text);
+        check('the boxes really hold the code', await pageValue('/codes.html', "Array.from(document.querySelectorAll('#boxes input')).map((i) => i.value).join('')") === '7700DE91');
+        await mcp.tool('tabs_close', { tabId: ct });
+      }
+
       const name = await findRef(tab, 'full name');
       const set = await mcp.tool('form_input', { tabId: tab, ref: name, value: 'Ada Lovelace' });
       check('form_input: text', /Set textbox "Full name" to "Ada Lovelace"/.test(set.text), set.text);

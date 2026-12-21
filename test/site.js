@@ -892,6 +892,17 @@ function saveTake(n, name, dispatch, delay) {
 }
 </script></body></html>`;
 
+// A one-time code split over boxes of one character each that move the focus on as each is
+// filled, as github.com/login/device does.
+const CODES = `${head('Device code')}<body><h1>Device code</h1>
+<div id="boxes">${Array.from({ length: 8 }, (_, i) => `<input aria-label="User code ${i}" maxlength="1" size="1" data-i="${i}">`).join('')}</div>
+<script>
+document.getElementById('boxes').addEventListener('input', function (e) {
+  const next = e.target.nextElementSibling;
+  if (e.target.value.length === 1 && next) next.focus();
+});
+</script></body></html>`;
+
 function start() {
   const hits = [];
   let innerOrigin = '';
@@ -900,6 +911,7 @@ function start() {
     hits.push(req.method + ' ' + req.url);
     const html = (body, headers = {}) => { res.writeHead(200, Object.assign({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }, headers)); res.end(body); };
     if (url === '/form.html') return html(FORM);
+    if (url === '/codes.html') return html(CODES);
     if (url === '/downloads.html') return html(DOWNLOADS);
     if (url === '/files/report.csv') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"', 'cache-control': 'no-store' }); return res.end('name,score\nada,10\n'); }
     if (url === '/long.html') return html(LONG);
