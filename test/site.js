@@ -895,6 +895,8 @@ function saveTake(n, name, dispatch, delay) {
 // A one-time code split over boxes of one character each that move the focus on as each is
 // filled, as github.com/login/device does.
 const CODES = `${head('Device code')}<body><h1>Device code</h1>
+<button id="authorize" disabled onclick="document.title = 'authorized'">Authorize</button>
+<span role="button" aria-disabled="true" tabindex="0">Continue</span>
 <div id="boxes">${Array.from({ length: 8 }, (_, i) => `<input aria-label="User code ${i}" maxlength="1" size="1" data-i="${i}">`).join('')}</div>
 <script>
 document.getElementById('boxes').addEventListener('input', function (e) {
