@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.16 (21 Dec 2026)
+
+- **A click on a disabled button presses nothing, and says so.** GitHub's "Authorize" button is disabled for its first few seconds. A click on it answered only "Clicked", and WebKit runs a click made by a script even on a disabled button, so Claufari could press what a person's click cannot. Now nothing is pressed and the answer says the button is disabled. One only marked `aria-disabled` is still clicked, with a note that the page may ignore it.
+- **Typing across code boxes reads every box.** On pages that split a code over boxes that move the focus on (github.com/login/device), `type` named the first box and read back the last, as if the code had gone wrong. It now says the focus moved on through the boxes and gives what each holds.
+
 ## 0.8.15 (20 Dec 2026)
 
 - **`save_download` saves a file a page offers.** Give it the page's Download button, or a link, and the file goes to ~/Downloads (or a folder you name). Files a page makes in memory are kept as the page makes them, even when it lets go of them at once, as ElevenLabs does. Safari's own download is not used, so its "allow downloads on this site?" question, which Claude cannot see or answer, no longer leaves a download stuck at nothing. Up to 50 MB. An existing file is never written over, names from the page cannot point outside the folder, and the file is marked as downloaded from the web, so macOS asks before opening anything that runs. It needs the same permission on the site as a click.
