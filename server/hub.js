@@ -163,9 +163,13 @@ function missing() {
   });
 }
 
-// `tab` is where it was refused (null: a window could not be opened): only calls about that tab end.
+// `tab` is where it was refused (null: a window could not be opened): only calls about that tab end,
+// and those that work in a page without naming one (with one tab open there is no need to). Closing
+// a tab goes on: that needs nothing from its page.
+const about = (p, tab) => tab == null || (!NO_PAGE.test(p.tool) && (p.tabId == null || Number(p.tabId) === tab));
+const NO_PAGE = /^(tabs_|safari_status$|select_browser$|switch_browser$|list_connected_browsers$)/;
 function refused({ what, text, tab }) {
-  const chats = Array.from(pending.values()).filter((p) => p.copy === QUICK_KEY && (tab == null || Number(p.tabId) === tab)).map((p) => p.client);
+  const chats = Array.from(pending.values()).filter((p) => p.copy === QUICK_KEY && about(p, tab)).map((p) => p.client);
   const show = what === 'javascript' && chats.some((c) => !notNow.has(c));
   failPending(text + (show || (boxes && what === 'javascript') ? ' A small window on their Mac says the same, and closes by itself once both are ticked.' : ''), QUICK_KEY, tab);
   if (!show || boxes) return;
@@ -368,7 +372,7 @@ async function profileTool(client, msg) {
 function failPending(reason, key, tab) {
   for (const [id, p] of pending) {
     if (key !== undefined && p.copy !== key) continue;
-    if (tab != null && Number(p.tabId) !== tab) continue;
+    if (!about(p, tab)) continue;
     clearTimeout(p.timer);
     sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: false, error: { code: 'disconnected', message: reason } });
     pending.delete(id);
@@ -794,7 +798,7 @@ async function onClientMessage(client, msg) {
       const home = homes.get(client.id);
       const copy = (home && copies.get(home)) || startingCopy(client.id);
       snapshot.tabsAnswer = await probeCopy(copy);
-      if (snapshot.tabsAnswer === 'stuck') snapshot.stuckHelp = STUCK_TABS;
+      if (snapshot.tabsAnswer === 'stuck') snapshot.stuckHelp = stuckHelp(copy.key);
       if (snapshot.quick) { snapshot.missing = await missing(); snapshot.newer = newer; }
     }
     sendClient(client, { type: 'result', id: msg.id, ok: true, result: snapshot });
@@ -849,9 +853,9 @@ async function onClientMessage(client, msg) {
       pending.delete(id);
       // Say why, and whether to retry: ask the extension whether Safari still answers at all.
       const health = await probeCopy(copies.get(key));
-      sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'timeout', cause: health, message: timeoutMessage(Math.round(timeoutMs / 1000), health) } });
+      sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'timeout', cause: health, message: timeoutMessage(Math.round(timeoutMs / 1000), health, key) } });
     }, timeoutMs);
-    pending.set(id, { tabId: msg.args && msg.args.tabId, client, clientRequestId: msg.id, timer, copy: key, check: !!msg.check });
+    pending.set(id, { tool: String(msg.tool), tabId: msg.args && msg.args.tabId, client, clientRequestId: msg.id, timer, copy: key, check: !!msg.check });
     sendTo(copies.get(key), { type: 'request', id, client: client.id, tool: msg.tool, args: msg.args || {} });
   }
 }
@@ -877,9 +881,12 @@ function probeCopy(copy, waitMs = 4500) {
 function knowsProbe(copy) { return copy.probe === true; }
 
 const STUCK_TABS = 'Claufari\'s extension is connected, but Safari is not answering its tab and window requests (checked just now). This happens when Safari itself hangs; retrying will not help. Ask the person to quit and reopen Safari, then try again.';
-function timeoutMessage(seconds, health) {
+// The quick start shares Safari with its own dialogs: while one is open, Safari answers nobody.
+const STUCK_QUICK = 'Safari is not answering its tab and window requests (checked just now). Most likely it is showing a question the person has to answer first, for example whether they are sure, or for their password, after ticking a box in its settings. Tell the person to look at Safari and answer it, then try again. Only if there is none has Safari itself hung: then ask them to quit and reopen Safari.';
+const stuckHelp = (key) => (key === QUICK_KEY ? STUCK_QUICK : STUCK_TABS);
+function timeoutMessage(seconds, health, key) {
   const head = `Safari did not answer within ${seconds} s.`;
-  if (health === 'stuck') return `${head} ${STUCK_TABS} The action may or may not have happened: check before repeating it.`;
+  if (health === 'stuck') return `${head} ${stuckHelp(key)} The action may or may not have happened: check before repeating it.`;
   if (health === 'ok') return `${head} Safari still answers other requests, so this page or action was just slow. It may still finish: read the page before repeating the action.`;
   if (health === 'old') return `${head} Safari is still running an older Claufari extension, which cannot say why. Quit and reopen Safari to load the new one; until then, read the page before repeating the action.`;
   return `${head} The extension did not answer a quick check either: Safari may be busy (heavy pages, little free memory) or hung. Wait a little and try once more; if it fails again, run claufari doctor.`;
