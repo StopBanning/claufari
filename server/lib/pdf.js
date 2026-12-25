@@ -58,9 +58,11 @@ function formatPages(pages, opts) {
     const want = fold(String(o.from).trim());
     let folded = '';
     const map = [];
+    let gap = false; // the last letter kept was a space (asking `folded` re-reads all of it each time)
     for (let i = 0; i < full.length; i++) {
       const c = /\s/.test(full[i]) ? ' ' : full[i];
-      if (c === ' ' && folded.endsWith(' ')) continue;
+      if (c === ' ' && gap) continue;
+      gap = c === ' ';
       // One character can lower-case to two ("İ" is "i" and a dot): each maps back to it.
       const f = fold(c);
       folded += f;

@@ -69,3 +69,13 @@ test('from lands on the phrase even after letters that lower-case to two charact
   const r = formatPages(['İİİİİİİİİİ then the Results section'], { from: 'results section' });
   assert.match(r.text, /^Results section/, JSON.stringify(r.text.slice(0, 40)));
 });
+
+test('from finds a phrase at the end of a long PDF at once', () => {
+  // The search once re-read all the text so far for every letter: 240 pages took seconds, 500 took minutes.
+  const pages = Array.from({ length: 240 }, (_, i) => `Page ${i}  lorem \n ipsum dolor sit amet. `.repeat(70));
+  const began = Date.now();
+  const r = formatPages(pages, { from: 'page 239 lorem ipsum' });
+  const ms = Date.now() - began;
+  assert.match(r.text, /^Page 239 {2}lorem/);
+  assert.ok(ms < 1000, `took ${ms} ms`);
+});
