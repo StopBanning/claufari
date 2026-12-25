@@ -48,6 +48,10 @@ const LISTED_TOOLS = USE_CHROME_NAMES ? TOOLS.map((t) => (CHROME_NAMES[t.name] ?
 
 // ---------------------------------------------------------------- hub connection
 
+// The Claude app runs this server in its own Node, which cannot start another Node program
+// (Electron's RunAsNode switch is off there), so the bridge has to run inside this process.
+const BRIDGE_INSIDE = !!process.versions.electron || process.env.CIS_BRIDGE_INSIDE === '1';
+
 class Hub {
   constructor() {
     this.socket = null;
@@ -80,8 +84,21 @@ class Hub {
   }
 
   _spawnHub() {
+    if (BRIDGE_INSIDE) { this._hubInside(); return; }
     const child = spawn(process.execPath, [path.join(__dirname, 'hub.js')], { detached: true, stdio: 'ignore', env: process.env });
     child.unref();
+    this.spawned = true;
+  }
+
+  // The bridge on a thread of this process. It ends with this session; any other session then
+  // finds it gone and starts the next one, as after a crash.
+  _hubInside() {
+    if (this.inside) return;
+    const { Worker } = require('worker_threads');
+    this.inside = new Worker(path.join(__dirname, 'hub.js'), { stdout: true, stderr: true });
+    this.inside.on('error', () => { /* it writes its own log */ });
+    this.inside.on('exit', () => { this.inside = null; });
+    this.inside.unref();
     this.spawned = true;
   }
 
