@@ -43,6 +43,10 @@ const ops = {
   open(m) {
     const S = Application('Safari');
     if (!safariPid()) S.launch();
+    // While macOS asks whether Claude may control Safari, or Safari shows a question of its own, a
+    // request waits, and it is carried out later even if this program has long been ended. Then it
+    // had better be a harmless one: a window asked for right away turned up as a stray.
+    void S.windows.length;
     S.Document({ url: 'about:blank#' + m.token }).make();
     const has = (t) => { try { return String(t.url()).endsWith('#' + m.token); } catch (e) { return false; } };
     for (let i = 0; i < 60; i++) {

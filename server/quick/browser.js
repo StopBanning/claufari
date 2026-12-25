@@ -32,7 +32,7 @@ const WORDS = {
   moved: 'The page moved to another site just now, so nothing was done.',
   stuck: 'The page did not answer. It may be busy, or be showing a system dialog that has to be dismissed in Safari.',
   'no-window': 'Safari did not open a new window. If "Prefer tabs when opening documents" is set to Always in System Settings > Desktop & Dock, choose another setting, then try again.',
-  javascript: 'Safari does not let Claufari work in pages, so this could not be finished. Two boxes have to be ticked in Safari\'s settings (Command-comma): first Advanced > "Show features for web developers", then Developer > "Allow JavaScript from Apple Events". Tell the person, and try again when they say it is done.',
+  javascript: 'Safari does not let Claufari work in pages, so this could not be finished. Two boxes have to be ticked in Safari\'s settings (Command-comma): first Advanced > "Show features for web developers", then Developer > "Allow JavaScript from Apple Events". Safari then asks whether they are sure, and for their password or Touch ID. Tell the person, and try again when they say it is done.',
   picture: 'macOS gave no picture of Claude\'s window. If this is the first one: System Settings > Privacy & Security > Screen & System Audio Recording, turn on the app Claude runs in, and start that app again',
   automation: 'macOS does not let Claude control Safari, so this could not be finished. Tell the person: System Settings > Privacy & Security > Automation, find the app Claude runs in, and turn on Safari under it. Then try again.',
   asking: 'Safari did not answer. The first time, macOS shows a small window that asks whether Claude may control Safari. Tell the person to press Allow there, then try again.',
@@ -441,7 +441,13 @@ function createBrowser({ osa, storeFile, extension, stopEvery = 1000, restAfter 
     },
     tabs: {
       onCreated: on.created, onUpdated: on.updated, onRemoved: on.removed, onReplaced: on.replaced,
-      async get(id) { await ready; const t = tabOf(id); await look(t); return shown(tabOf(id)); },
+      async get(id) {
+        await ready;
+        const t = tabOf(id);
+        // An error here means "no such tab", and Claude's hold on it would be lost.
+        try { await look(t); } catch (e) { /* what is known of it still stands */ }
+        return shown(tabOf(id));
+      },
       async query(q) {
         await ready;
         const wanted = [...tabs.values()].filter((t) => (q.windowId == null || t.win === q.windowId) && (q.active == null || shown(t).active === q.active));

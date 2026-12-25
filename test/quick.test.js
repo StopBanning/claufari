@@ -404,6 +404,20 @@ test('the script says 0 when Safari is not running, and survives a request it do
   assert.deepStrictEqual(got.map((m) => [m.id, m.ok, m.code]), [[1, 0, undefined], [2, undefined, 'gone'], [3, undefined, 'other'], [4, 0, undefined]]);
 });
 
+// While macOS asks whether Claude may control Safari, or Safari shows a question of its own, a
+// request waits, and is carried out later even when nobody waits for it any more. So the first one
+// is a harmless question, and no window is asked for before Safari has answered.
+test('a window is asked for only once Safari has answered a question', () => {
+  const said = [];
+  const list = () => [{ tabs: () => [{ url: () => 'about:blank#tok' }], id: () => 5 }];
+  Object.defineProperty(list, 'length', { get() { said.push('count'); return 1; } });
+  const app = { windows: list, launch() {}, Document: () => ({ make() { said.push('make'); } }) };
+  const mac = { NSRunningApplication: { runningApplicationsWithBundleIdentifier: () => ({ count: '1', objectAtIndex: () => ({ processIdentifier: 7 }) }) } };
+  const ops = new Function('ObjC', '$', 'Application', 'delay', fs.readFileSync(SCRIPT, 'utf8') + '\nreturn ops;')({ import() {} }, mac, () => app, () => {});
+  assert.strictEqual(ops.open({ token: 'tok' }), 5);
+  assert.deepStrictEqual(said, ['count', 'make']);
+});
+
 // ---- the bridge starts the engine
 
 const HUB = path.join(__dirname, '..', 'server', 'hub.js');
@@ -852,6 +866,21 @@ test('without the two boxes a call fails at once and says which; a window shows 
   await h.end();
 });
 
+test('without the two boxes a call that names no tab hears it too, and keeps its tab', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  h.safari.may.not = 'javascript';
+  const s = await talk(h, 'unnamed');
+  const tabId = await aTab(s);
+  const r = await timed(Promise.race([s.call('navigate', { url: 'https://a.test/' }), sleep(6000).then(() => ({ text: 'no answer' }))]));
+  assert.match(r.text, /Allow JavaScript from Apple Events/);
+  assert.ok(r.ms < 3000, `${r.ms} ms`);
+  await s.call('read_page', { tabId });
+  await sleep(500);
+  assert.match((await s.call('tabs_context', {})).text, new RegExp(String(tabId)), 'the tab is still the chat\'s');
+  s.end();
+  await h.end();
+});
+
 test('"Not now" keeps the window away for that chat, not for the next one', async () => {
   const h = await askingLab({ allowedSites: ['a.test'] });
   h.safari.may.not = 'javascript';
@@ -885,6 +914,19 @@ test('a box unticked halfway ends the running call within three seconds', async 
   const r = await waiting;
   assert.match(r.text, /Allow JavaScript from Apple Events/);
   assert.ok(r.ms < 3500, `${r.ms} ms`);
+  s.end();
+  await h.end();
+});
+
+test('while Safari shows a question of its own, nobody is told to quit it', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  const s = await talk(h, 'silent');
+  await aTab(s);
+  h.safari.may.not = 'silent';
+  const said = await askServer(h);
+  assert.match(said, /not answering its tab and window requests/);
+  assert.match(said, /a question.*password/s);
+  assert.match(said, /[Oo]nly if there is none/);
   s.end();
   await h.end();
 });

@@ -20,6 +20,7 @@ function fakeSafari() {
     return win.tabs[0];
   };
   // What the Mac or Safari does not allow yet: '' , 'javascript' (the two boxes), 'automation' or 'asking'.
+  // 'silent': Safari shows a question of its own and answers nobody.
   const may = { not: '' };
   const ops = {
     pid: () => 77,
@@ -37,6 +38,7 @@ function fakeSafari() {
     osa: {
       ask: async (op, args) => {
         asked.push(op);
+        if (may.not === 'silent') return new Promise(() => {});
         if (may.not === 'automation' || (may.not === 'javascript' && (op === 'js' || (op === 'look' && /^http/.test(one(args.w).url))))) throw problem(may.not);
         return ops[op](args || {});
       },
