@@ -30,6 +30,7 @@ let REAL = process.env.REAL !== '0';
 const HELPER = path.join(ROOT, 'build', 'ax-helper');
 
 const results = [];
+const CONNECTED = QUICK ? /Connected through the quick start \(/ : /Connected\./; // how safari_status says it
 const LIMITS = QUICK ? require('./quick-limits.js') : {};
 let inSection = '';
 function check(name, ok, detail) {
@@ -250,7 +251,7 @@ class Rig {
       const hubLog = () => { try { return fs.readFileSync(path.join(home, 'hub.log'), 'utf8'); } catch (e) { return ''; } };
       for (let i = 0; i < 120 && !/extension connected/.test(hubLog()); i++) await sleep(250);
       const status = await mcp.tool('safari_status');
-      check('safari_status: extension connected through the bridge', !status.isError && /Connected\./.test(status.text), status.text);
+      check('safari_status: extension connected through the bridge', !status.isError && CONNECTED.test(status.text), status.text);
       const empty = await mcp.tool('tabs_context', {});
       check('tabs_context starts empty (the rig\'s own tab is not exposed)', /"tabs": \[\]/.test(empty.text), empty.text);
       const ctx = await mcp.tool('tabs_context', { createIfEmpty: true });
@@ -2106,8 +2107,10 @@ class Rig {
         proc.stdout.on('data', (d) => { text += d; });
         proc.on('exit', (code) => resolve({ code, text }));
       });
-      check('claufari doctor names what is missing and how to fix it', doctorRun.code === 1 && /FAIL  The app is not installed/.test(doctorRun.text) && /scripts\/install\.sh/.test(doctorRun.text) && /Start with the first FAIL/.test(doctorRun.text), doctorRun.text);
-      check('... and confirms the parts that work', /ok {4}Bridge settings are in place/.test(doctorRun.text) && /ok {4}The bridge reaches the extension/.test(doctorRun.text), doctorRun.text);
+      // The quick start has no app: there, all that is needed is in place.
+      if (QUICK) check('claufari doctor knows the quick start, and asks for no app or extension', doctorRun.code === 0 && /ok {4}Settings are in place/.test(doctorRun.text) && /ok {4}The quick start is running/.test(doctorRun.text) && !/FAIL|install\.sh/.test(doctorRun.text), doctorRun.text);
+      else check('claufari doctor names what is missing and how to fix it', doctorRun.code === 1 && /FAIL  The app is not installed/.test(doctorRun.text) && /scripts\/install\.sh/.test(doctorRun.text) && /Start with the first FAIL/.test(doctorRun.text), doctorRun.text);
+      if (!QUICK) check('... and confirms the parts that work', /ok {4}Bridge settings are in place/.test(doctorRun.text) && /ok {4}The bridge reaches the extension/.test(doctorRun.text), doctorRun.text);
       const doctorWith = async (state, config) => {
         const cfgFile = path.join(home, 'config.json');
         const cfgBefore = fs.readFileSync(cfgFile, 'utf8');
@@ -2378,7 +2381,7 @@ class Rig {
       const withApp = await talk({ ...env, CIS_APP: inst }, [hello, ['tools/list'], ['tools/call', { name: 'safari_status', arguments: {} }]]);
       const withNames = ((withApp[2] || {}).tools || []).map((t) => t.name);
       check('... and with Claufari installed, it is the same server: every tool, connected to Safari', withNames.length === require('../server/lib/tools.js').TOOLS.length && withNames.includes('navigate')
-        && /Connected\./.test(JSON.stringify(withApp[3] || {})), JSON.stringify(withApp).slice(0, 600));
+        && CONNECTED.test(JSON.stringify(withApp[3] || {})), JSON.stringify(withApp).slice(0, 600));
       const built = await run('/bin/bash', [path.join(ROOT, 'scripts', 'build-bundle.sh'), path.join(lab, 'out')]);
       const mcpb = path.join(lab, 'out', 'Claufari.mcpb');
       const listing = await run('/usr/bin/unzip', ['-Z1', mcpb]);
@@ -2478,7 +2481,7 @@ class Rig {
       await push();
       const fine = await mcp.tool('safari_status');
       check('safari_status names a Safari whose tab requests hang, within seconds, and says to reopen Safari', stuck.isError && /not answering its tab and window requests/.test(stuck.text) && /quit and reopen Safari/.test(stuck.text) && took < 10000, `${took} ms: ${stuck.text.slice(0, 200)}`);
-      check('... and is back to normal once Safari answers again', !fine.isError && /Website access granted/.test(fine.text), fine.text.slice(0, 160));
+      check('... and is back to normal once Safari answers again', !fine.isError && (QUICK ? CONNECTED : /Website access granted/).test(fine.text), fine.text.slice(0, 160));
     });
 
     await section('a stalled connection heals itself', async () => {
@@ -2496,7 +2499,7 @@ class Rig {
       await sleep(1200);
       const status = await mcp.tool('safari_status');
       const trace = (await mcp.tool('safari_status', { trace: true })).text;
-      check('after a stall the extension notices the silence and connects afresh by itself, and Claude carries on', !status.isError && /Connected\./.test(status.text) && /bridge-silent/.test(trace), status.text.slice(0, 160) + ' | ' + trace.split('\n').filter((l) => /bridge-silent/.test(l)).slice(-1).join(''));
+      check('after a stall the extension notices the silence and connects afresh by itself, and Claude carries on', !status.isError && CONNECTED.test(status.text) && /bridge-silent/.test(trace), status.text.slice(0, 160) + ' | ' + trace.split('\n').filter((l) => /bridge-silent/.test(l)).slice(-1).join(''));
       const after = await mcp.tool('navigate', { tabId: tab, url: U('/form.html') });
       check('... and the next action works', !after.isError && /Title: Test form/.test(after.text), after.text.slice(0, 160));
       writeConfig();
@@ -2709,7 +2712,7 @@ class Rig {
       ghost.stop();
       await sleep(1500); // the surviving session reconnects by itself and brings the bridge back
       const status = await mcp.tool('safari_status');
-      check('a live session comes back by itself after the bridge is restarted', !status.isError && /Connected\./.test(status.text), status.text);
+      check('a live session comes back by itself after the bridge is restarted', !status.isError && CONNECTED.test(status.text), status.text);
       await sleep(QUICK ? 56000 : 29000); // the quick engine starts again with the bridge: 45 s for its sessions to come back, and 6 more
       check('the window of a session that never came back is closed', ghostBefore === 1 && (await countTabs('/long.html')) === 0, `before ${ghostBefore}, after ${await countTabs('/long.html')}`);
       const alive = await mcp.tool('get_page_text', { tabId: tab });
@@ -2766,7 +2769,7 @@ class Rig {
       await sleep(2500);
 
       const status = await mcp.tool('safari_status');
-      check('the bridge and the extension find each other again', !status.isError && /Connected\./.test(status.text), status.text);
+      check('the bridge and the extension find each other again', !status.isError && CONNECTED.test(status.text), status.text);
       const ctx = JSON.parse((await mcp.tool('tabs_context', {})).text).tabs;
       check('a live session still has its tab after the reload', ctx.length === 1 && /form\.html/.test(ctx[0].url), JSON.stringify(ctx));
       const oldId = tab; // Safari hands out new ids on a reload; the one the session knew must keep working

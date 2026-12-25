@@ -136,10 +136,48 @@ function startQuick() {
   if (!stop.on) { try { const kept = JSON.parse(fs.readFileSync(STOP_FILE, 'utf8')); if (kept.on === true && pressTime(kept.at) > stop.at) stop = { on: true, at: pressTime(kept.at) }; } catch (e) { /* none kept */ } }
   const thread = new Worker(path.join(__dirname, 'quick', 'engine.js'), { stdout: true, stderr: true });
   quick = thread;
-  thread.on('message', (m) => { if (m && m.type === 'log') log('quick engine', m.text); });
+  thread.on('message', (m) => {
+    if (m && m.type === 'log') log('quick engine', m.text);
+    if (m && m.type === 'refused') refused(m);
+    if (m && m.type === 'missing') { if (m.what === '' && boxes) boxes.kill(); for (const done of asking.splice(0)) done(m.what); }
+  });
   thread.on('error', (e) => log('quick engine failed', String(e && e.stack || e)));
-  thread.on('exit', () => { if (quick === thread) quick = null; log('quick engine stopped'); });
+  thread.on('exit', () => { if (quick === thread) { quick = null; if (boxes) boxes.kill(); for (const done of asking.splice(0)) done(null); } log('quick engine stopped'); });
   log('quick engine started');
+}
+
+// What the Mac or Safari does not allow yet. The calls that wait end with the reason. For the two
+// boxes in Safari's settings a small window shows the person what to tick; it goes by itself once
+// that is done, and "Not now" keeps it away for the chats that were waiting.
+let boxes = null; // the process showing that window
+const asking = []; // who waits to hear what is missing
+const notNow = new WeakSet(); // chats
+
+function missing() {
+  if (!quick) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 1500);
+    asking.push((what) => { clearTimeout(timer); resolve(what); });
+    quick.postMessage({ type: 'missing' });
+  });
+}
+
+// `tab` is where it was refused (null: a window could not be opened): only calls about that tab end.
+function refused({ what, text, tab }) {
+  const chats = Array.from(pending.values()).filter((p) => p.copy === QUICK_KEY && (tab == null || Number(p.tabId) === tab)).map((p) => p.client);
+  const show = what === 'javascript' && chats.some((c) => !notNow.has(c));
+  failPending(text + (show || (boxes && what === 'javascript') ? ' A small window on their Mac says the same, and closes by itself once both are ticked.' : ''), QUICK_KEY, tab);
+  if (!show || boxes) return;
+  const [command, ...args] = promptCommand(QUICK_KEY);
+  let output = '';
+  const child = spawn(command, [...args, '--boxes'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  boxes = child;
+  const looking = setInterval(() => { if (quick) quick.postMessage({ type: 'missing' }); }, 1000);
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (d) => { output += d; });
+  const over = () => { clearInterval(looking); if (boxes === child) boxes = null; };
+  child.on('error', (e) => { over(); log('the window about the two boxes could not be shown', String(e)); });
+  child.on('exit', () => { over(); if (/not-now/.test(output)) for (const c of chats) notNow.add(c); });
 }
 
 // Resolves once it has closed Claude's windows (unless the person wants them kept) and ended, or
@@ -326,9 +364,10 @@ async function profileTool(client, msg) {
 }
 
 // Fails the requests waiting on one copy (or on all of them, without a name).
-function failPending(reason, key) {
+function failPending(reason, key, tab) {
   for (const [id, p] of pending) {
     if (key !== undefined && p.copy !== key) continue;
+    if (tab != null && Number(p.tabId) !== tab) continue;
     clearTimeout(p.timer);
     sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: false, error: { code: 'disconnected', message: reason } });
     pending.delete(id);
@@ -755,6 +794,7 @@ async function onClientMessage(client, msg) {
       const copy = (home && copies.get(home)) || startingCopy(client.id);
       snapshot.tabsAnswer = await probeCopy(copy);
       if (snapshot.tabsAnswer === 'stuck') snapshot.stuckHelp = STUCK_TABS;
+      if (snapshot.quick) snapshot.missing = await missing();
     }
     sendClient(client, { type: 'result', id: msg.id, ok: true, result: snapshot });
     return;
@@ -810,7 +850,7 @@ async function onClientMessage(client, msg) {
       const health = await probeCopy(copies.get(key));
       sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'timeout', cause: health, message: timeoutMessage(Math.round(timeoutMs / 1000), health) } });
     }, timeoutMs);
-    pending.set(id, { client, clientRequestId: msg.id, timer, copy: key, check: !!msg.check });
+    pending.set(id, { tabId: msg.args && msg.args.tabId, client, clientRequestId: msg.id, timer, copy: key, check: !!msg.check });
     sendTo(copies.get(key), { type: 'request', id, client: client.id, tool: msg.tool, args: msg.args || {} });
   }
 }

@@ -72,6 +72,20 @@ const UNSIGNED_STEPS = [
   'Safari > Settings > Extensions: tick "Claufari".',
 ];
 
+// The quick start has no app and no extension to look for: only Safari, the Mac and the bridge.
+async function diagnoseQuick(add) {
+  const config = readConfig();
+  add(!!config, config ? 'Settings are in place' : 'There are no settings yet', 'Ask Claude to do something in Safari once: that makes them.');
+  const running = (await run('/usr/bin/pgrep', ['-x', 'Safari'])).code === 0;
+  add(running ? true : 'warn', running ? 'Safari is running' : 'Safari is not running', 'Nothing to fix: Claufari starts Safari in the background when a session needs it.');
+  const { text = '', error } = await askStatus();
+  if (!/Connected through the quick start/.test(text)) { add(/^Connected\./.test(text) ? true : false, /^Connected\./.test(text) ? 'Safari\'s Claufari extension is connected and does the work' : 'The quick start does not answer', error || text.split('\n')[0]); return; }
+  add(true, 'The quick start is running (Claufari without Safari\'s extension)');
+  const not = /NOT READY: (.*)/.exec(text);
+  if (not) add(false, 'Safari or the Mac does not allow Claufari to work yet', not[1]);
+  if (/STOPPED/.test(text)) add('warn', 'Claude is stopped: someone pressed Stop', 'The small window on this Mac lets Claude go on.');
+}
+
 async function diagnose() {
   const checks = [];
   // area: 'safari' for Safari and the chain to it, 'other' for the rest (real clicks, updating,
@@ -82,6 +96,8 @@ async function diagnose() {
   // 1. Node
   const major = Number(process.versions.node.split('.')[0]);
   add(major >= 18, `Node ${process.versions.node}`, 'Claufari needs Node 18 or newer. Install a current Node (for example: brew install node).');
+
+  if (process.env.CIS_QUICK === '1') { await diagnoseQuick(add); return checks; }
 
   // 2. The app and its signature
   const app = appPath();

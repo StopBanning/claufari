@@ -42,3 +42,24 @@ test('the real clicks and updating checks are not Safari checks', async () => {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('the doctor of a quick start looks for no app and no extension', async () => {
+  const { fakeSafari, serveOsa, OSA } = require('./quick-lab.js');
+  const home = fs.mkdtempSync('/tmp/cis-dq-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: await freePort(), token: 'a'.repeat(64) }), { mode: 0o600 });
+  const served = await serveOsa(path.join(home, 'osa.sock'), fakeSafari().osa.ask);
+  const saved = { ...process.env };
+  Object.assign(process.env, { CIS_HOME: home, CIS_APP: path.join(home, 'Nowhere.app'), CIS_DOCTOR_SKIP_CLAUDE: '1', CIS_NO_LAUNCH: '1', CIS_QUICK: '1', CIS_QUICK_OSA: JSON.stringify(OSA), CIS_QUICK_SOCK: path.join(home, 'osa.sock') });
+  try {
+    delete require.cache[require.resolve('../server/doctor.js')];
+    const checks = await require('../server/doctor.js').diagnose();
+    const all = checks.map((c) => `${c.title} ${c.fix}`).join(' | ');
+    assert.ok(checks.some((c) => c.ok === true && /quick start/i.test(c.title)), all);
+    assert.doesNotMatch(all, /not installed|install\.sh|extension is switched|Updates by itself/);
+  } finally {
+    try { process.kill(Number(fs.readFileSync(path.join(home, 'hub.pid'), 'utf8')), 'SIGTERM'); } catch (e) { /* none started */ }
+    process.env = saved;
+    served.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

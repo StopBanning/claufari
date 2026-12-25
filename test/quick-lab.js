@@ -19,6 +19,8 @@ function fakeSafari() {
     if (win.tabs.length !== 1) throw problem('tabs');
     return win.tabs[0];
   };
+  // What the Mac or Safari does not allow yet: '' , 'javascript' (the two boxes), 'automation' or 'asking'.
+  const may = { not: '' };
   const ops = {
     pid: () => 77,
     open: ({ token }) => { const w = next++; wins.set(w, { tabs: [{ url: 'about:blank#' + token, doc: 'd0' }], bounds: { x: 0, y: 0, width: 1000, height: 800 } }); return w; },
@@ -31,8 +33,15 @@ function fakeSafari() {
     close: ({ w }) => { one(w); wins.delete(w); return null; },
   };
   return {
-    wins, asked,
-    osa: { ask: async (op, args) => { asked.push(op); return ops[op](args || {}); }, stop() {} },
+    wins, asked, may,
+    osa: {
+      ask: async (op, args) => {
+        asked.push(op);
+        if (may.not === 'automation' || (may.not === 'javascript' && (op === 'js' || (op === 'look' && /^http/.test(one(args.w).url))))) throw problem(may.not);
+        return ops[op](args || {});
+      },
+      stop() {},
+    },
   };
 }
 

@@ -6,6 +6,7 @@
 //
 //   osascript -l JavaScript panel.js --approve <site>   prints once, always, keep or none
 //   osascript -l JavaScript panel.js --stopped          prints resume, resume-ask or none
+//   osascript -l JavaScript panel.js --boxes            prints not-now; the bridge closes it once done
 //
 // "resume-ask": go on, and ask about every website again. What it is given is shown, never run.
 
@@ -13,9 +14,17 @@ ObjC.import('AppKit');
 ObjC.import('stdlib');
 ObjC.import('unistd');
 
+const BOXES = {
+  title: 'Two boxes to tick in Safari',
+  how: 'Open Safari, press Command-comma',
+  boxes: ['\u2610 Advanced > Show features for web developers', '\u2610 Developer > Allow JavaScript from Apple Events'],
+  means: 'The second box also lets other apps you have allowed to control Safari run code in any tab you are signed in to. You can untick it any time; Claufari then stops working.',
+};
+
 function make([kind, site]) {
   const stopped = kind === '--stopped';
-  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 440, stopped ? 132 : 168),
+  const boxes = kind === '--boxes';
+  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 440, stopped ? 132 : boxes ? 246 : 168),
     $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskClosable | $.NSWindowStyleMaskNonactivatingPanel, $.NSBackingStoreBuffered, false);
   panel.title = 'Claufari';
   panel.level = $.NSFloatingWindowLevel;
@@ -26,16 +35,24 @@ function make([kind, site]) {
   panel.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces | $.NSWindowCollectionBehaviorFullScreenAuxiliary;
 
   const texts = [];
-  const text = (words, y, size, bold, color) => {
+  const text = (words, y, size, bold, color, lines) => {
     const label = $.NSTextField.labelWithString($(words));
     label.font = bold ? $.NSFont.systemFontOfSizeWeight(size, $.NSFontWeightSemibold) : $.NSFont.systemFontOfSize(size);
     if (color) label.textColor = color;
-    label.lineBreakMode = $.NSLineBreakByTruncatingMiddle;
-    label.frame = $.NSMakeRect(20, y, 400, size + 8);
+    label.lineBreakMode = lines ? $.NSLineBreakByWordWrapping : $.NSLineBreakByTruncatingMiddle;
+    label.usesSingleLineMode = !lines;
+    label.frame = $.NSMakeRect(20, y, 400, lines ? lines * (size + 4) : size + 8);
     panel.contentView.addSubview(label);
     texts.push(label);
   };
   if (stopped) text('Claude is stopped in Safari.', 92, 17, true);
+  else if (boxes) {
+    text(BOXES.title, 206, 17, true);
+    text(BOXES.how, 178, 13, false, $.NSColor.secondaryLabelColor);
+    text(BOXES.boxes[0], 152, 13, false);
+    text(BOXES.boxes[1], 128, 13, false);
+    text(BOXES.means, 66, 11, false, $.NSColor.secondaryLabelColor, 3);
+  }
   else {
     text('Claude wants to click and type on', 132, 13, false, $.NSColor.secondaryLabelColor);
     text(String(site || '').slice(0, 80), 102, 19, true);
@@ -48,7 +65,7 @@ function make([kind, site]) {
     panel.contentView.addSubview(tick);
   }
 
-  const choices = stopped ? [['Keep stopped', 'none'], ['Let Claude continue', 'resume']] : [['Keep read-only', 'keep'], ['Once', 'once'], ['Always', 'always']];
+  const choices = boxes ? [['Not now', 'not-now']] : stopped ? [['Keep stopped', 'none'], ['Let Claude continue', 'resume']] : [['Keep read-only', 'keep'], ['Once', 'once'], ['Always', 'always']];
   const buttons = [];
   const started = Date.now();
   const answer = (word) => {
@@ -62,23 +79,23 @@ function make([kind, site]) {
         const word = choices[Number(sender.tag)][1];
         answer(word === 'resume' && Number(tick.state) === 1 ? 'resume-ask' : word);
       } },
-      'windowWillClose:': { types: ['void', ['id']], implementation: () => answer('none') },
+      'windowWillClose:': { types: ['void', ['id']], implementation: () => answer(boxes ? 'not-now' : 'none') },
       // A short pause before the buttons work, so a click already on its way to something else
       // cannot grant anything.
       'wake:': { types: ['void', ['id']], implementation: () => { for (const b of buttons) b.enabled = true; } },
       // If the bridge has gone, or nobody answers a site question for a long time, it is moot.
-      'watch:': { types: ['void', ['id']], implementation: () => { if (Number($.getppid()) === 1 || (!stopped && Date.now() - started > 600000)) answer('none'); } },
+      'watch:': { types: ['void', ['id']], implementation: () => { if (Number($.getppid()) === 1 || (!stopped && !boxes && Date.now() - started > 600000)) answer('none'); } },
     },
   });
   const target = $.ClaufariPanelAnswers.alloc.init;
   panel.delegate = target;
-  const width = (400 - 8 * (choices.length - 1)) / choices.length;
+  const width = boxes ? 110 : (400 - 8 * (choices.length - 1)) / choices.length;
   choices.forEach(([title], i) => {
     const b = $.NSButton.buttonWithTitleTargetAction($(title), target, 'choose:');
     b.tag = i;
-    b.frame = $.NSMakeRect(20 + i * (width + 8), 18, width, 30);
+    b.frame = $.NSMakeRect(boxes ? 310 : 20 + i * (width + 8), 18, width, 30);
     b.enabled = false;
-    if (i === choices.length - 1) b.bezelColor = $.NSColor.systemOrangeColor;
+    if (!boxes && i === choices.length - 1) b.bezelColor = $.NSColor.systemOrangeColor;
     panel.contentView.addSubview(b);
     buttons.push(b);
   });
@@ -90,9 +107,10 @@ function plain([kind, site]) {
   const app = Application.currentApplication();
   app.includeStandardAdditions = true;
   const stopped = kind === '--stopped';
-  const words = stopped ? 'Claude is stopped in Safari.' : `Claude wants to click and type on\n${String(site || '').slice(0, 80)}\n\nUntil you allow it, Claude can only read this site.`;
-  const buttons = stopped ? ['Keep stopped', 'Let Claude continue'] : ['Keep read-only', 'Once', 'Always'];
-  const said = { 'Let Claude continue': 'resume', 'Keep read-only': 'keep', Once: 'once', Always: 'always' };
+  const boxes = kind === '--boxes';
+  const words = boxes ? [BOXES.title, '', BOXES.how, ...BOXES.boxes, '', BOXES.means].join('\n') : stopped ? 'Claude is stopped in Safari.' : `Claude wants to click and type on\n${String(site || '').slice(0, 80)}\n\nUntil you allow it, Claude can only read this site.`;
+  const buttons = boxes ? ['Not now'] : stopped ? ['Keep stopped', 'Let Claude continue'] : ['Keep read-only', 'Once', 'Always'];
+  const said = { 'Not now': 'not-now', 'Let Claude continue': 'resume', 'Keep read-only': 'keep', Once: 'once', Always: 'always' };
   try { return said[app.displayDialog(words, { buttons, defaultButton: buttons[0], withTitle: 'Claufari', givingUpAfter: 600 }).buttonReturned] || 'none'; } catch (e) { return 'none'; }
 }
 

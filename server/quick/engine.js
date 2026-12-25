@@ -17,16 +17,18 @@ const EXTENSION = path.join(__dirname, '..', '..', 'extension');
 const ORIGIN = 'safari-web-extension://quick';
 
 const config = readConfig();
+const tell = (msg) => { if (parentPort) parentPort.postMessage(msg); };
 const osa = startOsa();
-const quick = createBrowser({ osa, storeFile: path.join(paths().home, 'quick.json'), extension: EXTENSION });
+const quick = createBrowser({ osa, storeFile: path.join(paths().home, 'quick.json'), extension: EXTENSION, onRefused: (what, text, tab) => tell({ type: 'refused', what, text, tab }) });
 
-const say = (text) => { if (parentPort) parentPort.postMessage({ type: 'log', text: String(text).slice(0, 400) }); };
+const say = (text) => tell({ type: 'log', text: String(text).slice(0, 400) });
 process.on('unhandledRejection', (e) => say('unhandled: ' + (e && e.stack || e)));
 process.on('uncaughtException', (e) => say('uncaught: ' + (e && e.stack || e)));
 
 // Asked to stop, it closes Claude's windows first, unless the person wants them kept.
 if (parentPort) {
   parentPort.on('message', async (msg) => {
+    if (msg && msg.type === 'missing') { tell({ type: 'missing', what: await quick.missing() }); return; }
     if (!msg || msg.type !== 'stop') return;
     await quick.stop({ keepWindows: msg.keepWindows }).catch(() => {});
     osa.stop();

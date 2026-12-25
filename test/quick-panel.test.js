@@ -50,3 +50,17 @@ test('the stopped window lets Claude continue only when that is pressed', mac, (
   assert.strictEqual(drive('Let Claude continue', '--stopped').answer, 'resume');
   assert.strictEqual(drive('Let Claude continue', '--stopped', 'tick').answer, 'resume-ask');
 });
+
+test('the window about the two boxes says what to do and what it means', mac, () => {
+  const boxes = drive('Not now', '--boxes');
+  assert.deepStrictEqual(boxes.texts, [
+    'Two boxes to tick in Safari',
+    'Open Safari, press Command-comma',
+    '\u2610 Advanced > Show features for web developers',
+    '\u2610 Developer > Allow JavaScript from Apple Events',
+    'The second box also lets other apps you have allowed to control Safari run code in any tab you are signed in to. You can untick it any time; Claufari then stops working.',
+  ]);
+  assert.deepStrictEqual(boxes.buttons, ['Not now']);
+  assert.strictEqual(boxes.answer, 'not-now');
+  assert.strictEqual(drive('close', '--boxes').answer, 'not-now');
+});

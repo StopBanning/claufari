@@ -32,9 +32,10 @@ const WORDS = {
   moved: 'The page moved to another site just now, so nothing was done.',
   stuck: 'The page did not answer. It may be busy, or be showing a system dialog that has to be dismissed in Safari.',
   'no-window': 'Safari did not open a new window. If "Prefer tabs when opening documents" is set to Always in System Settings > Desktop & Dock, choose another setting, then try again.',
-  javascript: 'Safari does not allow this yet: in Safari > Settings > Developer, "Allow JavaScript from Apple Events" has to be ticked.',
+  javascript: 'Safari does not let Claufari work in pages, so this could not be finished. Two boxes have to be ticked in Safari\'s settings (Command-comma): first Advanced > "Show features for web developers", then Developer > "Allow JavaScript from Apple Events". Tell the person, and try again when they say it is done.',
   picture: 'macOS gave no picture of Claude\'s window. If this is the first one: System Settings > Privacy & Security > Screen & System Audio Recording, turn on the app Claude runs in, and start that app again',
-  automation: 'macOS does not let Claude control Safari yet: System Settings > Privacy & Security > Automation.',
+  automation: 'macOS does not let Claude control Safari, so this could not be finished. Tell the person: System Settings > Privacy & Security > Automation, find the app Claude runs in, and turn on Safari under it. Then try again.',
+  asking: 'Safari did not answer. The first time, macOS shows a small window that asks whether Claude may control Safari. Tell the person to press Allow there, then try again.',
 };
 // What the quick start cannot do is said in these words, whoever asks.
 const NOT_HERE = 'Not possible in the quick start. The full version of Claufari can do this: https://github.com/StopBanning/claufari#full-version';
@@ -56,7 +57,7 @@ function plain(url) {
 }
 const originOf = (url) => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.origin : ''; } catch (e) { return ''; } };
 
-function createBrowser({ osa, storeFile, extension, stopEvery = 1000, restAfter = 60000 }) {
+function createBrowser({ osa, storeFile, extension, stopEvery = 1000, restAfter = 60000, onRefused = () => {} }) {
   const tabs = new Map(); // tab id -> { id, win, w, url, title, doc, loading, ... }
   const wins = new Map(); // window id -> { id, tabs: [tab id], active }
   const files = new Map();
@@ -134,16 +135,32 @@ function createBrowser({ osa, storeFile, extension, stopEvery = 1000, restAfter 
     if (!wins.has(t.win)) on.winRemoved.fire(t.win);
   }
 
+  // The Mac or Safari does not allow what Claufari needs. The bridge hears it first: it ends the
+  // calls that are waiting, whatever they wait for, and shows the person what is missing.
+  async function refused(e, t) {
+    if (e.code !== 'javascript' && e.code !== 'automation' && e.code !== 'asking') return;
+    onRefused(e.code, WORDS[e.code], t ? t.id : null);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+
+  // What is missing now: '' for nothing, null when there is no window of ours to try it in.
+  async function missing() {
+    const [t] = tabs.values();
+    if (!t) return null;
+    try { await osa.ask('js', { w: t.w, pid, code: '"v"' }); return ''; } catch (e) { return e.code === 'javascript' || e.code === 'automation' ? e.code : null; }
+  }
+
   async function ask(t, op, args) {
     try { return await osa.ask(op, { ...args, w: t.w, pid }); } catch (e) {
       if (e.code === 'gone') forget(t);
+      await refused(e, t);
       throw explain(e);
     }
   }
 
   async function openTab(v) {
     let w;
-    try { w = await osa.ask('open', { token: crypto.randomBytes(12).toString('hex') }); pid = await osa.ask('pid', {}); } catch (e) { throw explain(e); }
+    try { w = await osa.ask('open', { token: crypto.randomBytes(12).toString('hex') }); pid = await osa.ask('pid', {}); } catch (e) { await refused(e); throw explain(e); }
     const t = blankTab(next++, v.id, w);
     tabs.set(t.id, t);
     v.tabs.push(t.id);
@@ -538,6 +555,7 @@ function createBrowser({ osa, storeFile, extension, stopEvery = 1000, restAfter 
   return {
     browser,
     ready,
+    missing,
     stop(options) { stopped = true; clearInterval(sweeping); if (options && options.keepWindows) return Promise.resolve(); return Promise.all([...tabs.values()].map(closeTab)).then(() => {}); },
   };
 }
