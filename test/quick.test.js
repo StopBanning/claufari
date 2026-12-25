@@ -404,6 +404,20 @@ test('the script says 0 when Safari is not running, and survives a request it do
   assert.deepStrictEqual(got.map((m) => [m.id, m.ok, m.code]), [[1, 0, undefined], [2, undefined, 'gone'], [3, undefined, 'other'], [4, 0, undefined]]);
 });
 
+// While macOS asks whether Claude may control Safari, or Safari shows a question of its own, a
+// request waits, and is carried out later even when nobody waits for it any more. So the first one
+// is a harmless question, and no window is asked for before Safari has answered.
+test('a window is asked for only once Safari has answered a question', () => {
+  const said = [];
+  const list = () => [{ tabs: () => [{ url: () => 'about:blank#tok' }], id: () => 5 }];
+  Object.defineProperty(list, 'length', { get() { said.push('count'); return 1; } });
+  const app = { windows: list, launch() {}, Document: () => ({ make() { said.push('make'); } }) };
+  const mac = { NSRunningApplication: { runningApplicationsWithBundleIdentifier: () => ({ count: '1', objectAtIndex: () => ({ processIdentifier: 7 }) }) } };
+  const ops = new Function('ObjC', '$', 'Application', 'delay', fs.readFileSync(SCRIPT, 'utf8') + '\nreturn ops;')({ import() {} }, mac, () => app, () => {});
+  assert.strictEqual(ops.open({ token: 'tok' }), 5);
+  assert.deepStrictEqual(said, ['count', 'make']);
+});
+
 // ---- the bridge starts the engine
 
 const HUB = path.join(__dirname, '..', 'server', 'hub.js');
@@ -852,6 +866,24 @@ test('without the two boxes a call fails at once and says which; a window shows 
   await h.end();
 });
 
+test('without the two boxes a call that names no tab hears it too, and keeps its tab', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  h.safari.may.not = 'javascript';
+  const s = await talk(h, 'unnamed');
+  const tabId = await aTab(s);
+  const r = await timed(Promise.race([s.call('navigate', { url: 'https://a.test/' }), sleep(6000).then(() => ({ text: 'no answer' }))]));
+  assert.match(r.text, /Allow JavaScript from Apple Events/);
+  assert.ok(r.ms < 3000, `${r.ms} ms`);
+  await s.call('read_page', { tabId });
+  await sleep(500);
+  assert.match((await s.call('tabs_context', {})).text, new RegExp(String(tabId)), 'the tab is still the chat\'s');
+  const closed = await s.call('tabs_close', { tabId });
+  assert.match(closed.text, /^Closed tab/, 'closing needs nothing from the page');
+  assert.doesNotMatch((await s.call('tabs_context', {})).text, new RegExp(String(tabId)));
+  s.end();
+  await h.end();
+});
+
 test('"Not now" keeps the window away for that chat, not for the next one', async () => {
   const h = await askingLab({ allowedSites: ['a.test'] });
   h.safari.may.not = 'javascript';
@@ -889,6 +921,19 @@ test('a box unticked halfway ends the running call within three seconds', async 
   await h.end();
 });
 
+test('while Safari shows a question of its own, nobody is told to quit it', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  const s = await talk(h, 'silent');
+  await aTab(s);
+  h.safari.may.not = 'silent';
+  const said = await askServer(h);
+  assert.match(said, /not answering its tab and window requests/);
+  assert.match(said, /a question.*password/s);
+  assert.match(said, /[Oo]nly if there is none/);
+  s.end();
+  await h.end();
+});
+
 test('while macOS still asks whether Claude may control Safari, the answer says so', async () => {
   const osa = require('../server/quick/osa.js').startOsa(['/bin/sleep', '5'], 300);
   await assert.rejects(osa.ask('open', { token: 'x' }), (e) => e.code === 'asking');
@@ -910,6 +955,9 @@ test('when macOS does not let Claude control Safari, that is what is said', asyn
   assert.match(r.text, /Privacy & Security > Automation/);
   assert.ok(r.ms < 3000);
   assert.deepStrictEqual(h.panel.asked(), [], 'the two boxes would not help');
+  assert.match(await askServer(h), /NOT READY: macOS does not let Claude control Safari/);
+  h.safari.may.not = '';
+  assert.doesNotMatch(await askServer(h), /NOT READY/, 'allowed since, and nothing had to be tried first');
   s.end();
   await h.end();
 });

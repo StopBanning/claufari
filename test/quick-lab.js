@@ -20,9 +20,11 @@ function fakeSafari() {
     return win.tabs[0];
   };
   // What the Mac or Safari does not allow yet: '' , 'javascript' (the two boxes), 'automation' or 'asking'.
+  // 'silent': Safari shows a question of its own and answers nobody.
   const may = { not: '' };
   const ops = {
     pid: () => 77,
+    may: () => null,
     open: ({ token }) => { const w = next++; wins.set(w, { tabs: [{ url: 'about:blank#' + token, doc: 'd0' }], bounds: { x: 0, y: 0, width: 1000, height: 800 } }); return w; },
     go: ({ w, url }) => { const t = one(w); t.url = url; t.href = url; t.doc = 'd' + next++; return null; },
     look: ({ w }) => { const t = one(w); const href = t.href || t.url; return { url: t.url, page: /^https?:/.test(t.url) ? (t.stop ? ((t.stop = false), '!') : '') + `complete\n${t.doc}\n${href}\nA title` : null }; },
@@ -37,6 +39,7 @@ function fakeSafari() {
     osa: {
       ask: async (op, args) => {
         asked.push(op);
+        if (may.not === 'silent') return new Promise(() => {});
         if (may.not === 'automation' || (may.not === 'javascript' && (op === 'js' || (op === 'look' && /^http/.test(one(args.w).url))))) throw problem(may.not);
         return ops[op](args || {});
       },

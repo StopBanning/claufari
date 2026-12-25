@@ -437,8 +437,8 @@ async function status() {
   const probe = stuck ? { content: [text(stuck)], isError: true } : await forward('safari_status', {});
   const head = snapshot.quick
     ? `Connected through the quick start (Claufari ${snapshot.hubVersion}, without Safari's extension). ${snapshot.clients} Claude session(s) attached.`
-      + (checked.missing === 'javascript' ? '\nNOT READY: two boxes in Safari\'s settings (Command-comma) are not both ticked: Advanced > "Show features for web developers", then Developer > "Allow JavaScript from Apple Events". Tell the person.'
-        : checked.missing === 'automation' ? '\nNOT READY: macOS does not let Claude control Safari: System Settings > Privacy & Security > Automation, turn on Safari under the app Claude runs in. Tell the person.' : '')
+      + (checked.missing === 'javascript' ? '\nNOT READY: two boxes in Safari\'s settings (Command-comma) are not both ticked: Advanced > "Show features for web developers", then Developer > "Allow JavaScript from Apple Events". Safari then asks whether they are sure, and for their password or Touch ID. Tell the person.'
+        : checked.missing === 'automation' ? '\nNOT READY: macOS does not let Claude control Safari: System Settings > Privacy & Security > Automation, click the small arrow beside the app Claude runs in, and turn on Safari. Tell the person.' : '')
       + (checked.newer ? `\nA newer Claufari (${checked.newer}) is out. The quick start does not update itself; mention it once: https://github.com/StopBanning/claufari/releases/latest` : '')
     : `Connected. Bridge ${snapshot.hubVersion} on 127.0.0.1:${snapshot.port}; extension ${snapshot.extension && snapshot.extension.version}; ${snapshot.clients} Claude session(s) attached.`
     + (snapshot.profiles > 1 ? ` Claufari is on in ${snapshot.profiles} Safari profiles: ${(snapshot.profileNames || []).join(', ')}. ${snapshot.home ? `This session works in "${snapshot.home}"` : 'This session has not used Safari yet'}; each profile has its own sign-ins and tabs (list_connected_browsers, select_browser).` : '');

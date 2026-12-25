@@ -58,9 +58,23 @@ test('the window about the two boxes says what to do and what it means', mac, ()
     'Open Safari, press Command-comma',
     '\u2610 Advanced > Show features for web developers',
     '\u2610 Developer > Allow JavaScript from Apple Events',
+    'Safari then asks whether you are sure, and for your password or Touch ID.',
     'The second box also lets other apps you have allowed to control Safari run code in any tab you are signed in to. You can untick it any time; Claufari then stops working.',
   ]);
   assert.deepStrictEqual(boxes.buttons, ['Not now']);
   assert.strictEqual(boxes.answer, 'not-now');
   assert.strictEqual(drive('close', '--boxes').answer, 'not-now');
+});
+
+// Safari's settings open in the middle of the screen, or a little above it: seen on a new Mac on
+// 25 Dec 2026, where the window about the boxes lay right on top of the box to tick.
+test('the window about the two boxes stays clear of the middle of the screen', () => {
+  const place = new Function('ObjC', '$', fs.readFileSync(PANEL, 'utf8') + '\nreturn place;')({ import() {} }, {});
+  const area = { origin: { x: 100, y: 80 }, size: { width: 1440, height: 790 } };
+  const size = { width: 440, height: 268 };
+  const boxes = place('--boxes', area, size);
+  assert.deepStrictEqual(boxes, { x: 116, y: 96 });
+  const site = place('--approve', area, size);
+  assert.strictEqual(site.x, 600);
+  assert.ok(site.y > 400);
 });

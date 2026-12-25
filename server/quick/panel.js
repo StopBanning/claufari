@@ -17,6 +17,7 @@ ObjC.import('unistd');
 const BOXES = {
   title: 'Two boxes to tick in Safari',
   how: 'Open Safari, press Command-comma',
+  asks: 'Safari then asks whether you are sure, and for your password or Touch ID.',
   boxes: ['\u2610 Advanced > Show features for web developers', '\u2610 Developer > Allow JavaScript from Apple Events'],
   means: 'The second box also lets other apps you have allowed to control Safari run code in any tab you are signed in to. You can untick it any time; Claufari then stops working.',
 };
@@ -24,7 +25,7 @@ const BOXES = {
 function make([kind, site]) {
   const stopped = kind === '--stopped';
   const boxes = kind === '--boxes';
-  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 440, stopped ? 132 : boxes ? 246 : 168),
+  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, 440, stopped ? 132 : boxes ? 268 : 168),
     $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskClosable | $.NSWindowStyleMaskNonactivatingPanel, $.NSBackingStoreBuffered, false);
   panel.title = 'Claufari';
   panel.level = $.NSFloatingWindowLevel;
@@ -47,11 +48,12 @@ function make([kind, site]) {
   };
   if (stopped) text('Claude is stopped in Safari.', 92, 17, true);
   else if (boxes) {
-    text(BOXES.title, 206, 17, true);
-    text(BOXES.how, 178, 13, false, $.NSColor.secondaryLabelColor);
-    text(BOXES.boxes[0], 152, 13, false);
-    text(BOXES.boxes[1], 128, 13, false);
-    text(BOXES.means, 66, 11, false, $.NSColor.secondaryLabelColor, 3);
+    text(BOXES.title, 228, 17, true);
+    text(BOXES.how, 200, 13, false, $.NSColor.secondaryLabelColor);
+    text(BOXES.boxes[0], 174, 13, false);
+    text(BOXES.boxes[1], 150, 13, false);
+    text(BOXES.asks, 129, 11, false, $.NSColor.secondaryLabelColor);
+    text(BOXES.means, 72, 11, false, $.NSColor.secondaryLabelColor, 3);
   }
   else {
     text('Claude wants to click and type on', 132, 13, false, $.NSColor.secondaryLabelColor);
@@ -108,10 +110,17 @@ function plain([kind, site]) {
   app.includeStandardAdditions = true;
   const stopped = kind === '--stopped';
   const boxes = kind === '--boxes';
-  const words = boxes ? [BOXES.title, '', BOXES.how, ...BOXES.boxes, '', BOXES.means].join('\n') : stopped ? 'Claude is stopped in Safari.' : `Claude wants to click and type on\n${String(site || '').slice(0, 80)}\n\nUntil you allow it, Claude can only read this site.`;
+  const words = boxes ? [BOXES.title, '', BOXES.how, ...BOXES.boxes, BOXES.asks, '', BOXES.means].join('\n') : stopped ? 'Claude is stopped in Safari.' : `Claude wants to click and type on\n${String(site || '').slice(0, 80)}\n\nUntil you allow it, Claude can only read this site.`;
   const buttons = boxes ? ['Not now'] : stopped ? ['Keep stopped', 'Let Claude continue'] : ['Keep read-only', 'Once', 'Always'];
   const said = { 'Not now': 'not-now', 'Let Claude continue': 'resume', 'Keep read-only': 'keep', Once: 'once', Always: 'always' };
   try { return said[app.displayDialog(words, { buttons, defaultButton: buttons[0], withTitle: 'Claufari', givingUpAfter: 600 }).buttonReturned] || 'none'; } catch (e) { return 'none'; }
+}
+
+// The two boxes are in Safari's settings, which open around the middle of the screen, and this
+// window stays on top of them: so it goes into the corner. The questions belong in the middle.
+function place(kind, area, size) {
+  if (kind === '--boxes') return { x: area.origin.x + 16, y: area.origin.y + 16 };
+  return { x: area.origin.x + (area.size.width - size.width) / 2, y: area.origin.y + area.size.height * 0.82 - size.height };
 }
 
 function run(argv) { // eslint-disable-line no-unused-vars
@@ -124,9 +133,8 @@ function run(argv) { // eslint-disable-line no-unused-vars
     const mouse = $.NSEvent.mouseLocation;
     let screen = $.NSScreen.mainScreen;
     for (const s of ObjC.unwrap($.NSScreen.screens)) if ($.NSMouseInRect(mouse, s.frame, false)) screen = s;
-    const area = screen.visibleFrame;
-    const size = made.panel.frame.size;
-    made.panel.setFrameOrigin($.NSMakePoint(area.origin.x + (area.size.width - size.width) / 2, area.origin.y + area.size.height * 0.82 - size.height));
+    const at = place(argv[0], screen.visibleFrame, made.panel.frame.size);
+    made.panel.setFrameOrigin($.NSMakePoint(at.x, at.y));
     made.panel.orderFrontRegardless;
     $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(0.5, made.target, 'wake:', null, false);
     $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(2, made.target, 'watch:', null, true);
