@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (25 Dec 2026)
 
 - **Quick start: Claufari from one download, without Xcode, a certificate or a Safari extension.** Open `Claufari.mcpb`, press Install in the Claude app, tick two boxes in Safari. Claude can open, read, click, type, fill in forms, upload, take screenshots and read PDFs there. It asks before acting on a site, keeps the never-list and has the Stop button. In a terminal: `get.sh` with `quick`, which needs Node 22.
 - **What it leaves to the full version:** frames from other sites, the complete network list, real clicks, sharing your own tabs, Safari profiles, updating itself. Asked for one of these, it says so. The README has the table, and says what Safari's second box also allows.
