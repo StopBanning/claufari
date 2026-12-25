@@ -47,10 +47,11 @@ function fakeSafari() {
 
 
 // Stands in for the windows that ask the person (server/quick/panel.js): notes what it was asked
-// in <home>/asked.txt and answers with the word in <home>/reply.txt, once there is one.
+// in <home>/asked.txt and answers with the word in <home>/reply.txt, once there is one. Like the
+// real ones it goes when its bridge does, also one that ended before this started.
 function fakePanel(home) {
   const file = path.join(home, 'panel.sh');
-  fs.writeFileSync(file, `#!/bin/sh\necho $$ > "${home}/panel.pid"\necho "$1 $2" >> "${home}/asked.txt"\nuntil [ -s "${home}/reply.txt" ] || [ $PPID -ne $(ps -o ppid= -p $$) ]; do sleep 0.1; done\ncat "${home}/reply.txt"; rm -f "${home}/reply.txt"\n`, { mode: 0o755 });
+  fs.writeFileSync(file, `#!/bin/sh\necho $$ > "${home}/panel.pid"\necho "$1 $2" >> "${home}/asked.txt"\nuntil [ -s "${home}/reply.txt" ] || [ $PPID -eq 1 ] || [ $PPID -ne $(ps -o ppid= -p $$) ]; do sleep 0.1; done\ncat "${home}/reply.txt"; rm -f "${home}/reply.txt"\n`, { mode: 0o755 });
   return {
     file,
     asked: () => { try { return fs.readFileSync(path.join(home, 'asked.txt'), 'utf8').trim().split('\n').map((l) => l.trim()); } catch (e) { return []; } },
