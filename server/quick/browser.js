@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { lookCode } = require('./page.js');
+const { pageArea, takePicture } = require('./picture.js');
 
 const BASE = 'safari-web-extension://quick/';
 const START = BASE + 'start.html';
@@ -31,6 +32,7 @@ const WORDS = {
   stuck: 'The page did not answer. It may be busy, or be showing a system dialog that has to be dismissed in Safari.',
   'no-window': 'Safari did not open a new window. If "Prefer tabs when opening documents" is set to Always in System Settings > Desktop & Dock, choose another setting, then try again.',
   javascript: 'Safari does not allow this yet: in Safari > Settings > Developer, "Allow JavaScript from Apple Events" has to be ticked.',
+  picture: 'macOS gave no picture of Claude\'s window. If this is the first one: System Settings > Privacy & Security > Screen & System Audio Recording, turn on the app Claude runs in, and start that app again',
   automation: 'macOS does not let Claude control Safari yet: System Settings > Privacy & Security > Automation.',
 };
 // What the quick start cannot do is said in these words, whoever asks.
@@ -426,7 +428,21 @@ function createBrowser({ osa, storeFile, extension }) {
         if (t.doc === before) begin(t, '');
       },
       async remove(ids) { await ready; for (const t of [].concat(ids).map(tabOf)) await closeTab(t); },
-      async captureVisibleTab() { throw new Error(NOT_HERE); },
+      // Safari's remote control has no pictures, so the Mac takes one of the window. That the
+      // window is still Claude's own is looked at before, and again before anyone sees it.
+      async captureVisibleTab(windowId) {
+        await ready;
+        const t = tabOf(winOf(windowId).active);
+        const [{ result }] = await executeScript({ target: { tabId: t.id }, func: () => [innerWidth, innerHeight] });
+        const [width, height] = result || [];
+        if (!(width > 0 && height > 0)) throw explain({ code: 'lost' });
+        const win = await ask(t, 'bounds', {});
+        let png;
+        try { png = await takePicture(t.w); } catch (e) { throw explain(e); }
+        await ask(t, 'bounds', {});
+        const area = pageArea({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) }, win, { width, height });
+        return `data:image/png;crop=${area.join('.')};base64,${png.toString('base64')}`;
+      },
     },
     windows: {
       onRemoved: on.winRemoved,

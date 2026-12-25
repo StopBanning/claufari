@@ -64,6 +64,26 @@ test('the Mac PDF reader returns the text of every page', { skip: !process.env.C
   fs.rmSync(dir, { recursive: true });
 });
 
+test('without the compiled reader the Mac itself reads the PDF', { skip: process.platform !== 'darwin' && 'macOS only' }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cis-pdf-'));
+  const before = { text: process.env.CIS_PDF_TEXT, app: process.env.CIS_APP };
+  delete process.env.CIS_PDF_TEXT;
+  process.env.CIS_APP = path.join(dir, 'none.app');
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (before.text === undefined) delete process.env.CIS_PDF_TEXT; else process.env.CIS_PDF_TEXT = before.text;
+    if (before.app === undefined) delete process.env.CIS_APP; else process.env.CIS_APP = before.app;
+  });
+  const file = path.join(dir, 'a "b".pdf');
+  fs.writeFileSync(file, makePdf(['First page here', 'Second page there']));
+  const { pages } = await extractPdf(file);
+  assert.strictEqual(pages.length, 2);
+  assert.match(pages[0], /First page here/);
+  assert.match(pages[1], /Second page there/);
+  fs.writeFileSync(file, 'hello');
+  await assert.rejects(extractPdf(file), /not a PDF/);
+});
+
 test('from lands on the phrase even after letters that lower-case to two characters', () => {
   // "İ" lower-cases to "i" plus a combining dot: two characters for one.
   const r = formatPages(['İİİİİİİİİİ then the Results section'], { from: 'results section' });

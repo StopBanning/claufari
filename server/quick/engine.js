@@ -11,6 +11,7 @@ const { parentPort } = require('worker_threads');
 const { paths, readConfig } = require('../lib/config.js');
 const { startOsa } = require('./osa.js');
 const { createBrowser } = require('./browser.js');
+const { OffscreenCanvas, createImageBitmap } = require('./picture.js');
 
 const EXTENSION = path.join(__dirname, '..', '..', 'extension');
 const ORIGIN = 'safari-web-extension://quick';
@@ -38,6 +39,8 @@ globalThis.WebSocket = class extends PlainWebSocket {
   constructor(url) { super(url, { headers: { Origin: ORIGIN } }); }
 };
 globalThis.browser = quick.browser;
+globalThis.OffscreenCanvas = OffscreenCanvas;
+globalThis.createImageBitmap = createImageBitmap;
 globalThis.CIS_CONFIG = { port: config.port, token: config.token };
 
 // The manifest's list, but for the extension's own config.js, which holds its copy of the secret.

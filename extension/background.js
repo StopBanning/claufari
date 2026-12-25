@@ -735,7 +735,17 @@
       updateNote = null;
       tellBridge({ type: 'updated-shown' });
     }
-    page(tabId, 'setOverlay', Object.assign({ mode: 'show', stopped: state.paused, label }, extra)).catch(() => {});
+    const shown = Promise.all([marking.get(tabId), page(tabId, 'setOverlay', Object.assign({ mode: 'show', stopped: state.paused, label }, extra)).catch(() => {})])
+      .then(() => { if (marking.get(tabId) === shown) marking.delete(tabId); });
+    marking.set(tabId, shown);
+  }
+
+  // Takes the marker off for a picture. Nobody waits for a marker to be put up, and on a page that
+  // has just loaded that takes a few steps: one still on its way would land in the picture.
+  const marking = new Map(); // tab -> settles when every marker asked for so far is up
+  async function clearForPicture(tabId) {
+    await Promise.race([marking.get(tabId), sleep(2000)]);
+    try { await page(tabId, 'setOverlay', { mode: 'hide' }); } catch (e) { /* no marker to hide */ }
   }
 
   function hideMarker(tabId) {
@@ -818,7 +828,7 @@
     tab = await makeActive(tab);
     let info = null;
     try { info = await page(tab.id, 'info'); } catch (e) { info = null; }
-    if (info) { try { await page(tab.id, 'setOverlay', { mode: 'hide' }); } catch (e) { /* no marker to hide */ } }
+    if (info) await clearForPicture(tab.id);
     let got;
     try {
       got = await captureBitmap(tab);
@@ -891,7 +901,7 @@
     let shown = null; // the part of the region's width that was on screen
     let s0 = 0; // pixels per CSS pixel the screens are kept at
     try {
-      try { await page(tab.id, 'setOverlay', { mode: 'hide' }); } catch (e) { /* no marker to hide */ }
+      await clearForPicture(tab.id);
       // Keep the page's sideways scroll unless the element is outside it.
       let x = plan.scrollX;
       if (element && (region.left < x || region.left + region.width > x + plan.viewW)) x = Math.max(0, Math.round(region.left - Math.max(0, (plan.viewW - region.width) / 2)));
