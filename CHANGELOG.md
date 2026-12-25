@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.17 (24 Dec 2026)
+
+- **Big files move in seconds, not a minute.** A 48 MB `save_download` took 35 seconds or more, and a 60 MB upload about 8. Claufari searched everything received so far again for every small piece that arrived. The same download now takes about 1.5 seconds and the upload about 2.2.
+- **Finding a phrase in a long PDF no longer freezes the session.** `get_page_text` with `from` re-read all the text so far for every letter: 160 pages took over 2 seconds, and 500 pages were not done after 2 minutes. Those now take about 0.1 and 0.3 seconds, and land on the same place as before.
+
 ## 0.8.16 (21 Dec 2026)
 
 - **A click on a disabled button presses nothing, and says so.** GitHub's "Authorize" button is disabled for its first few seconds. A click on it answered only "Clicked", and WebKit runs a click made by a script even on a disabled button, so Claufari could press what a person's click cannot. Now nothing is pressed and the answer says the button is disabled. One only marked `aria-disabled` is still clicked, with a note that the page may ignore it.
