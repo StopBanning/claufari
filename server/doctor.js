@@ -93,7 +93,7 @@ async function diagnose() {
     try { appVersion = JSON.parse(fs.readFileSync(path.join(app, 'Contents', 'PlugIns', 'Claufari Extension.appex', 'Contents', 'Resources', 'manifest.json'), 'utf8')).version || ''; } catch (e) { appVersion = ''; }
     const { broken, adhoc } = await signature(app);
     if (broken) add(false, 'The app\'s signature is broken', 'Rebuild and reinstall it: scripts/install.sh.');
-    else if (adhoc) add('warn', 'The app is signed ad hoc, so Safari treats its extension as unsigned', 'After every launch of Safari: Settings > Developer > tick "Allow unsigned extensions", then Settings > Extensions > tick "Claufari" (claufari setup walks through it). To avoid that, create an "Apple Development" certificate (Xcode > Settings > Accounts, a free Apple ID is enough) and run scripts/install.sh again.');
+    else if (adhoc) add('warn', 'The app is signed ad hoc, so Safari treats its extension as unsigned', 'After every launch of Safari: Settings > Developer > tick "Allow unsigned extensions", then Settings > Extensions > tick "Claufari" (claufari setup walks through it). To avoid that, create an "Apple Development" certificate on this Mac (Xcode > Settings > Apple Accounts > Manage Certificates, a free Apple ID is enough) and run scripts/install.sh again; it says so if macOS does not accept the certificate.');
     else add(true, `The app is installed and signed${appVersion ? ' (extension ' + appVersion + ')' : ''}`);
 
     // 3. Safari's own switch

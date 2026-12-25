@@ -89,12 +89,7 @@ rm -rf "$ICONSET"
 # Sign: the extension first, then the app around it.
 IDENTITY="${SIGN_IDENTITY:-}"
 if [ -z "$IDENTITY" ]; then
-  IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')"
-fi
-if [ -z "$IDENTITY" ]; then
-  IDENTITY="-"
-  echo "note: no Apple Development identity found; signing ad-hoc."
-  echo "      Safari will only load it with Developer > Allow unsigned extensions switched on."
+  IDENTITY="$("$ROOT/scripts/signing-identity.sh")"
 fi
 codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$ROOT/app/Extension/Extension.entitlements" "$APPEX"
 codesign --force --sign "$IDENTITY" --timestamp=none "$HELPER"
