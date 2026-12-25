@@ -1,9 +1,9 @@
 # Claufari
 
-**Let Claude use your real Safari.** Claufari is a Safari extension plus a small local server
-that gives Claude the same kind of browser tools it has in Chrome: open pages, read them,
-click, type, fill forms, take screenshots. Pages open signed in as you, because it is your
-Safari. Nothing leaves your Mac except what Claude itself reads.
+**Let Claude use your real Safari.** Claufari gives Claude the same kind of browser tools it
+has in Chrome: open pages, read them, click, type, fill forms, take screenshots. Pages open
+signed in as you, because it is your Safari. It runs on your Mac, and nothing leaves it except
+what Claude itself reads.
 
 Unofficial. Not made by, or affiliated with, Anthropic or Apple. "Claude" is Anthropic's
 trademark.
@@ -19,10 +19,68 @@ If you live in Safari, running Chrome next to it just so an AI agent has a brows
 memory and battery, and the agent is not signed in to anything there. Claufari lets Claude
 Code and other MCP clients work in the browser you already use.
 
-It is for people who already run a coding agent on a Mac: it installs from Terminal and builds
-on your machine, because a ready-made signed download needs a paid Apple developer account.
+There are two ways to have it. The **quick start** is one download and two boxes to tick. The
+**[full version](#full-version)** adds a Safari extension that can do more, and is built on your
+Mac from Terminal.
 
 ## Quick start
+
+You need a Mac with Safari and the Claude app.
+
+1. Download [Claufari.mcpb](https://github.com/StopBanning/claufari/releases/latest/download/Claufari.mcpb),
+   open it, and press Install in the dialog Claude shows.
+2. Ask Claude to do something in Safari, for example "open example.com in Safari and tell me
+   what it says".
+3. macOS asks whether Claude may control Safari. Press Allow.
+4. A small window names two boxes to tick in Safari's settings (Command-comma):
+   **Advanced > Show features for web developers**, then
+   **Developer > Allow JavaScript from Apple Events**. It closes by itself once both are ticked.
+   Then ask Claude again.
+5. The first time Claude wants to click or type on a site, a small window asks you: Keep
+   read-only, Once, or Always.
+
+The first screenshot also brings up the Mac's Screen Recording question. Nothing else needs it.
+
+**Know what the second box means.** "Allow JavaScript from Apple Events" is Safari's own switch,
+and it is not only for Claufari: any app you have allowed to control Safari can then run code in
+any tab you are signed in to. Claufari's question about each site covers what goes through
+Claufari. It does not cover another such app, or a command Claude runs in Terminal. You can
+untick the box any time; the quick start then stops working. The full version does not need it.
+
+Claude Code in a terminal can have the quick start too. (Its chats inside the Claude app already
+get it from the file above.) It needs [Node](https://nodejs.org) 22 or newer. Paste this into
+Terminal:
+
+```
+curl -fsSL https://raw.githubusercontent.com/StopBanning/claufari/main/scripts/get.sh | bash -s -- quick
+```
+
+The quick start does not update itself. Claude mentions it when a newer release is out; download
+and open that file (or paste the line again) and it takes the place of the old one. To know, it
+asks GitHub for the newest version number once a day; `"autoUpdate": false` in
+`~/Library/Application Support/Claufari/config.json` turns that off.
+
+### What each can do
+
+| | Quick start | Full version |
+|---|---|---|
+| Open, read, click, type, fill forms, upload, screenshots, PDFs | yes | yes |
+| Asks before acting on a site, never-list, Stop | yes | yes |
+| Works in the background, in a window of its own | yes, one window for each of Claude's tabs | yes |
+| Frames from other sites (card fields, some sign-in boxes) | no | yes |
+| Network list | what the page's own scripts ask for | everything |
+| Hidden from the page | no: a page can notice Claufari and interfere with it | mostly |
+| Pages keep running at full speed while out of sight | partly | yes |
+| Real clicks, sharing your own tabs, Safari profiles | no | yes |
+| Pointer styles, editing sites and the never-list from a button | no | yes |
+| Speed, on one Mac and a local page | most steps 0.05 to 0.6 seconds | 0.01 to 0.25 seconds |
+| Updates itself | no | yes |
+| Setting it up | a download and two boxes | Terminal, Apple's tools, a free certificate |
+
+Installing the full version later is the upgrade: as soon as its extension is on in Safari, it
+does the work, and there is nothing to undo. You can untick the second box then.
+
+## Full version
 
 You need a Mac with Safari, [Node](https://nodejs.org) 18 or newer, the Xcode Command Line
 Tools (`xcode-select --install`), and Claude Code or another MCP client (Codex, Cursor, Gemini
@@ -33,7 +91,7 @@ beside the + and choose Apple Development (see [About signing](#about-signing)).
 line into Terminal:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/StopBanning/claufari/main/scripts/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/StopBanning/claufari/main/scripts/get.sh | bash -s -- full
 ```
 
 It checks that nothing is missing (and installs nothing if something is), downloads the
@@ -75,10 +133,13 @@ does not trust the certificate yet, the build says so and gives the line that fi
 hoc, which Safari calls unsigned: the extension stays out of Safari's list until you tick
 **Settings > Developer > Allow unsigned extensions**, and Safari forgets that tick whenever
 it quits. `claufari setup` notices this and walks you through it. There is no ready-made
-download: handing out a signed build needs a paid Apple developer account, which this
-project does not have.
+download of the extension: handing out a signed build needs a paid Apple developer account,
+which this project does not have.
 
 ## What Claude can do with it
+
+This describes the full version; [the table above](#what-each-can-do) says where the quick start
+differs. Asked for something it cannot do, the quick start says so.
 
 | | |
 |---|---|
@@ -153,7 +214,7 @@ timed clicks, canvas games) Chrome passed 29 and Claufari 27
 
 ## You stay in charge
 
-Claude can **read** any site Safari lets the extension touch. It can **act** (click, type,
+Claude can **read** any site (in the full version, any site Safari lets the extension touch). It can **act** (click, type,
 press keys, drag, fill forms, upload, run script) only on a site you allowed.
 
 ![The panel that asks before Claude acts on a new site](docs/approval-panel.png)
@@ -164,12 +225,14 @@ press keys, drag, fill forms, upload, run script) only on a site you allowed.
   it, Claude cannot press it, and no tool can read or change permissions.
 - **A never-list.** Banks, payment providers, password managers and Apple, Google and
   Microsoft account pages cannot be opened by Claude at all. You edit the list from the
-  toolbar button; nothing else overrides it.
+  toolbar button (in the quick start: `neverSites` in the settings file); nothing else overrides
+  it.
 - **No cloud lookups.** Which sites Claude may use is decided on your Mac, by you.
 - **Page text is labelled.** Text that came from a page reaches the model inside an
   `<untrusted-page-content>` block the page cannot close.
 - **Stop.** The Stop button on the page pauses everything until you resume from the toolbar
-  button. Passwords and card fields never show their values, and `confirm()` dialogs are
+  button, or in the quick start from the small window that appears. That window can also make
+  Claude ask about every website again. Passwords and card fields never show their values, and `confirm()` dialogs are
   answered Cancel unless Claude asked for OK first.
 
 This narrows what an instruction hidden in a web page can make Claude do. It does not stop a
@@ -178,18 +241,12 @@ could. See [SECURITY.md](SECURITY.md) for exactly what is and is not covered.
 
 ## In the Claude desktop app
 
-Claude Code gets the Safari tools from `claufari setup`. The Claude desktop app's own chats
-can have them too: setup offers it, or double-click
-`~/Applications/Claufari.app/Contents/Resources/Claufari.mcpb` and press Install in the
-dialog Claude shows.
+The quick start's file is a small extension for the Claude app, and gives the app's own chats the
+Safari tools. With the full version installed, the same file starts that instead, so the app,
+Claude Code and the `claufari` command run the same version. `claufari setup` offers to add it.
 
-That file is a small extension for the Claude app. It holds no tools of its own: it starts
-the Claufari already installed on your Mac, so the app, Claude Code and the `claufari`
-command always run the same version, and everything stays local. Without Claufari installed
-it offers a single tool that says how to install it.
-
-**Skip it if you only use Claude Code, even inside the desktop app.** The app hands its
-extensions to its Code chats as well, so with both installed every Code chat loads the Safari
+**With the full version, skip it if you only use Claude Code, even inside the desktop app.** The
+app hands its extensions to its Code chats as well, so with both installed every Code chat loads the Safari
 tools twice: two sets of tools and two copies of their instructions in every session. Add
 the extension only if you want Safari in the app's own chats.
 
@@ -206,9 +263,11 @@ setup` offers to register it with the ones it finds on your Mac, each only after
 | Antigravity | `agy mcp add claufari node <server>` |
 | Cursor | adds `claufari` to `~/.cursor/mcp.json`, keeping what is there |
 
-`<server>` is `~/Applications/Claufari.app/Contents/Resources/server/mcp-server.js`. For any
-other tool, point it at `node <server>` over stdio. The site permissions are the same
-whoever is asking: every tool reads freely and acts only where you allowed it.
+For the full version, `<server>` is
+`~/Applications/Claufari.app/Contents/Resources/server/mcp-server.js`; for the quick start
+installed from Terminal it is `~/.claufari-quick/server/index.js`. For any other tool, point it
+at `node <server>` over stdio. The site permissions are the same whoever is asking: every tool
+reads freely and acts only where you allowed it.
 
 ## Skills for Claude Code
 
@@ -221,10 +280,10 @@ a new Mac through installing and fixing it. Inside Claude Code:
 /plugin install claufari@claufari
 ```
 
-The plugin holds no tools: the Safari tools still come from the app, so you install it as above
+The plugin holds no tools: the Safari tools still come from Claufari, so you install that as above
 (or ask Claude to "install Claufari" once the plugin is in).
 
-## From a session that is already open
+## From a session that is already open (full version)
 
 A Claude session only gets MCP tools that were registered before it started. Any session
 with a shell can use the `claufari` command instead, which `install.sh` puts in
@@ -247,7 +306,7 @@ the chat or terminal it runs in.
 
 Tell the session: "use the `claufari` command; run `claufari help` first".
 
-## Real clicks (optional)
+## Real clicks (optional, full version)
 
 Out of the box, clicks are made by script inside the page, so the page sees
 `isTrusted: false`. Most sites do not care; some do. With real clicks switched on, a small
@@ -296,7 +355,7 @@ Claufari is not the first of its kind, and you should pick what fits you:
 
 What Claufari cares about most: per-site permission by a real click, a session that cannot
 see your other tabs, leaving nothing behind, and staying out of your way. Where it is
-behind: it is built and signed on your Mac (one pasted line, but not a download), it is young (written from 27 Nov 2026,
+behind: the full version is built and signed on your Mac (one pasted line, but not a download), it is young (written from 27 Nov 2026,
 almost entirely by Claude under one person's direction), and it has been used on few Macs.
 
 ## Limits
@@ -312,6 +371,7 @@ almost entirely by Claude under one person's direction), and it has been used on
   the web. Safari's own download list and its per-site download setting are not used.
 - Safari profiles are tested with two copies of the extension in the test rig, not yet with
   real profiles. Sites you allow from the toolbar stay in the profile where you allowed them.
+- The quick start has further limits of its own: [what each can do](#what-each-can-do).
 - Tested on macOS 27.2 with Safari 27.2.
 
 ## More
@@ -322,7 +382,12 @@ almost entirely by Claude under one person's direction), and it has been used on
 - [CHANGELOG.md](CHANGELOG.md): what changed when.
 - [docs/design](docs/design): the design notes behind site permissions and real clicks.
 
-**Uninstall**
+**Uninstall the quick start:** in the Claude app, remove Claufari under Settings > Extensions, and
+untick "Allow JavaScript from Apple Events" in Safari if nothing else needs it. If you used the
+Terminal line: `claude mcp remove claufari -s user` and `rm -rf ~/.claufari-quick`. Its settings
+are in `~/Library/Application Support/Claufari`.
+
+**Uninstall the full version**
 
 ```
 claude mcp remove claufari -s user

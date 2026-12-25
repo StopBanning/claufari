@@ -131,3 +131,48 @@ test('Gemini: a settings.json with comments that already lists Claufari counts a
   await clients.offer(ask, collect(), SERVER);
   assert.ok(!ask.asked.some((q) => /Gemini/.test(q)), ask.asked.join(' | '));
 });
+
+// Claude Code itself. After the quick start, it is registered with that one's own copy.
+function claudeKnows(what) {
+  const file = path.join(lab, 'claude.args');
+  const log = path.join(lab, 'claude.log');
+  fs.rmSync(log, { force: true });
+  if (what) fs.writeFileSync(file, what); else fs.rmSync(file, { force: true });
+  fs.writeFileSync(path.join(lab, 'bin', 'claude'), `#!/bin/sh
+echo "$@" >> "${log}"
+case "$2" in
+  get) [ -f "${file}" ] || exit 1; echo "claufari:"; echo "  Args: $(cat "${file}")";;
+  remove) rm -f "${file}";;
+  add) shift 6; echo "$@" > "${file}";;
+esac
+`, { mode: 0o755 });
+  return { now: () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim() : ''), log: () => fs.readFileSync(log, 'utf8') };
+}
+const QUICK = '/Users/someone/.claufari-quick/server/index.js';
+
+test('setup moves Claude Code from the quick start\'s copy to the installed app, after a yes', async () => {
+  const claude = claudeKnows(QUICK);
+  const q = asker(['y']);
+  assert.strictEqual(await clients.claudeCode(q, collect(), SERVER), true);
+  assert.match(q.asked[0], /quick start/);
+  assert.match(claude.now(), /Claufari\.app/);
+});
+
+test('... after a no it stays, and setup says how to do it later', async () => {
+  const claude = claudeKnows(QUICK);
+  const say = collect();
+  assert.strictEqual(await clients.claudeCode(asker(['n']), say, SERVER), true);
+  assert.strictEqual(claude.now(), QUICK);
+  assert.match(say.text(), /claude mcp remove claufari -s user/);
+});
+
+test('Claude Code that already starts the app is left alone; one that knows nothing is registered after a yes', async () => {
+  const known = claudeKnows(SERVER);
+  const q = asker([]);
+  assert.strictEqual(await clients.claudeCode(q, collect(), SERVER), true);
+  assert.deepStrictEqual(q.asked, []);
+  assert.doesNotMatch(known.log(), /add|remove/);
+  const none = claudeKnows('');
+  assert.strictEqual(await clients.claudeCode(asker(['y']), collect(), SERVER), true);
+  assert.match(none.now(), /Claufari\.app/);
+});

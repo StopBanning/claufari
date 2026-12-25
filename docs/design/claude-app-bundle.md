@@ -15,6 +15,9 @@ same way that we use it from Claude in Chrome", as Locust is reachable from Clau
    manifests up to version 0.4 and has node servers; the manifest here follows the 0.3 spec
    in modelcontextprotocol/mcpb.
 
+Since 25 Dec 2026 the bundle also works without the installed app: see [quick-start.md](quick-start.md).
+The rest of this page is as it was written.
+
 ## What was built
 
 - `bundle/manifest.json` and `bundle/server/index.js`. The launcher holds no tools: it

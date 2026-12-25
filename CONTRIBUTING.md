@@ -20,6 +20,10 @@ claufari command ─────────> server/cli.js ──────�
                                  page-hook.js     console log, dialogs, hidden-page layer
 ```
 
+- `server/quick/` is the quick start: Claufari without the app and the extension. The bridge
+  runs the extension's own `background.js` in a worker, on a stand-in for Safari's extension
+  interface that steers Safari through `osascript`. It is on with `CIS_QUICK=1`, which only the
+  bundle sets, and steps aside when the real extension connects.
 - `server/` is plain Node with no dependencies. The bridge starts on demand and exits ten
   minutes after the last session leaves.
 - `extension/` is a Manifest V2 web extension with a persistent background page.
@@ -51,6 +55,7 @@ node --test test/hub.test.js           # the bridge alone: which Safari profile 
 node --test test/secrets.test.js       # what is hidden in request bodies, on shapes real sites send
 node test/e2e.js                       # the whole chain in the harness; touches nothing in Safari
 REAL=0 node test/e2e.js                # the same with real clicks switched off
+QUICK=1 node test/e2e.js               # the same through the quick start; test/quick-limits.js lists what it cannot do
 node test/live.js                      # the tools in your real Safari, in a background window
 node test/live.js --real-clicks        # also real clicks (after: claufari real-clicks on)
 ```

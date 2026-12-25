@@ -1,7 +1,9 @@
 # Security
 
 Claufari lets an AI model act in your real, signed-in Safari. This page says what stands
-between a web page (or a confused model) and your accounts, and what does not.
+between a web page (or a confused model) and your accounts, and what does not. It describes the
+full version, with the Safari extension. The quick start works differently in a few places:
+[the quick start](#the-quick-start).
 
 ## What is protected
 
@@ -94,6 +96,34 @@ between a web page (or a confused model) and your accounts, and what does not.
 - **After a real click**, a page has a genuine user gesture and may do what that allows:
   play sound, ask for a permission, a passkey or a payment sheet. Those wait for you. A file
   picker opened by script is stopped.
+
+## The quick start
+
+The quick start has no Safari extension. A program on your Mac steers Safari through macOS's own
+way for apps to control each other, which needs two permissions from you: macOS's "control
+Safari", and Safari's "Allow JavaScript from Apple Events".
+
+**The same as above:** the question before acting on a site, the never-list, Stop, hidden
+passwords and secrets, labelled page text, dialogs answered Cancel, the bridge on 127.0.0.1.
+Claude sees only tabs in windows Claufari opened; yours are never shared with it.
+
+**Weaker than the full version:**
+
+- **The two permissions are not only for Claufari.** Any app you allowed to control Safari can,
+  with that box ticked, run code in any tab, signed in as you. macOS gives the permission to the
+  program that starts Claufari: the Claude app, or your terminal. So a command Claude runs there
+  could reach your tabs without Claufari's question. Your client's own question before it runs
+  a command is what stands in between. Untick the box when you do not use the quick start.
+- **The page can notice and interfere.** Claufari's code runs in the page's own world, not in one
+  kept apart. A page can see it, change what it reports about that page, and fake a press of
+  Stop. It cannot reach other tabs, answer the site question, or resume after a Stop.
+- **Secrets in requests** are hidden in the page before Claude sees them, but the code that does
+  so is within the page's reach. It is the page's own data either way.
+- **Kept answers** ("Always") are in a file only your user can read, in Claufari's settings
+  folder, with the same keyed hash.
+
+The site question and the window after a Stop are windows of the Mac, not of a web page. No page
+and no tool of Claufari can press their buttons.
 
 ## Reporting a problem
 
