@@ -99,6 +99,7 @@ class Hub {
       });
       socket.on('data', (chunk) => {
         buffer += chunk;
+        if (!chunk.includes('\n')) return; // only a new piece can end a line: a big file is thousands of pieces
         let nl;
         while ((nl = buffer.indexOf('\n')) >= 0) {
           const line = buffer.slice(0, nl);
@@ -520,6 +521,7 @@ let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
   input += chunk;
+  if (!chunk.includes('\n')) return; // only a new piece can end a line
   let nl;
   while ((nl = input.indexOf('\n')) >= 0) {
     const line = input.slice(0, nl).trim();

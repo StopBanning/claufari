@@ -105,11 +105,11 @@ async function connectSession(h, clientId) {
   await hello;
   let next = 1;
   return {
-    async call(tool) {
+    async call(tool, args) {
       const id = next++;
       const began = Date.now();
       const answer = new Promise((resolve) => waiting.set(id, resolve));
-      socket.write(JSON.stringify({ type: 'call', id, tool, args: {}, waitMs: 3000, timeoutMs: 20000 }) + '\n');
+      socket.write(JSON.stringify({ type: 'call', id, tool, args: args || {}, waitMs: 3000, timeoutMs: 60000 }) + '\n');
       const msg = await answer;
       const text = msg.ok ? msg.result.content[0].text : (msg.error && (msg.error.code + ': ' + msg.error.message));
       return { ok: msg.ok, text, ms: Date.now() - began };
@@ -257,4 +257,18 @@ test('the bridge closes a copy that cannot prove it holds the secret, and sends 
   assert.match((await session.call('read_page')).text, /answered by the real extension/);
   session.close();
   await ok.close();
+});
+
+test('a 32 MB call from a session reaches the extension without a long wait', async (t) => {
+  // It arrives as one long line in many small pieces; the bridge once searched the whole line
+  // again for every piece.
+  const h = await makeHome();
+  const hub = await startHub(h);
+  t.after(async () => { await closeAll(); await stopHub(hub); fs.rmSync(h.home, { recursive: true, force: true }); });
+  await connectCopy(h, 'the copy', NAME_A);
+  const session = await connectSession(h, 'session-big');
+  const r = await session.call('file_upload', { data: 'x'.repeat(32 * 1024 * 1024) });
+  session.close();
+  assert.match(r.text, /answered by the copy/);
+  assert.ok(r.ms < 3000, `took ${r.ms} ms`);
 });

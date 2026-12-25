@@ -140,3 +140,63 @@ test('tabs_context is still asked again after the bridge drops it: a second call
     assert.ok(r && !r.isError, JSON.stringify(r));
   } finally { bridge.close(); }
 });
+
+// Big files cross the bridge as one long line that arrives in many small pieces. The reader once
+// searched the whole line again for every piece, so 48 MB took close to a minute.
+const BIG = 'x'.repeat(32 * 1024 * 1024);
+
+test('a 32 MB answer from the bridge comes through without a long wait', async () => {
+  const home = fs.mkdtempSync('/tmp/cis-srv-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: 1, token: 't', autoUpdate: false }), { mode: 0o600 });
+  const bridge = net.createServer((socket) => {
+    socket.on('error', () => {});
+    socket.on('data', (d) => {
+      for (const line of String(d).split('\n').filter(Boolean)) {
+        const msg = JSON.parse(line);
+        if (msg.type === 'hello') socket.write(JSON.stringify({ type: 'hello-ok' }) + '\n');
+        if (msg.type === 'call') socket.write(JSON.stringify({ type: 'result', id: msg.id, ok: true, result: { content: [{ type: 'text', text: 'big' }], ignored: BIG } }) + '\n');
+      }
+    });
+  });
+  await new Promise((resolve) => bridge.listen(path.join(home, 'hub.sock'), resolve));
+  try {
+    const began = Date.now();
+    const size = await answerSize(home, [{ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'read_page', arguments: { tabId: 1 } } }]);
+    const ms = Date.now() - began;
+    assert.ok(size > 0, 'no answer');
+    assert.ok(ms < 3000, `took ${ms} ms`);
+  } finally { bridge.close(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a 96 MB request to the server is read without a long wait', async () => {
+  const home = fs.mkdtempSync('/tmp/cis-srv-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: 1, token: 't', autoUpdate: false }), { mode: 0o600 });
+  try {
+    const began = Date.now();
+    const size = await answerSize(home, [{ jsonrpc: '2.0', id: 2, method: 'ping', params: { ignored: BIG + BIG + BIG } }]);
+    const ms = Date.now() - began;
+    assert.ok(size > 0, 'no answer');
+    assert.ok(ms < 3000, `took ${ms} ms`);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+// How many bytes the server had written by the end of its answer to request 2. It keeps the pieces
+// apart, so that this reader adds no time of its own.
+async function answerSize(home, requests) {
+  const proc = spawn(process.execPath, [SERVER], { env: { ...process.env, CIS_HOME: home, CIS_NO_LAUNCH: '1' }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const parts = [];
+  let size = 0;
+  const answer = new Promise((resolve) => proc.stdout.on('data', (d) => {
+    parts.push(d);
+    size += d.length;
+    if (d[d.length - 1] !== 10) return;
+    if (Buffer.concat(parts).toString().split('\n').some((l) => { try { return JSON.parse(l).id === 2; } catch (e) { return false; } })) resolve(size);
+  }));
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } } }) + '\n');
+  for (const r of requests) proc.stdin.write(JSON.stringify(r) + '\n');
+  let timer;
+  const got = await Promise.race([answer, new Promise((resolve) => { timer = setTimeout(() => resolve(0), 60000); })]);
+  clearTimeout(timer);
+  proc.kill();
+  return got;
+}

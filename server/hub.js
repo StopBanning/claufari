@@ -755,6 +755,7 @@ function onClientConnection(socket) {
   socket.setEncoding('utf8');
   socket.on('data', (chunk) => {
     buffer += chunk;
+    if (!chunk.includes('\n')) return; // only a new piece can end a line: a big file is thousands of pieces
     let nl;
     while ((nl = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, nl);
