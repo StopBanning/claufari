@@ -34,7 +34,7 @@ const WORDS = {
   'no-window': 'Safari did not open a new window. If "Prefer tabs when opening documents" is set to Always in System Settings > Desktop & Dock, choose another setting, then try again.',
   javascript: 'Safari does not let Claufari work in pages, so this could not be finished. Two boxes have to be ticked in Safari\'s settings (Command-comma): first Advanced > "Show features for web developers", then Developer > "Allow JavaScript from Apple Events". Safari then asks whether they are sure, and for their password or Touch ID. Tell the person, and try again when they say it is done.',
   picture: 'macOS gave no picture of Claude\'s window. If this is the first one: System Settings > Privacy & Security > Screen & System Audio Recording, turn on the app Claude runs in, and start that app again',
-  automation: 'macOS does not let Claude control Safari, so this could not be finished. Tell the person: System Settings > Privacy & Security > Automation, find the app Claude runs in, and turn on Safari under it. Then try again.',
+  automation: 'macOS does not let Claude control Safari, so this could not be finished. Tell the person: System Settings > Privacy & Security > Automation, find the app Claude runs in, click the small arrow beside it, and turn on Safari. Then try again.',
   asking: 'Safari did not answer. The first time, macOS shows a small window that asks whether Claude may control Safari. Tell the person to press Allow there, then try again.',
 };
 // What the quick start cannot do is said in these words, whoever asks.
@@ -143,9 +143,12 @@ function createBrowser({ osa, storeFile, extension, stopEvery = 1000, restAfter 
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
-  // What is missing now: '' for nothing, null when there is no window of ours to try it in.
+  // What is missing now: '' for nothing, null when there is no window of ours to try it in. After
+  // a no to controlling Safari there never is one; asking again then shows the person nothing.
+  let denied = false;
   async function missing() {
     const [t] = tabs.values();
+    if (!t && denied) { try { await osa.ask('may', {}); denied = false; } catch (e) { return e.code === 'automation' ? e.code : null; } }
     if (!t) return null;
     try { await osa.ask('js', { w: t.w, pid, code: '"v"' }); return ''; } catch (e) { return e.code === 'javascript' || e.code === 'automation' ? e.code : null; }
   }
@@ -160,7 +163,7 @@ function createBrowser({ osa, storeFile, extension, stopEvery = 1000, restAfter 
 
   async function openTab(v) {
     let w;
-    try { w = await osa.ask('open', { token: crypto.randomBytes(12).toString('hex') }); pid = await osa.ask('pid', {}); } catch (e) { await refused(e); throw explain(e); }
+    try { w = await osa.ask('open', { token: crypto.randomBytes(12).toString('hex') }); pid = await osa.ask('pid', {}); denied = false; } catch (e) { denied = e.code === 'automation'; await refused(e); throw explain(e); }
     const t = blankTab(next++, v.id, w);
     tabs.set(t.id, t);
     v.tabs.push(t.id);

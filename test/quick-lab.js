@@ -24,6 +24,7 @@ function fakeSafari() {
   const may = { not: '' };
   const ops = {
     pid: () => 77,
+    may: () => null,
     open: ({ token }) => { const w = next++; wins.set(w, { tabs: [{ url: 'about:blank#' + token, doc: 'd0' }], bounds: { x: 0, y: 0, width: 1000, height: 800 } }); return w; },
     go: ({ w, url }) => { const t = one(w); t.url = url; t.href = url; t.doc = 'd' + next++; return null; },
     look: ({ w }) => { const t = one(w); const href = t.href || t.url; return { url: t.url, page: /^https?:/.test(t.url) ? (t.stop ? ((t.stop = false), '!') : '') + `complete\n${t.doc}\n${href}\nA title` : null }; },

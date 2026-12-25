@@ -952,6 +952,9 @@ test('when macOS does not let Claude control Safari, that is what is said', asyn
   assert.match(r.text, /Privacy & Security > Automation/);
   assert.ok(r.ms < 3000);
   assert.deepStrictEqual(h.panel.asked(), [], 'the two boxes would not help');
+  assert.match(await askServer(h), /NOT READY: macOS does not let Claude control Safari/);
+  h.safari.may.not = '';
+  assert.doesNotMatch(await askServer(h), /NOT READY/, 'allowed since, and nothing had to be tried first');
   s.end();
   await h.end();
 });

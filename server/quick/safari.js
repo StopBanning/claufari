@@ -38,6 +38,8 @@ function own(m) {
 
 const ops = {
   pid() { return safariPid(); },
+  // Whether macOS lets us at all; it does not start Safari for that.
+  may() { if (safariPid()) void Application('Safari').windows.length; return null; },
   // A new window on a blank page whose address holds a token only this request knows. The window
   // is found by that, never as "the newest one".
   open(m) {
