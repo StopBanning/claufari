@@ -16,7 +16,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
-const { isMainThread } = require('worker_threads');
+const { isMainThread, parentPort, Worker } = require('worker_threads');
 const ws = require('./lib/ws.js');
 const { VERSION, paths, ensureHome, readConfig, loadOrCreateConfig, hmac, safeEqual } = require('./lib/config.js');
 
@@ -120,6 +120,55 @@ function copiesChanged() {
   sendProfileInfo();
 }
 
+// ---------------------------------------------------------------- the quick engine
+//
+// With CIS_QUICK=1 (Claufari's desktop extension sets it) Safari can be driven without the Safari
+// extension: server/quick runs the same programs over Safari's remote control. To this bridge it
+// is one more copy, named "quick". Safari's own extension goes first wherever there is one.
+const QUICK = process.env.CIS_QUICK === '1';
+const QUICK_KEY = 'quick';
+const QUICK_ORIGIN = 'safari-web-extension://quick';
+let quick = null; // its thread
+
+function startQuick() {
+  if (quick) return;
+  const thread = new Worker(path.join(__dirname, 'quick', 'engine.js'), { stdout: true, stderr: true });
+  quick = thread;
+  thread.on('message', (m) => { if (m && m.type === 'log') log('quick engine', m.text); });
+  thread.on('error', (e) => log('quick engine failed', String(e && e.stack || e)));
+  thread.on('exit', () => { if (quick === thread) quick = null; log('quick engine stopped'); });
+  log('quick engine started');
+}
+
+// Resolves once it has closed Claude's windows (unless the person wants them kept) and ended, or
+// after ms.
+function stopQuick(ms) {
+  const thread = quick;
+  if (!thread) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { thread.terminate(); resolve(); }, ms);
+    thread.once('exit', () => { clearTimeout(timer); resolve(); });
+    thread.postMessage({ type: 'stop', keepWindows: !!(readConfig() || config).keepWindows });
+  });
+}
+
+// Safari's extension is here: the engine goes, but not in the middle of a call.
+function handOver() {
+  if (!quick || !liveCopies().some((c) => c.key !== QUICK_KEY)) return;
+  if (Array.from(pending.values()).some((p) => p.copy === QUICK_KEY)) return;
+  for (const [id, key] of homes) if (key === QUICK_KEY) homes.delete(id);
+  stopQuick(5000);
+}
+
+// Waits for a copy to work with; without one, starts the quick engine where that is allowed.
+async function copyReady(ms) {
+  if (!QUICK || extensionReady()) return waitUntil(extensionReady, ms);
+  // Where the extension has been used before, it gets a moment to connect.
+  if (!quick && Object.keys(profiles.numbers).length && await waitUntil(extensionReady, 3000)) return true;
+  startQuick();
+  return waitUntil(extensionReady, Math.max(ms, 8000));
+}
+
 // ---------------------------------------------------------------- choosing the profile
 //
 // Safari tells an extension nothing about its profile's name, so the person names each copy
@@ -219,7 +268,7 @@ const PROFILE_TOOLS = new Set(['list_connected_browsers', 'select_browser', 'swi
 
 async function profileTool(client, msg) {
   const done = (textOut, isError) => sendClient(client, { type: 'result', id: msg.id, ok: true, result: { content: [{ type: 'text', text: textOut }], isError: !!isError } });
-  if (!(await waitUntil(extensionReady, Math.min(Number(msg.waitMs) || 0, 30000)))) {
+  if (!(await copyReady(Math.min(Number(msg.waitMs) || 0, 30000)))) {
     sendClient(client, { type: 'result', id: msg.id, ok: false, error: { code: 'not-connected', message: 'The Safari extension is not connected to the bridge.' } });
     return;
   }
@@ -317,7 +366,7 @@ function onExtensionConnection(conn, req) {
       }
       authed = true;
       clearTimeout(authTimer);
-      key = copyName(msg.profile);
+      key = QUICK && origin === QUICK_ORIGIN ? QUICK_KEY : copyName(msg.profile);
       // This copy may have seen a Stop or Resume the bridge has not (the bridge restarted).
       const pressed = pressTime(msg.stoppedAt);
       const newerStop = pressed > stop.at;
@@ -339,6 +388,7 @@ function onExtensionConnection(conn, req) {
       for (const c of clients) sendTo(copies.get(key), { type: 'client-here', client: c.id, name: c.name, noRealClicks: !!c.noRealClicks });
       for (const id of lingering.keys()) sendTo(copies.get(key), { type: 'client-here', client: id });
       copiesChanged();
+      handOver();
       return;
     }
 
@@ -360,6 +410,7 @@ function onExtensionConnection(conn, req) {
       const notice = p.check ? null : updateNotice;
       if (!p.check) updateNotice = null;
       sendClient(p.client, { type: 'result', id: p.clientRequestId, ok: !!msg.ok, result: msg.result, error: msg.error, notice: notice || undefined });
+      handOver();
     } else if (msg.type === 'approval-ask') {
       // The extension wants the person asked about a site. Preferably in the app's floating
       // panel (visible on the display in use, above other apps); if that cannot be shown the
@@ -604,7 +655,7 @@ let idleTimer = null;
 function armIdleExit() {
   clearTimeout(idleTimer);
   if (clients.size === 0 && lingering.size === 0) {
-    idleTimer = setTimeout(() => { log('idle, exiting'); shutdown(0); }, IDLE_EXIT_MS);
+    idleTimer = setTimeout(() => { log('idle, exiting'); stopQuick(5000).then(() => shutdown(0)); }, IDLE_EXIT_MS);
     if (idleTimer.unref) idleTimer.unref();
   }
 }
@@ -622,6 +673,8 @@ function statusSnapshot(client) {
     hubVersion: VERSION,
     port: config.port,
     extensionConnected: live.length > 0,
+    // No Safari extension: the quick engine does the work.
+    quick: live.length > 0 && live.every((c) => c.key === QUICK_KEY),
     extension: shown ? { ...shown.info, origin: shown.origin.replace(/\/\/.*/, '://…'), connectedForMs: Date.now() - shown.since } : null,
     // How many Safari profiles have Claufari turned on and connected right now, by name.
     profiles: live.length,
@@ -653,7 +706,7 @@ async function onClientMessage(client, msg) {
     return;
   }
   if (msg.type === 'status') {
-    if (msg.waitMs) await waitUntil(extensionReady, Math.min(Number(msg.waitMs) || 0, 30000));
+    if (msg.waitMs) await copyReady(Math.min(Number(msg.waitMs) || 0, 30000));
     const snapshot = statusSnapshot(client);
     if (msg.probe && snapshot.extensionConnected) {
       const home = homes.get(client.id);
@@ -671,11 +724,12 @@ async function onClientMessage(client, msg) {
     const answer = (error) => sendClient(client, { type: 'result', id: msg.id, ok: false, error });
     const notConnected = () => answer({ code: 'not-connected', message: 'The Safari extension is not connected to the bridge.' });
     let key = homes.get(client.id);
-    if (key === 'legacy' && !isLive(key)) {
+    if ((key === 'legacy' || key === QUICK_KEY) && !isLive(key)) {
       // A copy from before profiles had names (0.5) comes back under its new name once Safari
       // loads the update. That is the same profile, not another one, so the session follows it
-      // without waiting for a copy that will not return and without being told it moved.
-      if (!(await waitUntil(extensionReady, waitMs))) { notConnected(); return; }
+      // without waiting for a copy that will not return and without being told it moved. The
+      // same goes for the quick engine, which is started again if there is still no extension.
+      if (!(await copyReady(waitMs))) { notConnected(); return; }
       if (!isLive(key)) { key = startingCopy(client.id).key; setHome(client.id, key); }
     } else if (key && !isLive(key)) {
       // This session's copy is away; Safari reloading the extension takes a few seconds. When
@@ -690,7 +744,7 @@ async function onClientMessage(client, msg) {
         return;
       }
     } else if (!key) {
-      if (!(await waitUntil(extensionReady, waitMs))) { notConnected(); return; }
+      if (!(await copyReady(waitMs))) { notConnected(); return; }
       // A session the bridge does not know yet works in the copy whose record says it has a
       // window there (the bridge restarted under it), otherwise in the profile the person
       // marked "Claude starts here", otherwise in the lowest-numbered one ("Profile 1").
@@ -940,6 +994,17 @@ function start() {
       });
     });
   });
+}
+
+// The bridge runs inside a session that is ending. If that was the only one, Claude's windows go
+// too; otherwise another session starts the next bridge, which finds them again.
+if (parentPort) {
+  parentPort.on('message', async (msg) => {
+    if (!msg || msg.type !== 'leaving') return;
+    if (owner && !Array.from(clients).some((c) => c.id !== msg.clientId) && !lingering.size) await stopQuick(1200);
+    shutdown(0);
+  });
+  parentPort.unref();
 }
 
 process.on('SIGTERM', () => shutdown(0));

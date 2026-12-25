@@ -704,7 +704,7 @@
       const entry = framesOf(tabId).byToken.get(m[1]);
       const indent = (/^ */.exec(line) || [''])[0];
       if (!entry || entry.frameId == null || depth > 3) {
-        out.push(line.replace(m[0], 'cross-origin (Safari does not let the extension into this frame)'));
+        out.push(line.replace(m[0], `cross-origin (${B.notHere || 'Safari does not let the extension into this frame'})`));
         continue;
       }
       out.push(line.replace(' ' + m[0], '').replace(m[0], ''));
@@ -2880,6 +2880,7 @@
   const OPEN_KEY = 'cisOpen';
   const RESTORE_GRACE_MS = 45000;
   let openReady = false;
+  let restored = null; // settles once the windows from before a reload have been looked for
   let openTimer = null;
 
   function touchOpen() {
@@ -2928,16 +2929,22 @@
     try {
       const data = JSON.parse(doc);
       const records = data && data.v === 2 && Array.isArray(data.clients) ? data.clients : [];
-      const wins = records.length ? await B.windows.getAll({ populate: true }) : [];
+      const wins = records.length || B.notHere ? await B.windows.getAll({ populate: true }) : [];
       const urlsOf = (w) => (w.tabs || []).slice().sort((x, y) => x.index - y.index);
       const claimed = new Set();
       const taken = (w) => claimed.has(w.id) || Array.from(state.clients.values()).some((c) => c.windowId === w.id);
+      // One the quick start opened that is in no session's record would stay for ever.
+      const left = () => { if (!settings.keepWindows) for (const w of wins) if (w.kept && !taken(w)) B.windows.remove(w.id).catch(() => { /* closed already */ }); };
+      if (wins.some((w) => w.kept)) setTimeout(left, RESTORE_GRACE_MS);
       for (const rec of records) {
         seen.recorded++;
         if (!Array.isArray(rec.urls) || !rec.urls.length || !Array.isArray(rec.mine) || !Array.isArray(rec.shape)) continue;
         const fits = wins.filter((w) => {
           if (taken(w)) return false;
           const tabs = urlsOf(w);
+          // The quick start (server/quick) opened its windows itself and knows them by number
+          // again (`kept`), so there the number decides. Safari's own mean nothing after a reload.
+          if (w.kept) return Array.isArray(rec.ids) && tabs.some((t) => rec.ids.includes(t.id));
           if (tabs.length !== rec.urls.length || tabs.some((t, i) => (t.url || '') !== rec.urls[i])) return false;
           return [w.left, w.top, w.width, w.height].every((v, i) => Math.abs(Number(v) - Number(rec.shape[i])) <= 2);
         });
@@ -2950,10 +2957,11 @@
         const client = clientFor(String(rec.id), rec.name);
         if (!known) client.attached = false;
         if (client.windowId == null) client.windowId = win.id;
-        for (const i of rec.mine) {
+        for (const i of win.kept ? tabs.keys() : rec.mine) {
           const tab = tabs[i];
           if (!tab) continue;
-          const olds = [Array.isArray(rec.ids) ? rec.ids[i] : null].concat(Array.isArray(rec.aliases) && Array.isArray(rec.aliases[i]) ? rec.aliases[i] : []);
+          const at = win.kept ? rec.ids.indexOf(tab.id) : i; // its place in the record
+          const olds = [Array.isArray(rec.ids) ? rec.ids[at] : null].concat(Array.isArray(rec.aliases) && Array.isArray(rec.aliases[at]) ? rec.aliases[at] : []);
           for (const old of olds) if (Number.isInteger(old) && old !== tab.id) replacedBy.set(old, tab.id);
           adopt(client, tab.id);
         }
@@ -3147,6 +3155,10 @@
       try { msg = JSON.parse(event.data); } catch (e) { return; }
       bridge.heard = Date.now();
       if (msg.type === 'challenge') {
+        // Calls start coming in right after this. First find the windows open from before a
+        // reload, or a session's first call would hear that it has no tabs. Not for ever: when
+        // Safari hangs, the bridge has to be able to ask about that.
+        await Promise.race([restored, sleep(2000)]);
         ws.send(JSON.stringify({
           type: 'hello', proof: await hmac(CFG.token, 'ext|' + msg.nonce), nonce, version: MANIFEST.version, userAgent: navigator.userAgent, browser: 'Safari',
           profile: await profileName, stopped: state.paused, stoppedAt: state.pausedAt, heartbeat: true, probe: true,
@@ -3423,6 +3435,6 @@
   };
 
   updateBadge();
-  restoreOpen();
+  restored = restoreOpen();
   connect();
 })();
