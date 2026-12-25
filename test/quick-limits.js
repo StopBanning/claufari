@@ -6,17 +6,23 @@
 const LATER = 'not built yet'; // these go as the parts are built
 const FRAMES = 'Safari gives no way into frames from other sites';
 const EARLY = 'nothing can run ahead of a page\'s own first scripts';
+const BUTTON = 'there is no toolbar button; the window after a Stop can take kept answers back';
 const OWN = 'it works only in windows it opened, so nothing is shared with it and it needs no never-list for early scripts';
 
 module.exports = {
   'batch, resize, sessions': {
     'the test browser\'s windows have one size; checked in real Safari': ['resize_window', 'screenshots follow the new size'],
   },
-  'site permissions': { [LATER]: ['*'] },
+  'site permissions': {
+    [BUTTON]: [
+      'the popup lists the site that was always allowed', 'a real click reaches Remove', 'after a real click on Remove the site is read-only again',
+      'a scripted click cannot switch "Allow everything" on', 'a real click switches "Allow everything" on',
+      'with "Allow everything" on, a site nobody allowed can be acted on', 'a real click on its words reaches the switch',
+    ],
+  },
   'the approval panel and the visible pointer': { [LATER]: ['the popup offers all six pointer styles', 'a real click reaches a pointer style', 'a real click on a style changes the pointer'] },
   'nothing is left behind': { [LATER]: ['an approval window closes when the session that asked has gone', 'the popup offers "Close everything Claude has open"', 'nothing is left behind: no exception'] },
   'extension reload': { 'there is no extension to reload': ['the harness reloaded the extension'] },
-  'stop button': { [LATER]: ['*'] },
   'Safari profiles': { 'there is one copy of it, whatever profiles Safari has': ['*'] },
   'waiting and change reports': { [FRAMES]: ['wait_for sees text inside a frame from another site'] },
   'emulate media': { [EARLY]: ['... tells the page\'s own listeners it changed'] },

@@ -90,6 +90,7 @@ const homes = new Map(); // Claude session id -> copy name
 const HOME_WAIT_MS = 10000;
 // Stop and Resume apply to every copy. The newest press wins, whichever profile it was in.
 let stop = { on: false, at: 0 };
+const STOP_FILE = path.join(P.home, 'quick-stop.json');
 let nextRequest = 1;
 const pending = new Map(); // hub request id -> { client, clientRequestId, timer, copy }
 const copyWaiters = new Set();
@@ -132,6 +133,7 @@ let quick = null; // its thread
 
 function startQuick() {
   if (quick) return;
+  if (!stop.on) { try { const kept = JSON.parse(fs.readFileSync(STOP_FILE, 'utf8')); if (kept.on === true && pressTime(kept.at) > stop.at) stop = { on: true, at: pressTime(kept.at) }; } catch (e) { /* none kept */ } }
   const thread = new Worker(path.join(__dirname, 'quick', 'engine.js'), { stdout: true, stderr: true });
   quick = thread;
   thread.on('message', (m) => { if (m && m.type === 'log') log('quick engine', m.text); });
@@ -384,6 +386,7 @@ function onExtensionConnection(conn, req) {
       copies.set(key, { key, conn, origin, since: Date.now(), info, heard: Date.now(), pings: msg.heartbeat === true, probe: msg.probe === true });
       log('extension connected', Object.assign({ profile: key.slice(0, 6), profiles: liveCopies().length }, info));
       if (newerStop) sendAll({ type: 'stop', stop }, conn);
+      if (newerStop && QUICK) stopChanged(false);
       // Every copy hears about every session, so each can tidy up when one ends.
       for (const c of clients) sendTo(copies.get(key), { type: 'client-here', client: c.id, name: c.name, noRealClicks: !!c.noRealClicks });
       for (const id of lingering.keys()) sendTo(copies.get(key), { type: 'client-here', client: id });
@@ -416,10 +419,10 @@ function onExtensionConnection(conn, req) {
       // panel (visible on the display in use, above other apps); if that cannot be shown the
       // extension falls back to a window in Safari.
       const said = (body) => { try { conn.send(JSON.stringify(Object.assign({ id: msg.id }, body))); } catch (e) { /* gone */ } };
-      const command = promptCommand();
-      if (!command) { said({ type: 'approval-shown', ok: false }); return; }
+      const command = promptCommand(key);
+      if (!command.length) { said({ type: 'approval-shown', ok: false }); return; }
       let child;
-      try { child = spawn(command, ['--approve', String(msg.host || '').slice(0, 200)], { stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { said({ type: 'approval-shown', ok: false }); return; }
+      try { child = spawn(command[0], [...command.slice(1), '--approve', String(msg.host || '').slice(0, 200)], { stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { said({ type: 'approval-shown', ok: false }); return; }
       let output = '';
       let announced = false;
       child.stdout.setEncoding('utf8');
@@ -449,7 +452,10 @@ function onExtensionConnection(conn, req) {
         stop = { on: !!msg.on, at };
         log(stop.on ? 'stopped by the person' : 'resumed by the person', { profiles: liveCopies().length });
         sendAll({ type: 'stop', stop }, conn);
+        if (QUICK) stopChanged(key === QUICK_KEY);
       }
+    } else if (msg.type === 'stop-ask') {
+      if (key === QUICK_KEY && stop.on) askToGoOn();
     } else if (msg.type === 'profile-label') {
       // The person named this profile from its toolbar button.
       const label = cleanLabel(msg.label);
@@ -529,17 +535,53 @@ function sendAll(msg, exceptConn) {
 
 const prompts = new Map(); // ask id -> the process showing the panel
 
-function promptCommand() {
+// The program to run for it, as a list; empty when there is none. The quick start has no extension
+// that could show a window in Safari, and may have no app: it brings a window of its own.
+const PANEL = ['/usr/bin/osascript', '-l', 'JavaScript', path.join(__dirname, 'quick', 'panel.js')];
+function promptCommand(key) {
   const fresh = readConfig() || config;
-  if (fresh.approvalPrompt === 'safari') return '';
-  if (typeof fresh.promptCommandForTests === 'string' && fresh.promptCommandForTests) return fresh.promptCommandForTests;
+  if (fresh.approvalPrompt === 'safari' && key !== QUICK_KEY) return [];
+  if (typeof fresh.promptCommandForTests === 'string' && fresh.promptCommandForTests) return [fresh.promptCommandForTests];
+  if (key === QUICK_KEY) return PANEL;
   const inside = path.resolve(__dirname, '..', '..', '..');
   const apps = [inside.endsWith('.app') ? inside : '', process.env.CIS_APP || path.join(os.homedir(), 'Applications', 'Claufari.app')];
   for (const app of apps) {
     const binary = app && path.join(app, 'Contents', 'MacOS', 'Claufari');
-    if (binary && fs.existsSync(binary)) return binary;
+    if (binary && fs.existsSync(binary)) return [binary];
   }
-  return '';
+  return [];
+}
+
+// Stop in the quick start. There is no toolbar button to resume from, so a window asks: once by
+// itself, and again when safari_status is called. Only the person can answer it. A Stop is kept in
+// a file, because the engine ends with this bridge, and a new one must not start as if nothing
+// had happened.
+let goOn = null; // the process showing that window
+
+function stopChanged(ask) {
+  try { if (stop.on) fs.writeFileSync(STOP_FILE, JSON.stringify(stop), { mode: 0o600 }); else fs.rmSync(STOP_FILE, { force: true }); } catch (e) { log('could not keep the Stop', String(e)); }
+  if (stop.on && ask) askToGoOn();
+  if (!stop.on && goOn) goOn.kill(); // resumed another way
+}
+
+function askToGoOn() {
+  if (goOn) return;
+  const [command, ...args] = promptCommand(QUICK_KEY);
+  let output = '';
+  const child = spawn(command, [...args, '--stopped'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  goOn = child;
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (d) => { output += d; });
+  child.on('error', (e) => { goOn = null; log('the window for a Stop could not be shown', String(e)); });
+  child.on('exit', () => {
+    goOn = null;
+    const word = output.trim().split('\n').pop();
+    if (!stop.on || !['resume', 'resume-ask'].includes(word)) return;
+    stop = { on: false, at: Math.max(Date.now(), stop.at + 1) };
+    log('resumed by the person');
+    sendAll({ type: 'stop', stop: { ...stop, askAgain: word === 'resume-ask' } });
+    stopChanged();
+  });
 }
 
 // ---------------------------------------------------------------- the Accessibility helper
