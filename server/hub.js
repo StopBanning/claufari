@@ -164,8 +164,9 @@ function missing() {
 }
 
 // `tab` is where it was refused (null: a window could not be opened): only calls about that tab end,
-// and those that work in a page without naming one (with one tab open there is no need to).
-const about = (p, tab) => tab == null || (p.tabId == null ? !NO_PAGE.test(p.tool) : Number(p.tabId) === tab);
+// and those that work in a page without naming one (with one tab open there is no need to). Closing
+// a tab goes on: that needs nothing from its page.
+const about = (p, tab) => tab == null || (!NO_PAGE.test(p.tool) && (p.tabId == null || Number(p.tabId) === tab));
 const NO_PAGE = /^(tabs_|safari_status$|select_browser$|switch_browser$|list_connected_browsers$)/;
 function refused({ what, text, tab }) {
   const chats = Array.from(pending.values()).filter((p) => p.copy === QUICK_KEY && about(p, tab)).map((p) => p.client);

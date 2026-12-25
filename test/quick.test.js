@@ -877,6 +877,9 @@ test('without the two boxes a call that names no tab hears it too, and keeps its
   await s.call('read_page', { tabId });
   await sleep(500);
   assert.match((await s.call('tabs_context', {})).text, new RegExp(String(tabId)), 'the tab is still the chat\'s');
+  const closed = await s.call('tabs_close', { tabId });
+  assert.match(closed.text, /^Closed tab/, 'closing needs nothing from the page');
+  assert.doesNotMatch((await s.call('tabs_context', {})).text, new RegExp(String(tabId)));
   s.end();
   await h.end();
 });
