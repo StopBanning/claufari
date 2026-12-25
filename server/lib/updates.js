@@ -108,6 +108,17 @@ async function moveTo(src, tag) {
   return { from };
 }
 
+// The newest published release, for a copy that has no source folder and does not update itself
+// (the quick start). '' when it cannot be reached or does not look like a version.
+async function latestRelease() {
+  try {
+    const url = process.env.CIS_RELEASE_URL || 'https://api.github.com/repos/StopBanning/claufari/releases/latest';
+    const res = await fetch(url, { headers: { 'user-agent': 'claufari', accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(10000) });
+    const tag = (await res.json()).tag_name;
+    return typeof tag === 'string' && /^v\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(tag) ? tag : '';
+  } catch (e) { return ''; }
+}
+
 const stateFile = () => path.join(paths().home, 'update.json');
 function readState() {
   try { return JSON.parse(fs.readFileSync(stateFile(), 'utf8')) || {}; } catch (e) { return {}; }
@@ -120,4 +131,4 @@ function writeState(patch) {
   return next;
 }
 
-module.exports = { NO_TOOLS, toolsReady, UNSIGNED, signedWithCertificate, appPath, installedVersion, newestRelease, releaseTags, folderState, moveTo, readState, writeState, git };
+module.exports = { NO_TOOLS, toolsReady, UNSIGNED, signedWithCertificate, appPath, installedVersion, newestRelease, latestRelease, releaseTags, folderState, moveTo, readState, writeState, git };

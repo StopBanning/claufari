@@ -83,6 +83,8 @@ async function diagnoseQuick(add) {
   add(true, 'The quick start is running (Claufari without Safari\'s extension)');
   const not = /NOT READY: (.*)/.exec(text);
   if (not) add(false, 'Safari or the Mac does not allow Claufari to work yet', not[1]);
+  const newer = /A newer Claufari \((.*?)\)/.exec(text);
+  if (newer) add('warn', `A newer Claufari (${newer[1]}) is out`, 'Get it from https://github.com/StopBanning/claufari/releases/latest and open it.');
   if (/STOPPED/.test(text)) add('warn', 'Claude is stopped: someone pressed Stop', 'The small window on this Mac lets Claude go on.');
 }
 

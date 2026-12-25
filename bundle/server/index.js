@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 'use strict';
-// Claufari for the Claude desktop app: the doorway, not the house.
+// Claufari for the Claude desktop app.
 //
-// This bundle holds no browser tools of its own. It starts the MCP server of the Claufari
-// app installed on this Mac, so the Claude app, Claude Code and the `claufari` command all
-// run the same version, and updating Claufari updates all three. When Claufari is not
-// installed yet, it answers with one tool that says how to install it.
+// Where the Claufari app is installed on this Mac, this starts the app's MCP server, so the
+// Claude app, Claude Code and the `claufari` command all run the same version, and updating
+// Claufari updates all three. Without the app it starts the copy in this bundle, which drives
+// Safari without an extension (the quick start). On a Node too old for that, it answers with one
+// tool that says what is missing.
 
 const fs = require('fs');
 const os = require('os');
@@ -19,15 +20,18 @@ function installedServer() {
 }
 
 const server = installedServer();
+const own = path.join(__dirname, '..', 'claufari', 'server', 'mcp-server.js');
 if (server) {
   require(server);
+} else if (typeof WebSocket === 'function') {
+  process.env.CIS_QUICK = '1';
+  require(own);
 } else {
   const help = () => (installedServer()
     ? 'Claufari is installed now. Switch this extension off and on again in Claude (Settings > Extensions), or restart Claude, and the Safari tools appear.'
     : [
-      'Claufari is not installed on this Mac yet, so there are no Safari tools.',
-      'This extension only connects Claude to the Claufari app, which holds the Safari extension.',
-      'To install it, paste this line into Terminal and answer its few questions:',
+      `Claufari needs Node 22 or newer to work by itself, and Claude runs it with Node ${process.versions.node}, so there are no Safari tools.`,
+      'Updating Claude usually brings a newer one. Or install the full version of Claufari: paste this line into Terminal and answer its few questions:',
       '',
       '  ' + INSTALL,
       '',
@@ -44,7 +48,7 @@ if (server) {
           protocolVersion: (msg.params && msg.params.protocolVersion) || '2025-06-18',
           capabilities: { tools: {} },
           serverInfo: { name: 'claufari', version: '0' },
-          instructions: 'Claufari is not installed yet. Call safari_status and tell the person what it says.',
+          instructions: 'Claufari cannot start yet. Call safari_status and tell the person what it says.',
         });
       case 'ping':
         return reply({});
