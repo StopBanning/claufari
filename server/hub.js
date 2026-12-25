@@ -16,6 +16,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
+const { isMainThread } = require('worker_threads');
 const ws = require('./lib/ws.js');
 const { VERSION, paths, ensureHome, readConfig, loadOrCreateConfig, hmac, safeEqual } = require('./lib/config.js');
 
@@ -835,6 +836,9 @@ function updateLockHeld() {
 
 async function maybeUpdate() {
   if (updateBusy || !owner) return;
+  // Inside a session's own process there is no Node to start the updater with, and the
+  // installer could not stop this bridge without stopping that session.
+  if (!isMainThread) return;
   updateBusy = true;
   try {
     const U = require('./lib/updates.js');
