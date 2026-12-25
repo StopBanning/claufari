@@ -31,7 +31,10 @@ Run these and read the output:
 - **For Claude Code:** `curl -fsSL https://raw.githubusercontent.com/StopBanning/claufari/main/scripts/get.sh | bash -s -- quick`.
   It asks nothing, so you can run it for them after a yes. Then they start a new Claude session.
 - **The first use:** macOS asks whether Safari may be controlled, and a small window names two boxes to tick in Safari's
-  settings. Both are the user's to answer; never change them yourself.
+  settings. After the second one Safari asks whether they are sure, and for their password or Touch ID. All of these
+  are the user's to answer; never change them yourself.
+- **Pressed Don't Allow?** macOS does not ask again. System Settings > Privacy & Security > Automation: click the small
+  arrow beside the app Claude runs in, then turn on Safari.
 - **Say this before they tick the second box:** "Allow JavaScript from Apple Events" lets every app they have allowed to
   control Safari run code in their tabs, not only Claufari. The full version doesn't need it.
 - **Check:** `safari_status` says "Connected through the quick start". "NOT READY" names what is still missing.

@@ -17,7 +17,7 @@ without Terminal, Xcode, an Apple ID or a certificate, and without asking anyone
 1. Downloads `Claufari.mcpb` from the release page, opens it, and presses Install in Claude.
 2. Asks Claude for something in Safari.
 3. macOS asks whether Claude may control Safari. They press Allow.
-4. Claufari shows one small window and closes it by itself when both boxes are ticked:
+4. Claufari shows one small window, in the corner so that it does not cover Safari's settings, and closes it by itself when both boxes are ticked:
 
 ```
 +--------------------------------------------------+
@@ -27,6 +27,8 @@ without Terminal, Xcode, an Apple ID or a certificate, and without asking anyone
 |  [ ] Advanced > Show features for web developers |
 |  [ ] Developer > Allow JavaScript from           |
 |      Apple Events                                |
+|  Safari then asks whether you are sure, and for  |
+|  your password or Touch ID.                      |
 |                                                  |
 |  The second box also lets other apps you have    |
 |  allowed to control Safari run code in any tab   |
@@ -115,8 +117,11 @@ signed-in tabs without that question.
   turns that off.
 - **`get.sh`** asks which version to install only at a keyboard, and only where neither is there yet.
   `claufari setup` moves Claude Code from the quick start's copy to the app's.
-- **Not tested on a real Mac:** the two boxes unticked, "control Safari" refused, Screen Recording refused, a
-  Mac that never had Claufari. Each has a test with a stand-in.
+- **Tried on a Mac that never had Claufari** (a new macOS 27.3.1 in a virtual Mac, 25 Dec 2026): macOS's question
+  left open, refused and allowed later, the boxes unticked, Screen Recording refused. Not tried there: anything
+  after the second box, because Safari asks for the Mac's password first. That part was tried on a Mac in daily use.
+- **Nothing is asked of Safari that would be wrong later.** While a question of macOS or Safari is open, a request
+  waits and is carried out even after Claufari gave up on it. So a harmless one goes first, then the window.
 
 How it is tested: `test/quick*.test.js`, `test/bundle.test.js` and `test/get.test.js`; the whole harness with
 `QUICK=1`, where `test/quick-limits.js` lists what the quick start cannot do.

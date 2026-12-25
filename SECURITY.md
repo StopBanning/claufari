@@ -101,7 +101,8 @@ full version, with the Safari extension. The quick start works differently in a 
 
 The quick start has no Safari extension. A program on your Mac steers Safari through macOS's own
 way for apps to control each other, which needs two permissions from you: macOS's "control
-Safari", and Safari's "Allow JavaScript from Apple Events".
+Safari", and Safari's "Allow JavaScript from Apple Events". Safari asks for your password or
+Touch ID before it turns that one on.
 
 **The same as above:** the question before acting on a site, the never-list, Stop, hidden
 passwords and secrets, labelled page text, dialogs answered Cancel, the bridge on 127.0.0.1.

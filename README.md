@@ -34,12 +34,17 @@ You need a Mac with Safari and the Claude app.
 3. macOS asks whether Claude may control Safari. Press Allow.
 4. A small window names two boxes to tick in Safari's settings (Command-comma):
    **Advanced > Show features for web developers**, then
-   **Developer > Allow JavaScript from Apple Events**. It closes by itself once both are ticked.
-   Then ask Claude again.
+   **Developer > Allow JavaScript from Apple Events**. After the second one Safari asks whether
+   you are sure, and for your password or Touch ID. The small window closes by itself once both
+   are ticked. Then ask Claude again.
 5. The first time Claude wants to click or type on a site, a small window asks you: Keep
    read-only, Once, or Always.
 
 The first screenshot also brings up the Mac's Screen Recording question. Nothing else needs it.
+
+Pressed Don't Allow or Deny by mistake? macOS does not ask a second time. The switches are in
+System Settings > Privacy & Security: **Automation** (click the small arrow beside the app Claude
+runs in, then turn on Safari) and **Screen & System Audio Recording**.
 
 **Know what the second box means.** "Allow JavaScript from Apple Events" is Safari's own switch,
 and it is not only for Claufari: any app you have allowed to control Safari can then run code in
