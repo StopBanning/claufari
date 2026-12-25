@@ -133,6 +133,7 @@ let quick = null; // its thread
 
 function startQuick() {
   if (quick) return;
+  lookForNewer().catch(() => {});
   if (!stop.on) { try { const kept = JSON.parse(fs.readFileSync(STOP_FILE, 'utf8')); if (kept.on === true && pressTime(kept.at) > stop.at) stop = { on: true, at: pressTime(kept.at) }; } catch (e) { /* none kept */ } }
   const thread = new Worker(path.join(__dirname, 'quick', 'engine.js'), { stdout: true, stderr: true });
   quick = thread;
@@ -794,7 +795,7 @@ async function onClientMessage(client, msg) {
       const copy = (home && copies.get(home)) || startingCopy(client.id);
       snapshot.tabsAnswer = await probeCopy(copy);
       if (snapshot.tabsAnswer === 'stuck') snapshot.stuckHelp = STUCK_TABS;
-      if (snapshot.quick) snapshot.missing = await missing();
+      if (snapshot.quick) { snapshot.missing = await missing(); snapshot.newer = newer; }
     }
     sendClient(client, { type: 'result', id: msg.id, ok: true, result: snapshot });
     return;
@@ -968,6 +969,20 @@ function updateLockHeld() {
     process.kill(held.pid, 0);
     return true;
   } catch (e) { return false; }
+}
+
+// The quick start does not update itself; safari_status names a newer release. Asked once a day.
+let newer = '';
+async function lookForNewer() {
+  const U = require('./lib/updates.js');
+  const known = U.readState();
+  if ((readConfig() || config).autoUpdate === false) return;
+  let tag = known.newest || '';
+  if (!known.newestAt || Date.now() - known.newestAt >= UPDATE_EVERY_MS) {
+    tag = await U.latestRelease();
+    U.writeState({ newest: tag, newestAt: Date.now() });
+  }
+  newer = (U.newestRelease([tag], VERSION) || '').replace(/^v/, '');
 }
 
 async function maybeUpdate() {

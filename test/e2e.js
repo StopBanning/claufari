@@ -2346,9 +2346,9 @@ class Rig {
       check('the one-line installer no longer downloads a shallow copy', fs.existsSync(path.join(got3, '.git')) && (await git(got3, 'rev-parse', '--is-shallow-repository')).text.trim() === 'false', (await git(got3, 'rev-parse', '--is-shallow-repository')).text);
 
       // The bundle for the Claude desktop app: a launcher that starts the installed app's
-      // server, or says how to install Claufari when it is not there.
-      const talk = (envFor, calls) => new Promise((resolve) => {
-        const proc = spawn(process.execPath, [path.join(ROOT, 'bundle', 'server', 'index.js')], { env: envFor, stdio: ['pipe', 'pipe', 'ignore'] });
+      // server, or its own copy (the quick start) when that is not there.
+      const talk = (envFor, calls, file = path.join(ROOT, 'bundle', 'server', 'index.js')) => new Promise((resolve) => {
+        const proc = spawn(process.execPath, [file], { env: envFor, stdio: ['pipe', 'pipe', 'ignore'] });
         const answers = {};
         let buffer = '';
         const finish = () => { clearTimeout(timer); try { proc.kill(); } catch (e) { /* gone */ } resolve(answers); };
@@ -2371,19 +2371,21 @@ class Rig {
       const hello = ['initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'bundle test', version: '1' } }];
       const nobody = path.join(lab, 'nobody');
       fs.mkdirSync(nobody);
-      const without = await talk({ PATH: process.env.PATH, HOME: nobody }, [hello, ['tools/list'], ['tools/call', { name: 'safari_status', arguments: {} }]]);
-      const withoutText = (((without[3] || {}).content || [])[0] || {}).text || '';
-      check('the Claude app bundle, without Claufari installed, offers one tool that says how to install it', !!without[1] && ((without[2] || {}).tools || []).length === 1 && (without[3] || {}).isError === true
-        && /not installed on this Mac yet/.test(withoutText) && /scripts\/get\.sh \| bash/.test(withoutText), JSON.stringify(without).slice(0, 600));
       const inst = path.join(lab, 'Inst', 'Claufari.app');
       fs.mkdirSync(path.join(inst, 'Contents', 'Resources'), { recursive: true });
       fs.symlinkSync(path.join(ROOT, 'server'), path.join(inst, 'Contents', 'Resources', 'server'));
       const withApp = await talk({ ...env, CIS_APP: inst }, [hello, ['tools/list'], ['tools/call', { name: 'safari_status', arguments: {} }]]);
       const withNames = ((withApp[2] || {}).tools || []).map((t) => t.name);
-      check('... and with Claufari installed, it is the same server: every tool, connected to Safari', withNames.length === require('../server/lib/tools.js').TOOLS.length && withNames.includes('navigate')
+      check('the Claude app bundle, with Claufari installed, is the same server: every tool, connected to Safari', withNames.length === require('../server/lib/tools.js').TOOLS.length && withNames.includes('navigate')
         && CONNECTED.test(JSON.stringify(withApp[3] || {})), JSON.stringify(withApp).slice(0, 600));
       const built = await run('/bin/bash', [path.join(ROOT, 'scripts', 'build-bundle.sh'), path.join(lab, 'out')]);
       const mcpb = path.join(lab, 'out', 'Claufari.mcpb');
+      // Unpacked where there is no Claufari at all, as the Claude app does it.
+      const alone = path.join(lab, 'alone');
+      await run('/usr/bin/unzip', ['-q', mcpb, '-d', alone]);
+      const byItself = await talk({ ...env, HOME: nobody, CIS_APP: path.join(lab, 'Nowhere.app') }, [hello, ['tools/list'], ['tools/call', { name: 'safari_status', arguments: {} }]], path.join(alone, 'server', 'index.js'));
+      check('the Claude app bundle works by itself where Claufari is not installed: every tool, connected to Safari', ((byItself[2] || {}).tools || []).length === require('../server/lib/tools.js').TOOLS.length
+        && CONNECTED.test(JSON.stringify(byItself[3] || {})), JSON.stringify(byItself).slice(0, 600));
       const listing = await run('/usr/bin/unzip', ['-Z1', mcpb]);
       const shown = await run('/usr/bin/unzip', ['-p', mcpb, 'manifest.json']);
       let made = {};
