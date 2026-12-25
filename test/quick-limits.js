@@ -22,6 +22,7 @@ module.exports = {
   },
   'the approval panel and the visible pointer': { [LATER]: ['the popup offers all six pointer styles', 'a real click reaches a pointer style', 'a real click on a style changes the pointer'] },
   'nothing is left behind': { [LATER]: ['an approval window closes when the session that asked has gone', 'the popup offers "Close everything Claude has open"', 'nothing is left behind: no exception'] },
+  'command line': { 'it does not update itself; it names a newer release': ['doctor reports updating by itself: on and when it last checked, a failed update, or off'] },
   'extension reload': { 'there is no extension to reload': ['the harness reloaded the extension'] },
   'Safari profiles': { 'there is one copy of it, whatever profiles Safari has': ['*'] },
   'waiting and change reports': { [FRAMES]: ['wait_for sees text inside a frame from another site'] },

@@ -411,6 +411,10 @@ const hmac = (token, message) => crypto.createHmac('sha256', token).update(messa
 const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 async function until(fn, ms = 8000) { for (const end = Date.now() + ms; Date.now() < end; await sleep(25)) { const v = await fn(); if (v) return v; } return null; }
 
+// Those a failed test left behind are ended too, so nothing runs on after the tests.
+const labs = new Set();
+test.after(async () => { for (const h of labs) await h.end(); });
+
 async function lab(extra) {
   const home = fs.mkdtempSync('/tmp/cis-q-');
   const h = { home, port: await freePort(), token: crypto.randomBytes(32).toString('hex'), safari: fakeSafari() };
@@ -419,7 +423,8 @@ async function lab(extra) {
   h.env = { ...process.env, CIS_HOME: home, CIS_NO_LAUNCH: '1', CIS_QUICK: '1', CIS_QUICK_OSA: JSON.stringify(OSA), CIS_QUICK_SOCK: path.join(home, 'osa.sock'), ...extra };
   h.log = () => { try { return fs.readFileSync(path.join(home, 'hub.log'), 'utf8'); } catch (e) { return ''; } };
   h.hub = () => { h.proc = spawn(process.execPath, [HUB], { env: h.env, stdio: 'ignore' }); return until(() => fs.existsSync(path.join(home, 'hub.pid'))); };
-  h.end = async () => { if (h.proc) h.proc.kill('SIGTERM'); await sleep(100); served.close(); fs.rmSync(home, { recursive: true, force: true }); };
+  labs.add(h);
+  h.end = async () => { labs.delete(h); if (h.proc) h.proc.kill('SIGTERM'); await sleep(100); served.close(); fs.rmSync(home, { recursive: true, force: true }); };
   return h;
 }
 
@@ -451,7 +456,7 @@ async function extension(h, more) {
   return ws;
 }
 
-const textOf = (r) => (r.result && r.result.content ? r.result.content.map((c) => c.text).join('') : JSON.stringify(r));
+const textOf = (r) => (r.result && r.result.content ? r.result.content.map((c) => c.text).join('') : r.error ? r.error.message : JSON.stringify(r));
 
 test('without the extension, a call starts the engine and is answered', async () => {
   const h = await lab();
@@ -796,5 +801,115 @@ test('saved answers survive a restart, and one changed by hand does not count', 
   fs.writeFileSync(file, before.replaceAll('a.test', 'b.test'));
   await h.hub();
   assert.match(await visit('three', 'https://b.test/'), /read-only/);
+  await h.end();
+});
+
+// ---- what Safari or the Mac does not allow yet
+
+// safari_status as a Claude session gets it, through the server itself.
+function askServer(h) {
+  return new Promise((resolve) => {
+    const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'mcp-server.js')], { env: h.env, stdio: ['pipe', 'pipe', 'ignore'] });
+    let buf = '';
+    const send = (m) => proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (d) => {
+      buf += d;
+      for (let i; (i = buf.indexOf('\n')) >= 0;) {
+        const m = JSON.parse(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+        if (m.id === 1) send({ id: 2, method: 'tools/call', params: { name: 'safari_status', arguments: {} } });
+        if (m.id === 2) { proc.kill(); resolve(m.result.content.map((c) => c.text).join('\n')); }
+      }
+    });
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
+  });
+}
+const aTab = async (s) => JSON.parse((await s.call('tabs_context', { createIfEmpty: true })).text).tabs[0].tabId;
+async function timed(p) { const t = Date.now(); const r = await p; return { ...r, ms: Date.now() - t }; }
+
+test('without the two boxes a call fails at once and says which; a window shows them and goes by itself', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  h.safari.may.not = 'javascript';
+  const s = await talk(h, 'boxes');
+  const tabId = await aTab(s);
+  const r = await timed(s.call('navigate', { tabId, url: 'https://a.test/' }));
+  assert.match(r.text, /Advanced > "Show features for web developers".*Developer > "Allow JavaScript from Apple Events"/s);
+  assert.match(r.text, /small window/);
+  assert.ok(r.ms < 3000, `${r.ms} ms`);
+  assert.ok(await until(() => h.panel.asked().includes('--boxes')));
+  assert.match(await askServer(h), /quick start.*NOT READY: two boxes/s);
+  assert.strictEqual(h.panel.asked().length, 1, 'one window, not two');
+  await sleep(1300);
+  assert.ok(h.panel.open(), 'it stays while a box is missing');
+  h.safari.may.not = '';
+  assert.ok(await until(() => !h.panel.open(), 2000), 'gone within two seconds');
+  assert.match((await s.call('navigate', { tabId, url: 'https://a.test/' })).text, /a\.test/);
+  const status = await askServer(h);
+  assert.match(status, /quick start/i);
+  assert.doesNotMatch(status, /two boxes|toolbar|Extension 0/i);
+  s.end();
+  await h.end();
+});
+
+test('"Not now" keeps the window away for that chat, not for the next one', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  h.safari.may.not = 'javascript';
+  const s = await talk(h, 'one');
+  const tabId = await aTab(s);
+  await s.call('navigate', { tabId, url: 'https://a.test/' });
+  assert.ok(await until(() => h.panel.open()));
+  h.panel.reply('not-now');
+  assert.ok(await until(() => !h.panel.open()));
+  await sleep(200);
+  const r = await s.call('navigate', { tabId, url: 'https://a.test/2' });
+  assert.match(r.text, /Allow JavaScript from Apple Events/);
+  assert.doesNotMatch(r.text, /small window/);
+  await sleep(300);
+  assert.strictEqual(h.panel.asked().length, 1);
+  const other = await talk(h, 'two');
+  await other.call('navigate', { tabId: await aTab(other), url: 'https://a.test/' });
+  assert.ok(await until(() => h.panel.asked().length === 2));
+  s.end(); other.end();
+  await h.end();
+});
+
+test('a box unticked halfway ends the running call within three seconds', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  const s = await talk(h, 'half');
+  const tabId = await aTab(s);
+  await s.call('navigate', { tabId, url: 'https://a.test/' });
+  const waiting = timed(s.call('wait_for', { tabId, text: 'never there', timeout: 20 }));
+  await sleep(500);
+  h.safari.may.not = 'javascript';
+  const r = await waiting;
+  assert.match(r.text, /Allow JavaScript from Apple Events/);
+  assert.ok(r.ms < 3500, `${r.ms} ms`);
+  s.end();
+  await h.end();
+});
+
+test('while macOS still asks whether Claude may control Safari, the answer says so', async () => {
+  const osa = require('../server/quick/osa.js').startOsa(['/bin/sleep', '5'], 300);
+  await assert.rejects(osa.ask('open', { token: 'x' }), (e) => e.code === 'asking');
+  osa.stop();
+  const safari = fakeSafari();
+  safari.may.not = 'automation';
+  const told = [];
+  const b = make(safari, '', { onRefused: (what, text) => told.push([what, text]) });
+  await assert.rejects(openPage(b), /Automation/);
+  assert.strictEqual(told[0][0], 'automation');
+  b.stop();
+});
+
+test('when macOS does not let Claude control Safari, that is what is said', async () => {
+  const h = await askingLab();
+  h.safari.may.not = 'automation';
+  const s = await talk(h, 'mac');
+  const r = await timed(s.call('tabs_context', { createIfEmpty: true }));
+  assert.match(r.text, /Privacy & Security > Automation/);
+  assert.ok(r.ms < 3000);
+  assert.deepStrictEqual(h.panel.asked(), [], 'the two boxes would not help');
+  s.end();
   await h.end();
 });

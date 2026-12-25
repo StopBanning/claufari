@@ -384,6 +384,7 @@
 
   async function accessProblem(tabId, error) {
     if (error && error.code === 'stopped') return new ToolError(PAUSED_TEXT); // pressed just now
+    if (error && ['javascript', 'automation', 'asking'].includes(error.code)) return new ToolError(error.message); // the quick start says it all
     const tab = await tabOrNull(tabId);
     const url = (tab && tab.url) || '';
     if (!url || url === START_URL || url.startsWith(B.runtime.getURL(''))) {
@@ -2445,14 +2446,14 @@
         access = origins.some((o) => o === '<all_urls>' || o === '*://*/*') ? 'every website' : origins.length ? origins.slice(0, 12).join(', ') + (origins.length > 12 ? ', \u2026' : '') : 'no websites yet';
       } catch (e) { /* not reported */ }
       return done([
-        `Extension ${MANIFEST.version} in ${navigator.userAgent.replace(/^.*?\((.*?)\).*?(Version\/[\d.]+)?.*$/, (m, os, v) => (v ? v.replace('Version/', 'Safari ') + ', ' : '') + os)}.`,
-        `Website access granted in Safari: ${access}.`,
+        !B.notHere && `Extension ${MANIFEST.version} in ${navigator.userAgent.replace(/^.*?\((.*?)\).*?(Version\/[\d.]+)?.*$/, (m, os, v) => (v ? v.replace('Version/', 'Safari ') + ', ' : '') + os)}.`,
+        !B.notHere && `Website access granted in Safari: ${access}.`,
         state.paused ? `Claude is STOPPED: the person pressed Stop. They can resume from ${B.notHere ? 'a small window that has just been shown on their Mac' : 'the toolbar button'}.` : 'Not stopped.',
         perms.summary().allowAll
           ? 'Site permissions: the person switched on "Allow everything", so you may act on any site except those on their never-list.'
-          : 'Site permissions: you may read any site, but click, type, upload or run script only on sites the person allowed. The first such action on a new site asks them in Safari.',
+          : 'Site permissions: you may read any site, but click, type, upload or run script only on sites the person allowed. The first such action on a new site asks them' + (B.notHere ? '.' : ' in Safari.'),
         `Your tabs: ${tabs.length ? tabs.map((t) => `${t.tabId}${t.shared ? ' (shared)' : ''}`).join(', ') : 'none'}. Sessions attached: ${Array.from(state.clients.values()).filter((c) => c.attached).length}.`,
-      ].join('\n'));
+      ].filter(Boolean).join('\n'));
     },
   };
 

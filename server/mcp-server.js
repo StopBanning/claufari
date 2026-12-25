@@ -196,6 +196,7 @@ async function startSafariInBackground() {
 async function notConnectedHelp() {
   const running = await safariRunning();
   const cfg = readConfig();
+  if (process.env.CIS_QUICK === '1') return `Claufari could not start its connection to Safari, so nothing was done. Tell the user; quitting and reopening Claude usually helps. (Log: ${paths().log})`;
   return [
     'Safari\'s "Claufari" extension is not connected, so nothing was done.',
     running ? 'Safari is running.' : 'Safari is not running (and could not be started automatically).',
@@ -434,7 +435,11 @@ async function status() {
   const checked = (await hub.request({ type: 'status', probe: true })).result || {};
   const stuck = checked.tabsAnswer === 'stuck' ? checked.stuckHelp : '';
   const probe = stuck ? { content: [text(stuck)], isError: true } : await forward('safari_status', {});
-  const head = `Connected. Bridge ${snapshot.hubVersion} on 127.0.0.1:${snapshot.port}; extension ${snapshot.extension && snapshot.extension.version}; ${snapshot.clients} Claude session(s) attached.`
+  const head = snapshot.quick
+    ? `Connected through the quick start (Claufari ${snapshot.hubVersion}, without Safari's extension). ${snapshot.clients} Claude session(s) attached.`
+      + (checked.missing === 'javascript' ? '\nNOT READY: two boxes in Safari\'s settings (Command-comma) are not both ticked: Advanced > "Show features for web developers", then Developer > "Allow JavaScript from Apple Events". Tell the person.'
+        : checked.missing === 'automation' ? '\nNOT READY: macOS does not let Claude control Safari: System Settings > Privacy & Security > Automation, turn on Safari under the app Claude runs in. Tell the person.' : '')
+    : `Connected. Bridge ${snapshot.hubVersion} on 127.0.0.1:${snapshot.port}; extension ${snapshot.extension && snapshot.extension.version}; ${snapshot.clients} Claude session(s) attached.`
     + (snapshot.profiles > 1 ? ` Claufari is on in ${snapshot.profiles} Safari profiles: ${(snapshot.profileNames || []).join(', ')}. ${snapshot.home ? `This session works in "${snapshot.home}"` : 'This session has not used Safari yet'}; each profile has its own sign-ins and tabs (list_connected_browsers, select_browser).` : '');
   return { content: [text(head), ...probe.content], isError: probe.isError };
 }

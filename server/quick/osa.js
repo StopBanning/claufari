@@ -7,6 +7,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 
 const ANSWER_MS = 25000;
+const OPEN_MS = 50000; // the first time, macOS asks the person whether Claude may control Safari
 const SCRIPT_MS = 115000; // as long as Safari itself waits, about; the main program gives up sooner, and says why
 const STUCK_MS = 3000; // for a look at a page, and for a window that did not answer the last time
 const PATIENCE_MS = 400; // how long the others wait for a slow one
@@ -21,7 +22,7 @@ function defaultCommand() {
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
 
-function startOsa(command) {
+function startOsa(command, openMs = OPEN_MS) {
   const [cmd, ...args] = command || defaultCommand();
   const lanes = new Set(); // each { proc, job, since }
   const queue = [];
@@ -110,8 +111,8 @@ function startOsa(command) {
     // Safari is waiting for a page that does not answer: that osascript is lost.
     job.timer = setTimeout(() => {
       if (NEEDS_PAGE.has(job.op)) stuck.add(job.w);
-      closeLane(lane, failure('stuck', 'The page did not answer.'));
-    }, job.op === 'look' || (NEEDS_PAGE.has(job.op) && stuck.has(job.w)) ? STUCK_MS : job.op === 'js' ? SCRIPT_MS : ANSWER_MS);
+      closeLane(lane, job.op === 'open' ? failure('asking', 'Safari did not answer.') : failure('stuck', 'The page did not answer.'));
+    }, job.op === 'open' ? openMs : job.op === 'look' || (NEEDS_PAGE.has(job.op) && stuck.has(job.w)) ? STUCK_MS : job.op === 'js' ? SCRIPT_MS : ANSWER_MS);
     // Plain ASCII, so that no letter is cut in two on the way.
     const line = JSON.stringify({ ...job.args, id: job.id, op: job.op }).replace(/[\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
     lane.proc.stdin.write(line + '\n');
