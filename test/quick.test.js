@@ -7,6 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const { spawn } = require('child_process');
@@ -346,6 +347,23 @@ test('a page held up by a script can still be reloaded, and does not slow the li
   await b.browser.tabs.reload(id);
   assert.ok(Date.now() - began < 200);
   assert.ok(asked.includes('go'));
+  b.stop();
+});
+
+test('a refused picture says what to turn on', async (t) => {
+  t.after(() => { delete process.env.CIS_QUICK_CAPTURE; });
+  const safari = fakeSafari();
+  const b = make(safari);
+  const { id, win: { id: windowId } } = await openPage(b, 'https://a.test/');
+  [...safari.wins.values()][0].tabs[0].answer = () => 'v[1000,750]';
+  process.env.CIS_QUICK_CAPTURE = JSON.stringify(['/usr/bin/false']);
+  await assert.rejects(b.browser.tabs.captureVisibleTab(windowId), /Screen & System Audio Recording/);
+  // No picture is taken of a window that has become the person's.
+  const mark = path.join(os.tmpdir(), 'cis-shot-' + process.pid);
+  process.env.CIS_QUICK_CAPTURE = JSON.stringify(['/bin/sh', '-c', 'touch "$0"', mark]);
+  [...safari.wins.values()][0].tabs.push({ url: 'https://mine.test/' });
+  await assert.rejects(b.browser.tabs.captureVisibleTab(windowId), /another tab/);
+  assert.ok(!fs.existsSync(mark), String(id));
   b.stop();
 });
 

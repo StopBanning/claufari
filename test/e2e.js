@@ -20,7 +20,7 @@ const { unwrap } = require('../server/lib/untrusted.js');
 
 const ROOT = path.join(__dirname, '..');
 const QUICK = process.env.QUICK === '1';
-const { OSA, serveOsa, rigAsSafari } = require('./quick-lab.js');
+const { OSA, CAPTURE, serveOsa, rigAsSafari } = require('./quick-lab.js');
 const RIG = process.env.RIG || path.join(ROOT, 'build', 'rig'); // scripts/build-rig.sh
 const OUT = process.env.OUT_DIR || path.join(ROOT, 'build', 'e2e');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -166,6 +166,7 @@ class Rig {
   // QUICK=1 runs the same checks through the quick engine: the rig gets an extension that does
   // nothing, and stands in for Safari's remote control (quick-lab.js).
   let rigExt = extDir;
+  let quickSafari = null;
   if (QUICK) {
     rigExt = path.join(home, 'empty');
     fs.mkdirSync(rigExt);
@@ -176,7 +177,11 @@ class Rig {
     env.CIS_QUICK = '1';
     env.CIS_QUICK_SOCK = path.join(home, 'osa.sock');
     env.CIS_QUICK_OSA = JSON.stringify(OSA);
-    await serveOsa(env.CIS_QUICK_SOCK, rigAsSafari(rig));
+    env.CIS_QUICK_CAPTURE = JSON.stringify(CAPTURE);
+    env.CIS_PDF_TEXT = ''; // and PDFs are read without the compiled reader
+    env.CIS_APP = path.join(home, 'no.app');
+    quickSafari = rigAsSafari(rig);
+    await serveOsa(env.CIS_QUICK_SOCK, quickSafari);
   }
   // The helper may only look into the process named when it starts: here, the rig.
   env.CIS_AX_HELPER = HELPER;
@@ -1460,6 +1465,24 @@ class Rig {
       check('... and one whose loader gives it its address only 0.3 s after it comes into view', near(later, [0, 64, 0]), JSON.stringify(later));
       const after = await pageValue('/tall.html', "[window.scrollY, document.getElementById('bar').style.visibility, document.getElementById('sticky').style.position].join('|')");
       check('afterwards the page is scrolled back and its styles are as they were', after === '400||sticky', after);
+
+      // Claude's own orange frame is put up right after a page loads. A picture asked for at that
+      // very moment must not have it in: the frame's edge is the left edge of the page.
+      const orange = (c) => !!c && c[0] > 200 && c[1] > 90 && c[1] < 190 && c[2] < 130;
+      const framed = [];
+      if (quickSafari) quickSafari.pace = 30; // what happens at once here overlaps there
+      for (const full of [false, true, false, true]) {
+        await mcp.tool('navigate', { tabId: tab, url: U(full ? '/long.html' : '/form.html') });
+        const r = await mcp.tool('computer', { action: 'screenshot', tabId: tab, full_page: full });
+        const shotFile = path.join(OUT, 'fresh.jpg');
+        if (r.images.length) fs.writeFileSync(shotFile, Buffer.from(r.images[0].data, 'base64'));
+        const px = r.images.length ? pixels(shotFile) : null;
+        if (!px || [0.2, 0.4, 0.6, 0.8].some((y) => orange(px.at(1, px.h * y | 0)))) framed.push([full ? 'whole page' : 'screen', px ? px.at(1, px.h * 0.4 | 0) : r.text]);
+      }
+      if (quickSafari) quickSafari.pace = 0;
+      check('a picture taken right after a page loads does not have Claude\'s frame in it', !framed.length, JSON.stringify(framed));
+      await mcp.tool('navigate', { tabId: tab, url: U('/tall.html') });
+      await pageValue('/tall.html', 'window.scrollTo(0, 400), window.scrollY');
 
       const card = await mcp.tool('computer', { action: 'screenshot', tabId: tab, target: 'Card' });
       const cardFile = savedFile(card);

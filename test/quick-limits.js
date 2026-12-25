@@ -9,14 +9,8 @@ const EARLY = 'nothing can run ahead of a page\'s own first scripts';
 const OWN = 'it works only in windows it opened, so nothing is shared with it and it needs no never-list for early scripts';
 
 module.exports = {
-  'pointer and screenshots': { [LATER]: ['screenshot returns a JPEG', 'screenshot frame is the CSS viewport', 'zoom returns a sharper PNG crop', 'scale shrinks the image but keeps the coordinate frame'] },
-  'whole-page and element screenshots': { [LATER]: ['*'] },
-  'strict CSP page': { [LATER]: ['screenshot of the newly active tab'] },
-  'naming elements in words': { [LATER]: ['an option a tool does not have is reported, not silently ignored'] }, // asked with a screenshot
-  'command line': { [LATER]: ['a screenshot is saved to a file and its path printed'] },
   'batch, resize, sessions': {
-    [LATER]: ['browser_batch runs every step and returns each result', 'gif_creator: stop reports the frames', 'gif_creator: export saves a GIF on the Mac', 'screenshots follow the new size'],
-    'the test browser\'s windows have one size; checked in real Safari': ['resize_window'],
+    'the test browser\'s windows have one size; checked in real Safari': ['resize_window', 'screenshots follow the new size'],
   },
   'site permissions': { [LATER]: ['*'] },
   'the approval panel and the visible pointer': { [LATER]: ['the popup offers all six pointer styles', 'a real click reaches a pointer style', 'a real click on a style changes the pointer'] },
@@ -24,7 +18,6 @@ module.exports = {
   'extension reload': { 'there is no extension to reload': ['the harness reloaded the extension'] },
   'stop button': { [LATER]: ['*'] },
   'Safari profiles': { 'there is one copy of it, whatever profiles Safari has': ['*'] },
-  'components, frames, drag and drop': { [LATER]: ['components, frames, drag and drop: no exception'] }, // a screenshot in the middle of it
   'waiting and change reports': { [FRAMES]: ['wait_for sees text inside a frame from another site'] },
   'emulate media': { [EARLY]: ['... tells the page\'s own listeners it changed'] },
   'background pages stay alive': { [EARLY]: ['repeating timers keep firing in a hidden page', 'animation frames keep coming in a hidden page'] },

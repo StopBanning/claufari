@@ -22,12 +22,14 @@ function readerPath() {
 // { pages: [string, ...] } for the PDF at `file`, or a rejection with a plain sentence.
 function extractPdf(file) {
   const reader = readerPath();
-  if (!reader) return Promise.reject(new Error('The PDF reader is missing from this install. Run claufari update.'));
+  // Without the app (the quick start) the Mac's own scripting reads it, a little slower.
+  const [command, args] = reader ? [reader, [file]] : ['/usr/bin/osascript', ['-l', 'JavaScript', path.join(__dirname, '..', 'quick', 'pdf-reader.js'), file]];
   return new Promise((resolve, reject) => {
-    execFile(reader, [file], { timeout: 60000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(command, args, { timeout: 60000, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) return reject(new Error(String(stderr || '').trim() || (error.killed ? 'Reading the PDF took over a minute.' : error.message)));
       try {
         const doc = JSON.parse(String(stdout));
+        if (doc.error) return reject(new Error(String(doc.error)));
         if (!Array.isArray(doc.pages)) throw new Error('no pages');
         resolve({ pages: doc.pages.map((p) => String(p || '')) });
       } catch (e) {

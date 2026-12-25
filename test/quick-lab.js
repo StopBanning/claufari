@@ -65,7 +65,8 @@ function rigAsSafari(rig) {
     if (r.timeout) return new Promise(() => {}); // as Safari: no answer while the page holds everything up
     return typeof r.value === 'string' ? r.value : null;
   };
-  return async (op, m) => {
+  const safari = async (op, m) => {
+    if (safari.pace) await new Promise((resolve) => setTimeout(resolve, safari.pace));
     if (op === 'pid') return rig.proc.pid;
     if (op === 'open') {
       const { tab } = await rig.cmd({ cmd: 'open', window: 'new', url: 'about:blank#' + m.token });
@@ -81,11 +82,15 @@ function rigAsSafari(rig) {
     if (op === 'look') return { url: tab.url, page: /^https?:/i.test(tab.url) ? await evaluate(m.w, m.code) : null };
     if (op === 'js') { if (m.origin && !tab.url.toLowerCase().startsWith(m.origin + '/')) throw problem('moved'); return { url: tab.url, r: await evaluate(m.w, m.code) }; }
     if (op === 'bounds') { const b = bounds.get(m.w); if (m.width) b.width = m.width; if (m.height) b.height = m.height; return b; }
+    if (op === 'picture') { await rig.cmd({ cmd: 'snapshot', tab: m.w, path: m.file }); return null; }
     if (op === 'close') await rig.cmd({ cmd: 'close', tab: m.w });
     return null;
   };
+  safari.pace = 0; // ms each question takes; the real Safari needs about 30
+  return safari;
 }
 
 const OSA = [process.execPath, path.join(__dirname, 'quick-osa.js')];
+const CAPTURE = [process.execPath, path.join(__dirname, 'quick-capture.js')];
 
-module.exports = { fakeSafari, serveOsa, rigAsSafari, OSA };
+module.exports = { fakeSafari, serveOsa, rigAsSafari, OSA, CAPTURE };
