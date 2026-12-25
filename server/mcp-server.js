@@ -151,7 +151,7 @@ function run(cmd, args) {
 }
 
 async function safariRunning() {
-  const r = await run('/usr/bin/pgrep', ['-x', 'Safari']);
+  const r = await run(process.env.CIS_PGREP || '/usr/bin/pgrep', ['-x', 'Safari']);
   return r.ok && r.stdout.trim().length > 0;
 }
 
@@ -394,7 +394,10 @@ async function status() {
   let snapshot = res.result || {};
   if (!snapshot.extensionConnected) {
     const started = await startSafariInBackground();
-    if (started) { res = await hub.request({ type: 'status', waitMs: 25000 }); snapshot = res.result || {}; }
+    // With Safari open, the extension tries to reconnect every 4 seconds at most, so a bridge that
+    // has only just started may still be without it. Wait as long as any other tool would.
+    const waitMs = started ? 25000 : (await safariRunning()) ? 7000 : 0;
+    if (waitMs) { res = await hub.request({ type: 'status', waitMs }); snapshot = res.result || {}; }
   }
   if (!snapshot.extensionConnected) return { content: [text(await notConnectedHelp())], isError: true };
   // Ask first whether Safari answers the extension's tab requests at all, so a hung Safari is

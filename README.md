@@ -27,8 +27,10 @@ on your machine, because a ready-made signed download needs a paid Apple develop
 You need a Mac with Safari, [Node](https://nodejs.org) 18 or newer, the Xcode Command Line
 Tools (`xcode-select --install`), and Claude Code or another MCP client (Codex, Cursor, Gemini
 CLI, Antigravity). For Safari to keep the extension across restarts, you also want a free
-"Apple Development" certificate: in Xcode, Settings > Accounts, add your Apple ID and press
-Manage Certificates (see [About signing](#about-signing)). Then paste one line into Terminal:
+"Apple Development" certificate, made on this Mac (each Mac needs its own): in Xcode, open
+Settings > Apple Accounts, add your Apple ID, press Manage Certificates, then click the arrow
+beside the + and choose Apple Development (see [About signing](#about-signing)). Then paste one
+line into Terminal:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/StopBanning/claufari/main/scripts/get.sh | bash
@@ -68,7 +70,8 @@ it.
 
 Safari only loads an extension that is properly signed. The build signs
 with an "Apple Development" certificate if your keychain has one; a free Apple ID can create
-it in Xcode (Settings > Accounts > Manage Certificates). Without one the build is signed ad
+it in Xcode (Settings > Apple Accounts > Manage Certificates). Each Mac needs its own. If macOS
+does not trust the certificate yet, the build says so and gives the line that fixes it. Without one the build is signed ad
 hoc, which Safari calls unsigned: the extension stays out of Safari's list until you tick
 **Settings > Developer > Allow unsigned extensions**, and Safari forgets that tick whenever
 it quits. `claufari setup` notices this and walks you through it. There is no ready-made

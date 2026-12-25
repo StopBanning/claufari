@@ -33,8 +33,9 @@ Tell them what it does:
 
 The script is short. Offer to show it first (`curl -fsSL <that URL>`) if they'd like to read it.
 
-For Safari to keep the extension across restarts, they also want a free "Apple Development" certificate. In Xcode,
-open Settings > Accounts, add their Apple ID, then Manage Certificates. Setup notices when this is missing and walks
+For Safari to keep the extension across restarts, they also want a free "Apple Development" certificate, made
+on this Mac (each Mac needs its own). In Xcode, open Settings > Apple Accounts, add their Apple ID, press Manage
+Certificates, then click the arrow beside the + and choose Apple Development. Setup notices when this is missing and walks
 them through it.
 
 ## 3. Check it
