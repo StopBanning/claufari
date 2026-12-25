@@ -61,11 +61,21 @@ function recorder() {
 
 // What the page says about itself: joined with + because a page can replace JSON.stringify and
 // join, while location.href cannot be replaced. The mark tells a new document from the old one.
+// A "!" in front: the person pressed Stop there since the last time.
 // What has to be in a new document early (`early`: file texts) goes in with the first look at it.
 function lookCode(early) {
   const first = [recorder.toString().replace(/^function recorder/, '(function') + ')();', ...(early || [])].map((code) => `try{${code}\n}catch(e){}`).join('\n');
-  return `(function(){if(!window.__cisLook){var m=""+Math.random();window.__cisLook=function(){var f=window.__cisNet;`
-    + `return document.readyState+"\\n"+m+"\\n"+location.href+"\\n"+document.title+"\\n"+(f?f():"")};\n${first}\n}return window.__cisLook()})()`;
+  return `(function(){if(!window.__cisLook){var m=""+Math.random();window.__cisLook=function(){var f=window.__cisNet,s=window.__cisStop?"!":"";if(s)delete window.__cisStop;`
+    + `return s+document.readyState+"\\n"+m+"\\n"+location.href+"\\n"+document.title+"\\n"+(f?f():"")};\n${first}\n}return window.__cisLook()})()`;
 }
 
-module.exports = { lookCode };
+// Safari's scripts have no line back to Claufari. While the page code loads it is lent one that only
+// notes that the person pressed Stop; the next word from the page carries it. So a page could
+// make Claude stop, which does no harm, but never make it go on.
+function lend(code) {
+  return 'var __cisHad=Object.getOwnPropertyDescriptor(window,"browser");'
+    + 'try{Object.defineProperty(window,"browser",{configurable:true,value:{runtime:{sendMessage:function(m){if(m&&m.type==="cis-stop")window.__cisStop=true}}}})}catch(e){}'
+    + `try{${code}\n}finally{try{if(__cisHad)Object.defineProperty(window,"browser",__cisHad);else delete window.browser}catch(e){}}`;
+}
+
+module.exports = { lookCode, lend };

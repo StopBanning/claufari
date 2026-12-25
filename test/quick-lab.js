@@ -2,6 +2,7 @@
 // Stand-ins for the quick engine's tests: a Safari that is only a list of windows, and the
 // connection an engine in another process reaches it (or the test browser) through.
 
+const fs = require('fs');
 const net = require('net');
 const path = require('path');
 
@@ -22,7 +23,7 @@ function fakeSafari() {
     pid: () => 77,
     open: ({ token }) => { const w = next++; wins.set(w, { tabs: [{ url: 'about:blank#' + token, doc: 'd0' }], bounds: { x: 0, y: 0, width: 1000, height: 800 } }); return w; },
     go: ({ w, url }) => { const t = one(w); t.url = url; t.href = url; t.doc = 'd' + next++; return null; },
-    look: ({ w }) => { const t = one(w); const href = t.href || t.url; return { url: t.url, page: /^https?:/.test(t.url) ? `complete\n${t.doc}\n${href}\nA title` : null }; },
+    look: ({ w }) => { const t = one(w); const href = t.href || t.url; return { url: t.url, page: /^https?:/.test(t.url) ? (t.stop ? ((t.stop = false), '!') : '') + `complete\n${t.doc}\n${href}\nA title` : null }; },
     url: ({ w }) => one(w).url,
     js: ({ w, code, origin }) => { const t = one(w); if (origin && new URL(t.url).origin !== origin) throw problem('moved'); return { url: t.url, r: t.answer ? t.answer(code) : 'v1' }; },
     bounds: ({ w, width, height }) => { const b = wins.get(w).bounds; if (width) { b.width = width; b.height = height; } return b; },
@@ -35,6 +36,19 @@ function fakeSafari() {
   };
 }
 
+
+// Stands in for the windows that ask the person (server/quick/panel.js): notes what it was asked
+// in <home>/asked.txt and answers with the word in <home>/reply.txt, once there is one.
+function fakePanel(home) {
+  const file = path.join(home, 'panel.sh');
+  fs.writeFileSync(file, `#!/bin/sh\necho $$ > "${home}/panel.pid"\necho "$1 $2" >> "${home}/asked.txt"\nuntil [ -s "${home}/reply.txt" ] || [ $PPID -ne $(ps -o ppid= -p $$) ]; do sleep 0.1; done\ncat "${home}/reply.txt"; rm -f "${home}/reply.txt"\n`, { mode: 0o755 });
+  return {
+    file,
+    asked: () => { try { return fs.readFileSync(path.join(home, 'asked.txt'), 'utf8').trim().split('\n').map((l) => l.trim()); } catch (e) { return []; } },
+    open: () => { try { process.kill(Number(fs.readFileSync(path.join(home, 'panel.pid'), 'utf8')), 0); return true; } catch (e) { return false; } },
+    reply: (word) => { fs.writeFileSync(path.join(home, 'reply.tmp'), word + '\n'); fs.renameSync(path.join(home, 'reply.tmp'), path.join(home, 'reply.txt')); },
+  };
+}
 
 // Answers the requests that quick-osa.js passes on.
 function serveOsa(socketPath, ask) {
@@ -93,4 +107,4 @@ function rigAsSafari(rig) {
 const OSA = [process.execPath, path.join(__dirname, 'quick-osa.js')];
 const CAPTURE = [process.execPath, path.join(__dirname, 'quick-capture.js')];
 
-module.exports = { fakeSafari, serveOsa, rigAsSafari, OSA, CAPTURE };
+module.exports = { fakeSafari, serveOsa, rigAsSafari, fakePanel, OSA, CAPTURE };

@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { lookCode } = require('./page.js');
+const { lookCode, lend } = require('./page.js');
 const { pageArea, takePicture } = require('./picture.js');
 
 const BASE = 'safari-web-extension://quick/';
@@ -28,6 +28,7 @@ const WORDS = {
   tabs: 'There is another tab in Claude\'s window, so nothing was done in it. Tell the person: close that tab or move it to another window, then try again.',
   gone: 'That tab is no longer open.',
   lost: 'The page moved on before it answered. What was asked may well have been done: read the page before doing it again.',
+  stopped: 'The person at the Mac pressed Stop, so nothing was done.',
   moved: 'The page moved to another site just now, so nothing was done.',
   stuck: 'The page did not answer. It may be busy, or be showing a system dialog that has to be dismissed in Safari.',
   'no-window': 'Safari did not open a new window. If "Prefer tabs when opening documents" is set to Always in System Settings > Desktop & Dock, choose another setting, then try again.',
@@ -55,7 +56,7 @@ function plain(url) {
 }
 const originOf = (url) => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.origin : ''; } catch (e) { return ''; } };
 
-function createBrowser({ osa, storeFile, extension }) {
+function createBrowser({ osa, storeFile, extension, stopEvery = 1000, restAfter = 60000 }) {
   const tabs = new Map(); // tab id -> { id, win, w, url, title, doc, loading, ... }
   const wins = new Map(); // window id -> { id, tabs: [tab id], active }
   const files = new Map();
@@ -175,8 +176,34 @@ function createBrowser({ osa, storeFile, extension }) {
     if (tabs.has(t.id)) saw(t, seen, quiet);
   }
 
+  // ---- Stop: the page notes that it was pressed, and says so with its next word
+
+  let stops = 0; // how often it was pressed
+  let used = Date.now(); // the last time Claude did something
+  let swept = Date.now(); // the last time every page was asked
+
+  const sweep = () => { swept = Date.now(); return Promise.all([...tabs.values()].filter((t) => originOf(t.url)).map((t) => look(t).catch(() => {}))); };
+  // Every second while Claude is at work. Later there is nothing to stop, and Safari is left in
+  // peace: then the next thing Claude wants to do asks first (notStopped).
+  const sweeping = setInterval(() => { if (Date.now() - used < restAfter) sweep(); }, stopEvery);
+  if (sweeping.unref) sweeping.unref();
+
+  // Before anything is done after a quiet time: was Stop pressed in one of the other pages?
+  async function notStopped() {
+    used = Date.now();
+    if (Date.now() - swept < 1500) return;
+    const before = stops;
+    await Promise.race([sweep(), new Promise((resolve) => setTimeout(resolve, 500))]);
+    if (stops !== before) throw explain({ code: 'stopped' });
+  }
+
   function saw(t, seen, quiet) {
     t.seen = Date.now();
+    if (seen.page && seen.page[0] === '!') {
+      seen = { ...seen, page: seen.page.slice(1) };
+      stops++;
+      on.message.fire({ type: 'cis-stop' }, { tab: shown(t), url: seen.url });
+    }
     const say = quiet ? () => {} : (e, ...args) => e.fire(...args);
     const nav = (url) => ({ tabId: t.id, frameId: 0, url, timeStamp: Date.now() });
     if (!/^https?:/i.test(seen.url)) {
@@ -287,6 +314,7 @@ function createBrowser({ osa, storeFile, extension }) {
   };
 
   async function executeScript(what) {
+    await notStopped();
     const answer = await runScript(what);
     const { result } = answer[0];
     return result && result.csp === true && what.func ? withoutEval(what) : answer;
@@ -335,10 +363,11 @@ function createBrowser({ osa, storeFile, extension }) {
         if (page && tabs.has(t.id)) saw(t, { url: got.url, page });
       }
       if (r === 'm') throw explain({ code: 'moved' });
+      if (r === 'x') throw explain({ code: 'stopped' });
       return r;
     };
     if (names) {
-      for (const name of names) await run(readFile(name) + '\n;"v"');
+      for (const name of names) await run(lend(readFile(name)) + '\n;"v"');
       return [{ frameId: 0, result: null }];
     }
     const key = '__cis' + crypto.randomBytes(8).toString('hex');
@@ -347,7 +376,7 @@ function createBrowser({ osa, storeFile, extension }) {
     // answer waits in the page's session storage, where the next page of that site has it.
     const keep = 'addEventListener("pagehide",function(){try{if(k in window&&window[k]!=="w")sessionStorage.setItem(k,window[k])}catch(e){}});';
     const say = 'function s(x){var f=window.__cisLook,n=f?f():"";return n.length+":"+n+x}';
-    let r = await run(`(function(){${guard}${say}${first || ''}var k=${JSON.stringify(key)},v;`
+    let r = await run(`(function(){${guard}${say}if(window.__cisStop)return s("x");${first || ''}var k=${JSON.stringify(key)},v;`
       + `try{v=(${func.toString()})(...${JSON.stringify(args || [])})}catch(e){return s("e"+(e&&e.message||e))}`
       + 'if(v&&typeof v.then==="function"){window[k]="w";'
       + keep
@@ -415,7 +444,7 @@ function createBrowser({ osa, storeFile, extension }) {
         await ready;
         const t = tabOf(id);
         if (change.active) { wins.get(t.win).active = t.id; save(); await ask(t, 'front', {}); }
-        if (change.url) await go(t, change.url);
+        if (change.url) { if (change.url !== START) await notStopped(); await go(t, change.url); }
         return shown(t);
       },
       async reload(id) {
@@ -509,7 +538,7 @@ function createBrowser({ osa, storeFile, extension }) {
   return {
     browser,
     ready,
-    stop(options) { stopped = true; if (options && options.keepWindows) return Promise.resolve(); return Promise.all([...tabs.values()].map(closeTab)).then(() => {}); },
+    stop(options) { stopped = true; clearInterval(sweeping); if (options && options.keepWindows) return Promise.resolve(); return Promise.all([...tabs.values()].map(closeTab)).then(() => {}); },
   };
 }
 

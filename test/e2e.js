@@ -20,7 +20,7 @@ const { unwrap } = require('../server/lib/untrusted.js');
 
 const ROOT = path.join(__dirname, '..');
 const QUICK = process.env.QUICK === '1';
-const { OSA, CAPTURE, serveOsa, rigAsSafari } = require('./quick-lab.js');
+const { OSA, CAPTURE, fakePanel, serveOsa, rigAsSafari } = require('./quick-lab.js');
 const RIG = process.env.RIG || path.join(ROOT, 'build', 'rig'); // scripts/build-rig.sh
 const OUT = process.env.OUT_DIR || path.join(ROOT, 'build', 'e2e');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -151,6 +151,7 @@ class Rig {
   const third = await site.start();
   const never = await site.start();
   const hostOf = (origin) => new URL(origin).host;
+  const panel = QUICK ? fakePanel(home) : null; // in place of the quick start's windows
   const writeConfig = (extra) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(Object.assign({
     port, token, approvalWaitMs: 3500, realClicks: REAL,
     approvalPrompt: 'safari', // the app's floating panel cannot be clicked by a test; one section tests its plumbing with a stand-in
@@ -158,6 +159,7 @@ class Rig {
     // never.localhost (any port) reaches the main test site under another name, for the check that
     // a never-listed site gets no early start: WebKit fixes the early registration when first made.
     neverSites: [hostOf(never.origin), 'never.localhost'],
+    ...(panel ? { promptCommandForTests: panel.file } : {}),
   }, extra || {})), { mode: 0o600 });
   writeConfig();
   fs.writeFileSync(path.join(extDir, 'config.js'), `globalThis.CIS_CONFIG = ${JSON.stringify({ port, token })};\n`);
@@ -956,6 +958,10 @@ class Rig {
         await sleep(600);
         return true;
       };
+      // The question about a site: a window in Safari, or the Mac's own in the quick start.
+      const answer = async (choice) => { if (!panel) return realClick('approve.html', '#' + choice); if (!panel.open()) return false; panel.reply(choice); await sleep(600); return true; };
+      const askedAbout = async () => (panel ? (panel.asked().pop() || '').replace('--approve ', '') : pageValue('approve.html', "document.getElementById('host').textContent"));
+      const askOpen = async () => (panel ? panel.open() : (await rig.tabFor('approve.html')) != null);
       const emailOn = (host) => pageValue(host, "document.getElementById('email').value");
 
       const nav = await mcp.tool('navigate', { tabId: tab, url: other.origin + '/form.html' });
@@ -974,7 +980,7 @@ class Rig {
       const click = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: email });
       check('a click there is refused while nobody has answered', click.isError && /read-only/.test(click.text) && /not answered yet/.test(click.text), click.text);
       check('the refusal waited for the person first', click.ms > 3000 && click.ms < 9000, String(click.ms));
-      check('an approval window is open and names the site', (await pageValue('approve.html', "document.getElementById('host').textContent")) === otherHost, JSON.stringify(await rig.cmd({ cmd: 'tabs' })).slice(0, 600));
+      check('an approval window is open and names the site', (await askedAbout()) === otherHost, JSON.stringify(await rig.cmd({ cmd: 'tabs' })).slice(0, 600));
       const extBase = ((await rig.cmd({ cmd: 'tabs' })).tabs.map((t) => t.url).find((u) => u.includes('approve.html')) || '').replace(/approve\.html.*$/, '');
       const ctx = await mcp.tool('tabs_context', {});
       check('the approval window is not one of Claude\'s tabs', !/approve\.html/.test(ctx.text), ctx.text);
@@ -990,17 +996,17 @@ class Rig {
       for (const [name, r] of Object.entries(refused)) check(`${name} is refused on a read-only site`, r.isError && /read-only/.test(r.text), r.text);
       check('the page was not changed by any of it', (await emailOn(otherHost)) === '', await emailOn(otherHost));
 
-      await rig.eval('approve.html', "document.getElementById('always').click(); document.getElementById('once').click(); 1");
+      if (!panel) await rig.eval('approve.html', "document.getElementById('always').click(); document.getElementById('once').click(); 1");
       await sleep(300);
       const scripted = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: email });
       check('a scripted click on the approval buttons grants nothing', scripted.isError && /read-only/.test(scripted.text), scripted.text);
 
-      check('a real click reaches "Once"', await realClick('approve.html', '#once'));
+      check('a real click reaches "Once"', await answer('once'));
       const allowed = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: email });
       check('after a real click on Once, Claude can act there', !allowed.isError && /Clicked/.test(allowed.text), allowed.text);
       const typed = await mcp.tool('computer', { action: 'type', tabId: tab, text: 'ada@example.com' });
       check('... and type', !typed.isError && (await emailOn(otherHost)) === 'ada@example.com', typed.text);
-      check('the approval window closed itself', (await rig.tabFor('approve.html')) == null);
+      check('the approval window closed itself', !(await askOpen()));
 
       // "Once" belongs to the session that asked.
       const peer = new McpClient(env);
@@ -1010,9 +1016,9 @@ class Rig {
       const peerEmail = refOf(await peer.tool('find', { tabId: peerTab, query: 'email address field' }));
       const peerClick = await peer.tool('computer', { action: 'left_click', tabId: peerTab, ref: peerEmail });
       check('"Once" does not carry over to another Claude session', peerClick.isError && /not answered yet/.test(peerClick.text), peerClick.text);
-      check('a real click reaches "Keep read-only"', await realClick('approve.html', '#keep'));
+      check('a real click reaches "Keep read-only"', await answer('keep'));
       const kept = await peer.tool('computer', { action: 'left_click', tabId: peerTab, ref: peerEmail });
-      check('"Keep read-only" is remembered: refused at once, with no new window', kept.isError && /chose to keep/.test(kept.text) && kept.ms < 1500 && (await rig.tabFor('approve.html')) == null, kept.text + ' ' + kept.ms);
+      check('"Keep read-only" is remembered: refused at once, with no new window', kept.isError && /chose to keep/.test(kept.text) && kept.ms < 1500 && !(await askOpen()), kept.text + ' ' + kept.ms);
       const mineStill = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: email });
       check('... while the session that was allowed still is', !mineStill.isError, mineStill.text);
       await peer.tool('tabs_close', { tabId: peerTab });
@@ -1024,8 +1030,8 @@ class Rig {
       await mcp.tool('navigate', { tabId: tab, url: third.origin + '/form.html' });
       const email3 = await findRef(tab, 'email address field');
       const late = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: email3 });
-      check('a new site asks again', late.isError && /not answered yet/.test(late.text) && (await pageValue('approve.html', "document.getElementById('host').textContent")) === thirdHost, late.text);
-      check('a real click reaches "Always" after the wait ended', await realClick('approve.html', '#always'));
+      check('a new site asks again', late.isError && /not answered yet/.test(late.text) && (await askedAbout()) === thirdHost, late.text);
+      check('a real click reaches "Always" after the wait ended', await answer('always'));
       const after = await mcp.tool('form_input', { tabId: tab, ref: email3, value: 'late@example.com' });
       check('the late answer was kept: the next attempt works', !after.isError && (await emailOn(thirdHost)) === 'late@example.com', after.text);
 
@@ -1038,7 +1044,7 @@ class Rig {
       await sleep(1200);
       await rig.eval(hereHost, `location.href = ${JSON.stringify(other.innerOrigin + '/inner.html')}; 1`);
       await sleep(700);
-      await realClick('approve.html', '#once');
+      await answer('once');
       const raced = await racing;
       check('an action is refused when the tab left the site it was allowed for', raced.isError && new RegExp('is now on ' + thereHost.replace(/[.]/g, '\\.')).test(raced.text), raced.text);
 
@@ -1057,7 +1063,7 @@ class Rig {
       check('a real click reaches Remove', await realClick('popup.html', row));
       const removed = await mcp.tool('computer', { action: 'left_click', tabId: tab, ref: email3b });
       check('after a real click on Remove the site is read-only again', removed.isError && /not answered yet/.test(removed.text), removed.text);
-      await realClick('approve.html', '#keep');
+      await answer('keep');
 
       const neverUrl = never.origin + '/form.html';
       const neverHost = hostOf(never.origin);
@@ -1078,7 +1084,7 @@ class Rig {
       check('a real click on its words reaches the switch', await realClick('popup.html', 'label.switch:has(#allowAll)'));
       const offAgain = await mcp.tool('form_input', { tabId: tab, ref: code2, value: 'AGAIN' });
       check('switching it off makes the site read-only again', offAgain.isError && /read-only/.test(offAgain.text), offAgain.text);
-      await realClick('approve.html', '#keep');
+      await answer('keep');
 
       // Never-list.
       const created = await mcp.tool('tabs_create', { url: neverUrl });
@@ -2812,6 +2818,13 @@ class Rig {
       check('a real click on Stop pauses everything', blocked.isError && /pressed Stop/.test(blocked.text), blocked.text);
       const status = await mcp.tool('safari_status');
       check('safari_status still answers and says it is stopped', /STOPPED/.test(status.text), status.text);
+      if (panel) {
+        check('quick start: a window asks whether Claude may go on', panel.open() && panel.asked().pop() === '--stopped', JSON.stringify(panel.asked()));
+        panel.reply('resume');
+        await sleep(600);
+        const again = await mcp.tool('find', { tabId: tab, query: 'email' });
+        check('... and once the person says so, Claude goes on', !again.isError, again.text);
+      }
     });
 
     // Last, because it stops and restarts the rig.

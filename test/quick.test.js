@@ -13,14 +13,14 @@ const path = require('path');
 const { spawn } = require('child_process');
 const crypto = require('crypto');
 const net = require('net');
-const { fakeSafari, serveOsa, OSA } = require('./quick-lab.js');
+const { fakeSafari, serveOsa, OSA, fakePanel } = require('./quick-lab.js');
 
 const EXT = path.join(__dirname, '..', 'extension');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function make(safari, storeFile) {
+function make(safari, storeFile, more) {
   const { createBrowser } = require('../server/quick/browser.js');
-  return createBrowser({ osa: safari.osa, storeFile: storeFile || '', extension: EXT });
+  return createBrowser({ osa: safari.osa, storeFile: storeFile || '', extension: EXT, ...more });
 }
 
 async function openPage(b, url) {
@@ -122,7 +122,7 @@ test('a new document is told apart from a new address in the same one', async ()
 
 test('at rest nothing is asked of Safari', async () => {
   const safari = fakeSafari();
-  const b = make(safari);
+  const b = make(safari, '', { restAfter: 1500 });
   await openPage(b, 'https://a.test/');
   await sleep(3000);
   const before = safari.asked.length;
@@ -210,9 +210,9 @@ function pageWorld(url, strict) {
 }
 
 // A tab whose page really runs what it is given.
-async function livePage(url, strict) {
+async function livePage(url, strict, more) {
   const safari = fakeSafari();
-  const b = make(safari);
+  const b = make(safari, '', more);
   const { id } = await openPage(b);
   const [real] = safari.wins.values();
   const go = (to, keep) => {
@@ -233,7 +233,7 @@ async function livePage(url, strict) {
   };
   await b.browser.tabs.update(id, { url });
   await sleep(200);
-  return { b, id, go, sent };
+  return { b, id, go, sent, world: () => real.world };
 }
 
 test('an answer is not lost when the page moves on right after it', async () => {
@@ -438,12 +438,12 @@ async function session(h, id) {
 }
 
 // Safari's own extension, as far as the bridge can tell.
-async function extension(h) {
+async function extension(h, more) {
   const ws = new WebSocket(`ws://127.0.0.1:${h.port}/bridge`, { headers: { Origin: 'safari-web-extension://stand-in' } });
   await new Promise((resolve) => {
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
-      if (m.type === 'challenge') ws.send(JSON.stringify({ type: 'hello', proof: hmac(h.token, 'ext|' + m.nonce), nonce: 'n', version: 't', browser: 'Safari', profile: 'a'.repeat(32) }));
+      if (m.type === 'challenge') ws.send(JSON.stringify({ type: 'hello', proof: hmac(h.token, 'ext|' + m.nonce), nonce: 'n', version: 't', browser: 'Safari', profile: 'a'.repeat(32), ...more }));
       else if (m.type === 'welcome') resolve();
       else if (m.type === 'request') ws.send(JSON.stringify({ type: 'response', id: m.id, ok: true, result: { content: [{ type: 'text', text: 'the extension' }] } }));
     };
@@ -582,4 +582,219 @@ test('a session that holds the bridge itself leaves no window behind', async () 
     assert.ok(Date.now() - began < 1900, 'and it ends before Claude loses patience');
     assert.strictEqual(h.safari.wins.size, 0);
   } finally { proc.kill(); await h.end(); }
+});
+
+// ---- Stop
+
+// What background.js hears when the person presses Stop on the page.
+function stopsHeard(b) {
+  const heard = [];
+  b.browser.runtime.onMessage.addListener((msg, sender) => { heard.push([msg.type, sender.tab.id, sender.url]); });
+  return heard;
+}
+
+test('after Stop was pressed on the page, the next script does not run there', async () => {
+  const { b, id, world } = await livePage('https://a.test/');
+  const heard = stopsHeard(b);
+  world().__cisStop = true;
+  await assert.rejects(b.browser.scripting.executeScript({ target: { tabId: id }, func: () => { window.done = 1; } }), (e) => e.code === 'stopped' && /pressed Stop/.test(e.message));
+  assert.strictEqual(world().done, undefined, 'nothing was done');
+  assert.deepStrictEqual(heard, [['cis-stop', id, 'https://a.test/']], 'told once, from that tab');
+  // Whether Claude may go on is for background.js to say; the marker has to be redrawn meanwhile.
+  await b.browser.scripting.executeScript({ target: { tabId: id }, func: () => { window.done = 1; } });
+  assert.strictEqual(world().done, 1);
+  b.stop();
+});
+
+test('Stop is noticed within two seconds without any call', async () => {
+  const { b, id, world } = await livePage('https://a.test/');
+  const heard = stopsHeard(b);
+  await sleep(700); // the watching after a page load is over
+  world().__cisStop = true;
+  for (let i = 0; i < 20 && !heard.length; i++) await sleep(100);
+  assert.deepStrictEqual(heard.map((h) => h[0]), ['cis-stop'], String(id));
+  b.stop();
+});
+
+test('Stop pressed in one tab holds back a call in another after a quiet time', async () => {
+  const { b, id, world } = await livePage('https://a.test/', false, { stopEvery: 1e6 });
+  const { id: other } = await openPage(b, 'https://b.test/');
+  const heard = stopsHeard(b);
+  await sleep(1600);
+  world().__cisStop = true;
+  await assert.rejects(b.browser.scripting.executeScript({ target: { tabId: other }, func: () => 1 }), /pressed Stop/);
+  assert.deepStrictEqual(heard.map((h) => h[1]), [id]);
+  b.stop();
+});
+
+test('page code finds a way to say Stop while it loads, and the page keeps its own names', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cis-page-'));
+  for (const name of ['manifest.json', 'content.js', 'page-hook.js', 'pointers.js']) fs.copyFileSync(path.join(EXT, name), path.join(dir, name));
+  const { b, id, world } = await livePage('https://a.test/', false, { extension: dir });
+  fs.writeFileSync(path.join(dir, 'say.js'), 'globalThis.lent = globalThis.browser; globalThis.press = () => lent.runtime.sendMessage({ type: "cis-stop" });');
+  const own = { mine: true };
+  world().browser = own;
+  const file = 'say.js';
+  await b.browser.scripting.executeScript({ target: { tabId: id }, files: [file] });
+  assert.strictEqual(world().browser, own);
+  delete world().browser;
+  await b.browser.scripting.executeScript({ target: { tabId: id }, files: [file] });
+  assert.ok(!('browser' in world()), 'nothing is left behind');
+  const heard = stopsHeard(b);
+  world().lent.runtime.sendMessage({ type: 'something-else' });
+  await b.browser.scripting.executeScript({ target: { tabId: id }, func: () => 1 });
+  world().press();
+  await assert.rejects(b.browser.scripting.executeScript({ target: { tabId: id }, func: () => 1 }), /pressed Stop/);
+  assert.strictEqual(heard.length, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+  b.stop();
+});
+
+// ---- the bridge's part: the windows that ask
+
+// A session whose answers come as plain text.
+async function talk(h, id) {
+  const s = await session(h, id);
+  return { end: s.end, call: async (tool, args) => ({ text: textOf(await s.call(tool, args)) }) };
+}
+
+async function askingLab(more) {
+  const h = await lab();
+  h.panel = fakePanel(h.home);
+  h.config = (extra) => fs.writeFileSync(path.join(h.home, 'config.json'), JSON.stringify({ port: h.port, token: h.token, autoUpdate: false, approvalWaitMs: 4000, promptCommandForTests: h.panel.file, ...more, ...extra }), { mode: 0o600 });
+  h.config();
+  await h.hub();
+  return h;
+}
+const theTab = (h) => [...h.safari.wins.values()][0].tabs[0];
+
+test('the person is asked about a site in a window of the Mac, and the answer is kept', async () => {
+  const h = await askingLab();
+  const s = await talk(h, 'ask');
+  const { tabId } = JSON.parse((await s.call('tabs_context', { createIfEmpty: true })).text).tabs[0];
+  await s.call('navigate', { tabId, url: 'https://a.test/' });
+  const click = s.call('javascript_tool', { action: 'javascript_exec', tabId, text: '1' });
+  assert.ok(await until(() => h.panel.asked().length === 1));
+  assert.deepStrictEqual(h.panel.asked(), ['--approve a.test']);
+  h.panel.reply('always');
+  assert.doesNotMatch((await click).text, /read-only/);
+  s.end();
+  await h.end();
+});
+
+test('Stop: a window asks once, only it lets Claude go on, and a new bridge still knows', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  const s = await talk(h, 'stop');
+  const { tabId } = JSON.parse((await s.call('tabs_context', { createIfEmpty: true })).text).tabs[0];
+  await s.call('navigate', { tabId, url: 'https://a.test/' });
+  theTab(h).stop = true;
+  assert.ok(await until(() => h.panel.asked().includes('--stopped')), 'the window is there by itself');
+  const held = await s.call('read_page', { tabId });
+  assert.match(held.text, /pressed Stop/);
+  assert.match(held.text, /safari_status/);
+  assert.doesNotMatch(held.text, /toolbar/);
+  h.panel.reply('none');
+  await sleep(500);
+  await s.call('read_page', { tabId });
+  await sleep(300);
+  assert.strictEqual(h.panel.asked().length, 1, 'refused calls do not nag');
+  assert.match((await s.call('safari_status', {})).text, /STOPPED/);
+  assert.ok(await until(() => h.panel.asked().length === 2), 'asked for, it comes again');
+  h.panel.reply('none');
+  await sleep(300);
+  s.end();
+  h.proc.kill('SIGTERM');
+  await sleep(400);
+  await h.hub();
+  const later = await talk(h, 'later');
+  assert.match((await later.call('safari_status', {})).text, /STOPPED/, 'a new bridge has not forgotten');
+  assert.ok(await until(() => h.panel.asked().length === 3));
+  h.panel.reply('resume');
+  assert.ok(await until(async () => /Not stopped/.test((await later.call('safari_status', {})).text)));
+  later.end();
+  await h.end();
+});
+
+test('going on with "ask me again" takes the kept answers back', async () => {
+  const h = await askingLab();
+  const s = await talk(h, 'again');
+  const { tabId } = JSON.parse((await s.call('tabs_context', { createIfEmpty: true })).text).tabs[0];
+  await s.call('navigate', { tabId, url: 'https://a.test/' });
+  h.panel.reply('always');
+  assert.doesNotMatch((await s.call('javascript_tool', { action: 'javascript_exec', tabId, text: '1' })).text, /read-only/);
+  theTab(h).stop = true;
+  assert.ok(await until(() => h.panel.asked().includes('--stopped')));
+  h.panel.reply('resume-ask');
+  assert.ok(await until(async () => /Not stopped/.test((await s.call('safari_status', {})).text)));
+  h.panel.reply('keep');
+  assert.match((await s.call('javascript_tool', { action: 'javascript_exec', tabId, text: '1' })).text, /read-only/);
+  assert.strictEqual(h.panel.asked().filter((a) => a === '--approve a.test').length, 2);
+  s.end();
+  await h.end();
+});
+
+test('a Stop resumed from the real extension does not come back with the next bridge', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  const s = await talk(h, 'one');
+  const { tabId } = JSON.parse((await s.call('tabs_context', { createIfEmpty: true })).text).tabs[0];
+  await s.call('navigate', { tabId, url: 'https://a.test/' });
+  theTab(h).stop = true;
+  assert.ok(await until(() => h.panel.asked().includes('--stopped')));
+  const ws = await extension(h);
+  ws.send(JSON.stringify({ type: 'stop', on: false, at: Date.now() + 1 }));
+  await sleep(300);
+  assert.ok(!h.panel.open(), 'its window goes too');
+  ws.close();
+  s.end();
+  h.proc.kill('SIGTERM');
+  await sleep(400);
+  await h.hub();
+  const later = await talk(h, 'later');
+  assert.match((await later.call('safari_status', {})).text, /Not stopped/);
+  later.end();
+  await h.end();
+});
+
+test('an extension that connects already resumed takes the kept Stop away too', async () => {
+  const h = await askingLab({ allowedSites: ['a.test'] });
+  const s = await talk(h, 'one');
+  const { tabId } = JSON.parse((await s.call('tabs_context', { createIfEmpty: true })).text).tabs[0];
+  await s.call('navigate', { tabId, url: 'https://a.test/' });
+  theTab(h).stop = true;
+  assert.ok(await until(() => h.panel.asked().includes('--stopped')));
+  assert.ok(fs.existsSync(path.join(h.home, 'quick-stop.json')));
+  const ws = await extension(h, { stopped: false, stoppedAt: Date.now() });
+  await sleep(300);
+  assert.ok(!h.panel.open(), 'the window goes');
+  assert.ok(!fs.existsSync(path.join(h.home, 'quick-stop.json')));
+  ws.close();
+  s.end();
+  await h.end();
+});
+
+test('saved answers survive a restart, and one changed by hand does not count', async () => {
+  const h = await askingLab({ approvalWaitMs: 1500 });
+  const visit = async (id, url) => {
+    const s = await talk(h, id);
+    const { tabId } = JSON.parse((await s.call('tabs_context', { createIfEmpty: true })).text).tabs[0];
+    await s.call('navigate', { tabId, url });
+    const r = await s.call('javascript_tool', { action: 'javascript_exec', tabId, text: '1' });
+    s.end();
+    return r.text;
+  };
+  const again = async () => { h.proc.kill('SIGTERM'); await sleep(400); await h.hub(); };
+  h.panel.reply('always');
+  assert.doesNotMatch(await visit('one', 'https://a.test/'), /read-only/);
+  await again();
+  assert.doesNotMatch(await visit('two', 'https://a.test/'), /read-only/);
+  assert.strictEqual(h.panel.asked().length, 1, 'not asked again');
+  h.proc.kill('SIGTERM');
+  await sleep(400);
+  const file = path.join(h.home, 'quick.json');
+  const before = fs.readFileSync(file, 'utf8');
+  assert.ok(before.includes('a.test'));
+  fs.writeFileSync(file, before.replaceAll('a.test', 'b.test'));
+  await h.hub();
+  assert.match(await visit('three', 'https://b.test/'), /read-only/);
+  await h.end();
 });

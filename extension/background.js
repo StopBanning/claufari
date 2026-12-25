@@ -383,6 +383,7 @@
   const STUCK = 'The page did not respond. It may still be loading, be busy, or be showing a system dialog that has to be dismissed in Safari.';
 
   async function accessProblem(tabId, error) {
+    if (error && error.code === 'stopped') return new ToolError(PAUSED_TEXT); // pressed just now
     const tab = await tabOrNull(tabId);
     const url = (tab && tab.url) || '';
     if (!url || url === START_URL || url.startsWith(B.runtime.getURL(''))) {
@@ -2435,6 +2436,7 @@
 
     async safari_status(client, args) {
       if (args && args.trace) return done(trace.slice(-120).map((e) => JSON.stringify(e)).join('\n') || '(no events yet)');
+      if (state.paused) tellBridge({ type: 'stop-ask' }); // the quick start asks the person in a window of its own
       const tabs = await listTabs(client);
       let access = 'unknown';
       try {
@@ -2445,7 +2447,7 @@
       return done([
         `Extension ${MANIFEST.version} in ${navigator.userAgent.replace(/^.*?\((.*?)\).*?(Version\/[\d.]+)?.*$/, (m, os, v) => (v ? v.replace('Version/', 'Safari ') + ', ' : '') + os)}.`,
         `Website access granted in Safari: ${access}.`,
-        state.paused ? 'Claude is STOPPED: the person pressed Stop. They can resume from the toolbar button.' : 'Not stopped.',
+        state.paused ? `Claude is STOPPED: the person pressed Stop. They can resume from ${B.notHere ? 'a small window that has just been shown on their Mac' : 'the toolbar button'}.` : 'Not stopped.',
         perms.summary().allowAll
           ? 'Site permissions: the person switched on "Allow everything", so you may act on any site except those on their never-list.'
           : 'Site permissions: you may read any site, but click, type, upload or run script only on sites the person allowed. The first such action on a new site asks them in Safari.',
@@ -2600,8 +2602,8 @@
   const bounces = new Map(); // tab id -> note for the next tool result
 
   const keptText = (host) => `The person chose to keep ${host} read-only, so nothing was done. You can still read the page. Do not retry; tell them if this blocks the task.`;
-  const waitingText = (host) => `${host} is read-only for you until the person at the Mac allows it. A window in Safari is asking them now and they have not answered yet, so nothing was done. ` +
-    'Tell them, and try again when they say they have answered. (They can also answer from the Claufari toolbar button.)';
+  const waitingText = (host) => `${host} is read-only for you until the person at the Mac allows it. A window ${B.notHere ? 'on their Mac' : 'in Safari'} is asking them now and they have not answered yet, so nothing was done. ` +
+    'Tell them, and try again when they say they have answered. ' + (B.notHere ? '' : '(They can also answer from the Claufari toolbar button.)');
   const neverText = (host) => `${host} is on the person's never-list for Claude, so it was not opened and nothing was done there. Do not look for another way in; tell them if the task needs it.`;
 
   function applySettings(incoming) {
@@ -3072,13 +3074,15 @@
   function applyStop(s) {
     const at = Number(s && s.at);
     if (!Number.isFinite(at) || at < state.pausedAt) return;
+    if (s.askAgain) for (const host of [].concat(perms.summary().always, perms.summary().once, perms.summary().kept)) perms.revoke(host).catch(() => {});
     state.pausedAt = at;
     if (!!s.on === state.paused) return;
     state.paused = !!s.on;
     updateBadge();
     refreshMarkers();
   }
-  const PAUSED_TEXT = 'The person at the Mac pressed Stop in Safari, so Claufari is paused and nothing was done. Do not retry: tell them, and continue only after they resume it from the extension\'s toolbar button.';
+  const PAUSED_TEXT = 'The person at the Mac pressed Stop in Safari, so Claufari is paused and nothing was done. Do not retry: tell them, and continue only after they resume it ' +
+    (B.notHere ? 'in the small window on their Mac. Closed by now? safari_status shows it again.' : 'from the extension\'s toolbar button.');
 
   const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   async function hmac(secret, message) {
