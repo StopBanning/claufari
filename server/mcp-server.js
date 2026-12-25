@@ -102,6 +102,18 @@ class Hub {
     this.spawned = true;
   }
 
+  // This session is ending: a bridge inside it gets a moment to close what Claude has open.
+  leave() {
+    this.leaving = true;
+    const inside = this.inside;
+    if (!inside) return Promise.resolve();
+    return new Promise((resolve) => {
+      setTimeout(resolve, 1500);
+      inside.once('exit', resolve);
+      inside.postMessage({ type: 'leaving', clientId: this.clientId });
+    });
+  }
+
   _open() {
     return new Promise((resolve, reject) => {
       const socket = net.connect(paths().socket);
@@ -552,6 +564,6 @@ process.stdin.on('data', (chunk) => {
     handle(msg).catch((e) => { process.stderr.write('claufari: ' + String(e && e.stack || e) + '\n'); });
   }
 });
-process.stdin.on('end', () => { hub.leaving = true; queue.then(() => process.exit(0)); });
-process.on('SIGTERM', () => { hub.leaving = true; process.exit(0); });
-process.on('SIGINT', () => { hub.leaving = true; process.exit(0); });
+process.stdin.on('end', () => { hub.leaving = true; queue.then(() => hub.leave()).then(() => process.exit(0)); });
+process.on('SIGTERM', () => { hub.leave().then(() => process.exit(0)); });
+process.on('SIGINT', () => { hub.leave().then(() => process.exit(0)); });

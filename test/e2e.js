@@ -3,6 +3,7 @@
 // the WebKit rig (test/rig) -> real pages from test/site.js.
 //
 //   node test/e2e.js            RIG=<rig binary> OUT_DIR=<folder for screenshots>
+//   QUICK=1 node test/e2e.js    the same through the quick engine (server/quick)
 //
 // Everything runs in throwaway folders with its own port and secret; Safari and the
 // installed bridge are not touched.
@@ -18,6 +19,8 @@ const site = require('./site.js');
 const { unwrap } = require('../server/lib/untrusted.js');
 
 const ROOT = path.join(__dirname, '..');
+const QUICK = process.env.QUICK === '1';
+const { OSA, serveOsa, rigAsSafari } = require('./quick-lab.js');
 const RIG = process.env.RIG || path.join(ROOT, 'build', 'rig'); // scripts/build-rig.sh
 const OUT = process.env.OUT_DIR || path.join(ROOT, 'build', 'e2e');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -27,7 +30,11 @@ let REAL = process.env.REAL !== '0';
 const HELPER = path.join(ROOT, 'build', 'ax-helper');
 
 const results = [];
+const LIMITS = QUICK ? require('./quick-limits.js') : {};
+let inSection = '';
 function check(name, ok, detail) {
+  const limit = !ok && Object.entries(LIMITS[inSection] || {}).find(([, names]) => names.includes(name) || names.includes('*'));
+  if (limit) { console.log(`LIMIT ${name}\n      ${limit[0]}`); return false; }
   results.push({ name, ok: !!ok });
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || detail === undefined ? '' : '\n      ' + String(detail).replace(/\n/g, '\n      ').slice(0, 1200)}`);
   return !!ok;
@@ -156,7 +163,21 @@ class Rig {
   fs.writeFileSync(path.join(extDir, 'config.js'), `globalThis.CIS_CONFIG = ${JSON.stringify({ port, token })};\n`);
   const env = { ...process.env, CIS_HOME: home, CIS_NO_LAUNCH: '1', CIS_IDLE_EXIT_MS: '5000', CIS_PDF_TEXT: path.join(__dirname, '..', 'build', 'pdftext') };
 
-  const rig = new Rig(extDir);
+  // QUICK=1 runs the same checks through the quick engine: the rig gets an extension that does
+  // nothing, and stands in for Safari's remote control (quick-lab.js).
+  let rigExt = extDir;
+  if (QUICK) {
+    rigExt = path.join(home, 'empty');
+    fs.mkdirSync(rigExt);
+    fs.writeFileSync(path.join(rigExt, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'empty', version: '1' }));
+  }
+  const rig = new Rig(rigExt);
+  if (QUICK) {
+    env.CIS_QUICK = '1';
+    env.CIS_QUICK_SOCK = path.join(home, 'osa.sock');
+    env.CIS_QUICK_OSA = JSON.stringify(OSA);
+    await serveOsa(env.CIS_QUICK_SOCK, rigAsSafari(rig));
+  }
   // The helper may only look into the process named when it starts: here, the rig.
   env.CIS_AX_HELPER = HELPER;
   env.CIS_AX_TARGET_PID = String(rig.proc.pid);
@@ -194,6 +215,7 @@ class Rig {
   const section = async (name, fn) => {
     if (only && !only.test(name) && name !== 'setup') return;
     console.log(`\n# ${name}`);
+    inSection = name;
     try { await fn(); } catch (e) { check(`${name}: no exception`, false, e && e.stack || e); }
   };
 
@@ -217,6 +239,7 @@ class Rig {
       // The rig takes from under a second to several to start its extension on a busy Mac
       // (measured 0.5 to 5.8 s), and the extension, having found no bridge yet, retries every
       // few seconds. The chain is what is tested here, so wait until the bridge has it.
+      if (QUICK) await mcp.tool('safari_status'); // the engine starts with the first question
       const hubLog = () => { try { return fs.readFileSync(path.join(home, 'hub.log'), 'utf8'); } catch (e) { return ''; } };
       for (let i = 0; i < 120 && !/extension connected/.test(hubLog()); i++) await sleep(250);
       const status = await mcp.tool('safari_status');
@@ -725,9 +748,11 @@ class Rig {
       const cspTab = Number(/Opened tab (\d+)/.exec(created.text)[1]);
       check('tabs_create with a URL', /Title: Strict CSP page/.test(created.text), created.text);
       const js = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: cspTab, text: 'document.title + " / " + typeof window.strictGlobal' });
-      check('js falls back to the isolated world and says so', /Strict CSP page \/ undefined/.test(js.text) && /isolated world/.test(js.text), js.text);
+      // The quick engine's code is not bound by the site's rule, so it runs in the page itself.
+      if (QUICK) check('js runs in the page although the site forbids eval', /Strict CSP page \/ (?!undefined)\w+/.test(js.text) && !/isolated world/.test(js.text), js.text);
+      else check('js falls back to the isolated world and says so', /Strict CSP page \/ undefined/.test(js.text) && /isolated world/.test(js.text), js.text);
       const again = await mcp.tool('javascript_tool', { action: 'javascript_exec', tabId: cspTab, text: '1 + 1' });
-      check('... and the second time in that tab says it in a word, not the whole note again', /\(isolated world, as before\)/.test(again.text) && !/Content-Security-Policy/.test(again.text), again.text);
+      if (!QUICK) check('... and the second time in that tab says it in a word, not the whole note again', /\(isolated world, as before\)/.test(again.text) && !/Content-Security-Policy/.test(again.text), again.text);
       const click = await mcp.tool('computer', { action: 'left_click', tabId: cspTab, ref: await findRef(cspTab, 'strict button') });
       check('clicks work under a strict CSP', !click.isError && await pageValue('/csp.html', "document.getElementById('msg').textContent") === 'strict button clicked', click.text);
       const shot = await mcp.tool('computer', { action: 'screenshot', tabId: cspTab });
@@ -823,6 +848,10 @@ class Rig {
       await mcp.tool('navigate', { tabId: t, url: U('/outer.html') });
       await sleep(400);
       const page = await mcp.tool('read_page', { tabId: t });
+      if (QUICK) { // the one thing to get right there: saying so
+        check('a frame that cannot be read says so', /iframe "Embedded widget" \[ref_\d+\].*Not possible in the quick start\. The full version/.test(page.text), page.text);
+        return;
+      }
       check('read_page fills in a frame from another site', /iframe "Embedded widget" \[ref_\d+\]/.test(page.text) && /\n\s+textbox "Coupon code" \[ref_1\d{6}\]/.test(page.text) && /button "Apply coupon" \[ref_1\d{6}\]/.test(page.text) && !/cis-frame/.test(page.text), page.text);
       const inter = await mcp.tool('read_page', { tabId: t, filter: 'interactive' });
       check('the interactive listing includes the frame\'s controls', /button "Apply coupon" \[ref_1\d{6}\]/.test(inter.text) && /textbox "Outer field" \[ref_\d{1,5}\]/.test(inter.text), inter.text);
@@ -2652,7 +2681,7 @@ class Rig {
       await sleep(1500); // the surviving session reconnects by itself and brings the bridge back
       const status = await mcp.tool('safari_status');
       check('a live session comes back by itself after the bridge is restarted', !status.isError && /Connected\./.test(status.text), status.text);
-      await sleep(29000);
+      await sleep(QUICK ? 56000 : 29000); // the quick engine starts again with the bridge: 45 s for its sessions to come back, and 6 more
       check('the window of a session that never came back is closed', ghostBefore === 1 && (await countTabs('/long.html')) === 0, `before ${ghostBefore}, after ${await countTabs('/long.html')}`);
       const alive = await mcp.tool('get_page_text', { tabId: tab });
       check('... while the live session keeps its tab', !alive.isError && /Test form/.test(alive.text), alive.text.slice(0, 200));
