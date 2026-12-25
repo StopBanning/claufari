@@ -882,7 +882,7 @@ function knowsProbe(copy) { return copy.probe === true; }
 
 const STUCK_TABS = 'Claufari\'s extension is connected, but Safari is not answering its tab and window requests (checked just now). This happens when Safari itself hangs; retrying will not help. Ask the person to quit and reopen Safari, then try again.';
 // The quick start shares Safari with its own dialogs: while one is open, Safari answers nobody.
-const STUCK_QUICK = 'Safari is not answering its tab and window requests (checked just now). Most likely it is showing a question the person has to answer first, for example whether they are sure, or for their password, after ticking a box in its settings. Tell the person to look at Safari and answer it, then try again. Only if there is none has Safari itself hung: then ask them to quit and reopen it.';
+const STUCK_QUICK = 'Safari is not answering its tab and window requests (checked just now). Most likely it is showing a question the person has to answer first, for example whether they are sure, or for their password, after ticking a box in its settings. Tell the person to look at Safari and answer it, then try again. Only if there is none has Safari itself hung: then ask them to quit and reopen Safari.';
 const stuckHelp = (key) => (key === QUICK_KEY ? STUCK_QUICK : STUCK_TABS);
 function timeoutMessage(seconds, health, key) {
   const head = `Safari did not answer within ${seconds} s.`;
