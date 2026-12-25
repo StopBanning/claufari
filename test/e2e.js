@@ -2188,15 +2188,15 @@ class Rig {
       await git(work, 'tag', 'v0.0.1');
       await git(work, 'push', '-q', origin, 'main', 'v0.0.1');
       const getEnv = { ...process.env, CLAUFARI_REPO: origin, CLAUFARI_SRC: path.join(lab, 'got'), DEST: path.join(lab, 'Applications') };
-      const got1 = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: getEnv });
+      const got1 = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh'), 'full'], { env: getEnv });
       check('the one-line installer downloads the source and runs its installer', got1.code === 0 && /Downloading Claufari/.test(got1.text) && /stand-in install ran/.test(got1.text) && fs.existsSync(path.join(lab, 'got', 'scripts', 'install.sh')), got1.text);
       fs.writeFileSync(path.join(work, 'note.txt'), 'two\n');
       await git(work, 'add', '-A');
       await git(work, 'commit', '-q', '-m', 'two');
       await git(work, 'push', '-q', origin, 'main');
-      const got2 = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: getEnv });
+      const got2 = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh'), 'full'], { env: getEnv });
       check('... and run again, it reinstalls that copy at the newest release, not unreleased work on main', got2.code === 0 && /Updating the copy/.test(got2.text) && /stand-in install ran/.test(got2.text) && !fs.existsSync(path.join(lab, 'got', 'note.txt')), got2.text);
-      const noNode = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: { ...getEnv, PATH: '/usr/bin:/bin', CLAUFARI_SRC: path.join(lab, 'never') } });
+      const noNode = await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh'), 'full'], { env: { ...getEnv, PATH: '/usr/bin:/bin', CLAUFARI_SRC: path.join(lab, 'never') } });
       check('... and without Node it says what to get and installs nothing', noNode.code === 1 && /missing: Node 18 or newer/.test(noNode.text) && /Nothing was installed/.test(noNode.text) && !fs.existsSync(path.join(lab, 'never')), noNode.text);
 
       const upHome = path.join(lab, 'home');
@@ -2342,7 +2342,7 @@ class Rig {
       const leftovers = fs.readdirSync(instDest).filter((n) => n !== 'Claufari.app');
       check('install.sh whose new app fails its check leaves the installed app as it was', instRun.code !== 0 && fs.existsSync(path.join(instDest, 'Claufari.app', 'Contents', 'old.txt')) && leftovers.length === 0, `code ${instRun.code}, leftovers ${leftovers} ` + instRun.text.slice(-300));
       const got3 = path.join(lab, 'got3');
-      await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh')], { env: { ...getEnv, CLAUFARI_REPO: 'file://' + origin, CLAUFARI_SRC: got3 } });
+      await run('/bin/bash', [path.join(ROOT, 'scripts', 'get.sh'), 'full'], { env: { ...getEnv, CLAUFARI_REPO: 'file://' + origin, CLAUFARI_SRC: got3 } });
       check('the one-line installer no longer downloads a shallow copy', fs.existsSync(path.join(got3, '.git')) && (await git(got3, 'rev-parse', '--is-shallow-repository')).text.trim() === 'false', (await git(got3, 'rev-parse', '--is-shallow-repository')).text);
 
       // The bundle for the Claude desktop app: a launcher that starts the installed app's

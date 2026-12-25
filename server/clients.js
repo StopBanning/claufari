@@ -124,4 +124,27 @@ async function offer(q, say, server) {
   }
 }
 
-module.exports = { list, offer, addToJson };
+// The same for Claude Code. Someone who had the quick start before has it registered with that
+// one's own copy (scripts/get.sh puts it there), which would go on starting an ever older bridge.
+// Answers whether Claude Code has Claufari afterwards.
+async function claudeCode(q, say, server) {
+  const add = ['mcp', 'add', 'claufari', '-s', 'user', '--', 'node', server];
+  const byHand = `claude mcp add claufari -s user -- node "${server}"`;
+  if (!onPath('claude')) { say(`   The claude command was not found. If you use Claude Code, register Claufari with:\n   ${byHand}`); return false; }
+  const reg = await run('claude', ['mcp', 'get', 'claufari'], 20000);
+  const known = reg.ok && /claufari/.test(reg.out);
+  const quick = known && reg.out.includes('/.claufari-quick/');
+  if (known && !quick) { say('   Claude Code: registered. New sessions get the Safari tools.'); return true; }
+  const question = quick ? '   Claude Code still starts the quick start\'s own copy. Switch it to this version? [Y/n]' : '   Not registered with Claude Code yet. Register it now? [Y/n]';
+  if (q.canAsk && /^y/i.test(await q.ask(question, 'y'))) {
+    if (quick) await run('claude', ['mcp', 'remove', 'claufari', '-s', 'user'], 30000);
+    const added = await run('claude', add, 30000);
+    say(added.ok ? '   Claude Code: registered. New sessions get the Safari tools.' : `   That did not work. To do it yourself:\n   ${byHand}`);
+    return added.ok;
+  }
+  say(quick ? `   Claude Code: left with the quick start's copy. To switch later:\n   claude mcp remove claufari -s user\n   ${byHand}`
+    : `   Claude Code: not registered. To do it yourself:\n   ${byHand}`);
+  return quick;
+}
+
+module.exports = { list, offer, claudeCode, addToJson };

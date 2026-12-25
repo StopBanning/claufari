@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Quick start: Claufari from one download, without Xcode, a certificate or a Safari extension.** Open `Claufari.mcpb`, press Install in the Claude app, tick two boxes in Safari. Claude can open, read, click, type, fill in forms, upload, take screenshots and read PDFs there. It asks before acting on a site, keeps the never-list and has the Stop button. In a terminal: `get.sh` with `quick`, which needs Node 22.
+- **What it leaves to the full version:** frames from other sites, the complete network list, real clicks, sharing your own tabs, Safari profiles, updating itself. Asked for one of these, it says so. The README has the table, and says what Safari's second box also allows.
+- **The full version stays, and installing it is the upgrade.** Once its extension is on, it does the work. `claufari setup` offers to switch Claude Code over from the quick start's copy.
+- **`get.sh` asks which one you want** when it runs at a keyboard on a Mac that has neither. `bash -s -- full` or `quick` answers beforehand.
+
 ## 0.8.17 (24 Dec 2026)
 
 - **Big files move in seconds, not a minute.** A 48 MB `save_download` took 35 seconds or more, and a 60 MB upload about 8. Claufari searched everything received so far again for every small piece that arrived. The same download now takes about 1.5 seconds and the upload about 2.2.

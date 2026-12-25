@@ -3,12 +3,17 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/StopBanning/claufari/main/scripts/get.sh | bash
 #
-# It checks that this Mac has what the build needs, downloads the source, builds and installs
-# the app for this user, and starts the setup questions. Nothing here uses sudo, and nothing
-# is installed if something is missing. Running the same line again later updates.
+# It asks which of the two to install:
+#   quick   needs Node only: one download, no app and no Safari extension
+#   full    checks that this Mac has what the build needs, downloads the source, builds and
+#           installs the app for this user, and starts the setup questions
+# To answer beforehand:  ... | bash -s -- quick   (or full). Without a keyboard it is full.
+# Nothing here uses sudo, and nothing is installed if something is missing. Running the same
+# line again later updates.
 #
 #   CLAUFARI_SRC    where the source is kept (default: ~/.claufari)
 #   CLAUFARI_REPO   where it is downloaded from (default: the public repository)
+#   CLAUFARI_BUNDLE where the quick start is downloaded from (default: the newest release)
 set -euo pipefail
 
 # Everything is inside a function that is called on the last line, so that a download cut
@@ -18,7 +23,53 @@ newest_release() {
   git -C "$1" tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1
 }
 
+# The quick start: the same file the Claude app installs, unpacked for Claude Code.
+quick() {
+  local url="${CLAUFARI_BUNDLE:-https://github.com/StopBanning/claufari/releases/latest/download/Claufari.mcpb}"
+  local dest="$HOME/.claufari-quick"
+  if ! command -v node >/dev/null 2>&1 || [ "$(node -p 'Number(process.versions.node.split(".")[0]) >= 22 ? 1 : 0')" != "1" ]; then
+    echo "missing: Node 22 or newer"
+    echo "         Get it from https://nodejs.org   (with Homebrew: brew install node)."
+    echo
+    echo "Nothing was installed. Get that, then paste the same line again."
+    return 1
+  fi
+  local work
+  work="$(mktemp -d)"
+  echo "Downloading Claufari"
+  if ! curl -fsSL "$url" -o "$work/Claufari.zip" || ! /usr/bin/unzip -q "$work/Claufari.zip" -d "$work/new"; then
+    rm -rf "$work"
+    echo "Claufari could not be downloaded. Nothing was installed."
+    return 1
+  fi
+  if [ ! -f "$work/new/claufari/server/mcp-server.js" ]; then
+    rm -rf "$work"
+    echo "That release does not have the quick start. Nothing was installed."
+    return 1
+  fi
+  rm -rf "$dest"
+  mv "$work/new" "$dest"
+  rm -rf "$work"
+  echo "Installed in $dest"
+  local add="claude mcp add claufari -s user -- node $dest/server/index.js"
+  local known=""
+  if ! command -v claude >/dev/null 2>&1; then
+    echo "To give Claude Code the Safari tools, run:  $add"
+  elif known="$(claude mcp get claufari 2>/dev/null)" && [ "${known#*"$dest"}" = "$known" ]; then
+    echo "Claude Code already has another Claufari, and that was left as it is. To use this one instead:"
+    echo "  claude mcp remove claufari -s user"
+    echo "  $add"
+    return 0
+  elif [ -z "$known" ]; then
+    claude mcp add claufari -s user -- node "$dest/server/index.js"
+  fi
+  echo
+  echo "Start a new Claude session and ask it to do something in Safari. The first time, macOS asks"
+  echo "whether Safari may be controlled, and a small window names two boxes to tick in Safari."
+}
+
 main() {
+  local kind="${1:-}"
   local repo="${CLAUFARI_REPO:-https://github.com/StopBanning/claufari.git}"
   local src="${CLAUFARI_SRC:-$HOME/.claufari}"
   local missing=0
@@ -30,6 +81,20 @@ main() {
     say "Claufari is for macOS: it drives Safari."
     exit 1
   fi
+
+  # A Mac that has the full version keeps it: the line updates it, as before.
+  if [ -z "$kind" ] && [ ! -e "$src" ] && [ ! -e "${DEST:-$HOME/Applications}/Claufari.app" ] && (exec </dev/tty) 2>/dev/null; then
+    say "1  Quick start    needs Node only, ready in a minute, no Safari extension"
+    say "2  Full version   does more, but needs Apple's tools and a (free) certificate from Xcode"
+    printf 'Which one? [1/2] '
+    read -r kind </dev/tty || kind=""
+    case "$kind" in 1) kind=quick;; 2) kind=full;; *) say "Nothing was installed."; exit 1;; esac
+  fi
+  case "$kind" in
+    quick) quick; return;;
+    full | "") ;;
+    *) say "Not understood: $kind. Say quick or full."; exit 1;;
+  esac
 
   # Asked in this order on purpose: without the command line tools, calling git or swiftc
   # makes macOS pop up its own installer dialog.
