@@ -8,6 +8,8 @@ what Claude itself reads.
 Unofficial. Not made by, or affiliated with, Anthropic or Apple. "Claude" is Anthropic's
 trademark.
 
+[![Claufari on Glama](https://glama.ai/mcp/servers/StopBanning/claufari/badges/score.svg)](https://glama.ai/mcp/servers/StopBanning/claufari)
+
 ![Asked for Mount Fuji, Claude opens Apple Maps in Safari. A small Claufari window asks whether Claude may click and type on maps.apple.com, a person presses Always, and Claude searches for the mountain and shows it from above](docs/demo.webp)
 
 *Claufari asks before Claude acts on a new site.
