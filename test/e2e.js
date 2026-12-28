@@ -2789,7 +2789,7 @@ class Rig {
       if (ctx[0]) tab = ctx[0].tabId;
     });
 
-    // Not a test: makes the picture at the top of the README. HERO=1 ONLY=picture node test/e2e.js
+    // Not a test: makes docs/hero.png for the README. HERO=1 ONLY=picture node test/e2e.js
     if (process.env.HERO) await section('picture for the README', async () => {
       await mcp.tool('navigate', { tabId: tab, url: U('/demo.html') });
       await mcp.tool('form_input', { tabId: tab, target: 'Name field', value: 'Ada Lovelace' });

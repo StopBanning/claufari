@@ -8,10 +8,12 @@ what Claude itself reads.
 Unofficial. Not made by, or affiliated with, Anthropic or Apple. "Claude" is Anthropic's
 trademark.
 
-![Claude filling in an order form in Safari: an orange outline around the tab, a pointer on the button it is about to press, and a Stop button](docs/hero.png)
+![Asked for Mount Fuji, Claude opens Apple Maps in Safari. A small Claufari window asks whether Claude may click and type on maps.apple.com, a person presses Always, and Claude searches for the mountain and shows it from above](docs/demo.webp)
 
-*Claude filling in a form on a demo page. The outline, the pointer and the Stop button are
-Claufari's: you can always see which tab Claude is in, and stop it.*
+*Claufari asks before Claude acts on a new site.
+[Watch the full video](https://github.com/StopBanning/claufari/releases/download/v0.9.0/claufari-demo.mp4)
+(54 seconds, MP4, 18 MB, with music). Real websites, filmed in separate takes. The waits are shortened, the
+small window is enlarged, and the requests were added as captions afterwards.*
 
 ## Why
 
@@ -221,6 +223,11 @@ timed clicks, canvas games) Chrome passed 29 and Claufari 27
 
 Claude can **read** any site (in the full version, any site Safari lets the extension touch). It can **act** (click, type,
 press keys, drag, fill forms, upload, run script) only on a site you allowed.
+
+![Claude filling in an order form in Safari: an orange outline around the tab, a pointer on the button it is about to press, and a Stop button](docs/hero.png)
+
+*Claude filling in a form on a demo page. The outline, the pointer and the Stop button are
+Claufari's: you can always see which tab Claude is in, and stop it.*
 
 ![The panel that asks before Claude acts on a new site](docs/approval-panel.png)
 
