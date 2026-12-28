@@ -53,6 +53,7 @@ node --test test/permissions.test.js   # the permission store, the page-text lab
 node --test test/clients.test.js       # registering with other AI tools, against stand-ins
 node --test test/hub.test.js           # the bridge alone: which Safari profile a session works in
 node --test test/secrets.test.js       # what is hidden in request bodies, on shapes real sites send
+node --test test/tools.test.js         # the tool descriptions: every setting explained, and still short
 node test/e2e.js                       # the whole chain in the harness; touches nothing in Safari
 REAL=0 node test/e2e.js                # the same with real clicks switched off
 QUICK=1 node test/e2e.js               # the same through the quick start; test/quick-limits.js lists what it cannot do
