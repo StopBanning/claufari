@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Clearer tool descriptions.** Every setting now says what it does and what it defaults to, and tools that overlap point to each other: `navigate` or `tabs_create`, `get_page_text` or `read_page`, `upload_image` or `file_upload`. Nothing works differently. The descriptions grew from about 16,400 to 18,600 characters, and a test keeps them from growing further unnoticed.
+
 ## 0.9.0 (25 Dec 2026)
 
 - **Quick start: Claufari from one download, without Xcode, a certificate or a Safari extension.** Open `Claufari.mcpb`, press Install in the Claude app, tick two boxes in Safari. Claude can open, read, click, type, fill in forms, upload, take screenshots and read PDFs there. It asks before acting on a site, keeps the never-list and has the Stop button. In a terminal: `get.sh` with `quick`, which needs Node 22.

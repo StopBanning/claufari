@@ -35,17 +35,17 @@ const TOOLS = [
   },
   {
     name: 'tabs_create',
-    description: 'Open a tab in your Safari window (created in the background on first use). Returns its tabId.',
-    inputSchema: { type: 'object', properties: { url: { type: 'string' } } },
+    description: 'Open a new tab in your Safari window (created in the background on first use), in front of your other tabs there. Returns its tabId. To reuse a tab, use navigate.',
+    inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'The page to load and wait for. Without it the tab is blank.' } } },
   },
   {
     name: 'tabs_close',
-    description: 'Close one of your tabs. A shared tab is released, not closed.',
+    description: 'Close one of your tabs when you are done with it, and list the ones left. A shared tab is released, not closed.',
     inputSchema: { type: 'object', properties: { tabId }, required: ['tabId'] },
   },
   {
     name: 'navigate',
-    description: 'Load a URL in a tab and wait for it. https:// is added when missing.',
+    description: 'Load a URL in one of your tabs, in place of its page, and wait for it (up to 45 s). Returns the final address and title, and the tab\'s new id if Safari changed it. https:// is added when missing. To keep the current page, use tabs_create.',
     inputSchema: {
       type: 'object',
       properties: { tabId, url: { type: 'string', description: 'A URL, or "back", "forward", "reload".' } },
@@ -94,23 +94,23 @@ const TOOLS = [
   },
   {
     name: 'read_page',
-    description: 'The page as an outline of roles, names and refs ([ref_N]) for other tools, including open shadow roots and same-origin frames. Password and card values are never shown.',
+    description: 'The page as an outline of roles, names and refs ([ref_N]) for other tools, including open shadow roots and same-origin frames. Password and card values are never shown. To read an article, use get_page_text.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId,
         filter: { type: 'string', enum: ['interactive', 'all'], description: '"interactive": controls only. Default "all".' },
         scope: { type: 'string', enum: ['page', 'viewport'], description: '"viewport": only what is on screen, far smaller on long pages. Default "page".' },
-        depth: { type: 'number' },
+        depth: { type: 'number', description: 'Levels of nesting shown (default 25, max 60).' },
         ref_id: { type: 'string', description: 'Only inside this element.' },
-        max_chars: { type: 'number' },
+        max_chars: { type: 'number', description: 'Cut the answer here (default 50,000).' },
       },
       required: ['tabId'],
     },
   },
   {
     name: 'find',
-    description: 'Elements whose role, label, text, placeholder, link or value contain every word of the query. Up to 20, with refs.',
+    description: 'Elements whose role, label, text, placeholder, link or value contain every word of the query. Searches off screen too. Up to 20, with refs. To act on one, target on the action itself saves this call.',
     inputSchema: {
       type: 'object',
       properties: { tabId, query: { type: 'string', description: 'E.g. "add to cart button".' } },
@@ -122,18 +122,18 @@ const TOOLS = [
     description: 'Set a form control, firing the events typing would: text for fields and editable regions, true/false for checkboxes and radios, an option\'s text or value for selects.',
     inputSchema: {
       type: 'object',
-      properties: { tabId, ref: { type: 'string' }, target: { type: 'string', description: 'Instead of ref: the field in words.' }, value: { description: 'String, number or boolean.' } },
+      properties: { tabId, ref: { type: 'string', description: 'The field.' }, target: { type: 'string', description: 'Instead of ref: the field in words.' }, value: { description: 'String, number or boolean.' } },
       required: ['tabId', 'value'],
     },
   },
   {
     name: 'get_page_text',
-    description: 'The page\'s readable text (its article or main region, else the body), with title and URL. A PDF (opened as the page, or shown in an embed or frame) is fetched in the page and read page by page on the Mac.',
+    description: 'The page\'s readable text (its article or main region, else the body), with title and URL. A PDF (opened as the page, or shown in an embed or frame) is fetched in the page and read page by page on the Mac. For reading; for buttons, fields and refs use read_page.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId,
-        max_chars: { type: 'number' },
+        max_chars: { type: 'number', description: 'Cut the answer here (default 50,000).' },
         from: { type: 'string', description: 'Start where this text first appears (a heading, a phrase).' },
         offset: { type: 'number', description: 'Start this many characters in; a cut answer gives the offset that continues it.' },
         ref_id: { type: 'string', description: 'Only the text inside this element.' },
@@ -156,29 +156,29 @@ const TOOLS = [
   },
   {
     name: 'read_console_messages',
-    description: 'Console output and uncaught errors in a tab since it came into your scope or last navigated.',
+    description: 'Console output and uncaught errors in a tab, newest last, since you first used it or it last navigated. For debugging a page; reload to catch what it logs at start. For failed loads use read_network_requests.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId,
-        onlyErrors: { type: 'boolean' },
-        pattern: { type: 'string', description: 'Regular expression.' },
-        limit: { type: 'number' },
-        clear: { type: 'boolean', description: 'Forget the returned entries.' },
+        onlyErrors: { type: 'boolean', description: 'Leave out logs and warnings.' },
+        pattern: { type: 'string', description: 'Regular expression, any case.' },
+        limit: { type: 'number', description: 'Only the newest ones (default 100, max 1000).' },
+        clear: { type: 'boolean', description: 'Then forget the matching entries.' },
       },
       required: ['tabId'],
     },
   },
   {
     name: 'read_network_requests',
-    description: 'A tab\'s network requests since it came into your scope: method, URL, type, status, failures. No headers.',
+    description: 'What a tab requested over the network since you first used it, newest last: method, URL, status or failure, type and time. For finding failed loads and API calls; reload to catch the page load. No headers. For script errors use read_console_messages.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId,
         urlPattern: { type: 'string', description: 'Substring of the URL.' },
-        limit: { type: 'number' },
-        clear: { type: 'boolean' },
+        limit: { type: 'number', description: 'Only the newest ones (default 100, max 1000; with bodies at most 50).' },
+        clear: { type: 'boolean', description: 'Then forget the matching requests.' },
         bodies: { type: 'boolean', description: 'Instead, what the page\'s own fetch and XMLHttpRequest calls sent and got back (up to 4,000 characters each, secrets hidden), on sites the user allowed.' },
       },
       required: ['tabId'],
@@ -186,10 +186,10 @@ const TOOLS = [
   },
   {
     name: 'resize_window',
-    description: 'Resize the window holding a tab, in points.',
+    description: 'Resize the Safari window holding a tab, to see a page\'s layout at another size. All its tabs change, and it stays that size. Refused for a tab the user shared. Returns the new viewport size; take a new screenshot before clicking by coordinate.',
     inputSchema: {
       type: 'object',
-      properties: { tabId, width: { type: 'number' }, height: { type: 'number' } },
+      properties: { tabId, width: { type: 'number', description: 'Of the whole window, in points (200-7680).' }, height: { type: 'number', description: 'Of the whole window, in points (200-4320).' } },
       required: ['tabId', 'width', 'height'],
     },
   },
@@ -231,15 +231,15 @@ const TOOLS = [
   },
   {
     name: 'upload_image',
-    description: 'Put an earlier screenshot into a file input or drop zone.',
+    description: 'Put a screenshot you took earlier into a file input or drop zone, given by ref or coordinate. For any other file use file_upload.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId,
-        imageId: { type: 'string', description: 'E.g. "ss_3".' },
-        ref: { type: 'string' },
+        imageId: { type: 'string', description: 'The id the screenshot came with, e.g. "ss_3".' },
+        ref: { type: 'string', description: 'The file input, its label or button, or a drop zone.' },
         coordinate,
-        filename: { type: 'string' },
+        filename: { type: 'string', description: 'Name the page gets (default screenshot.jpg or .png).' },
       },
       required: ['tabId', 'imageId'],
     },
@@ -270,10 +270,10 @@ const TOOLS = [
       properties: {
         action: { type: 'string', enum: ['start_recording', 'stop_recording', 'export', 'clear'] },
         tabId,
-        filename: { type: 'string' },
+        filename: { type: 'string', description: 'For export (default claufari-recording.gif).' },
         path: { type: 'string', description: 'Folder for export (default ~/Downloads).' },
         options: {
-          type: 'object',
+          type: 'object', description: 'Look and speed.',
           properties: {
             showClickIndicators: { type: 'boolean' },
             showActionLabels: { type: 'boolean' },
@@ -304,7 +304,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         actions: {
-          type: 'array', minItems: 1,
+          type: 'array', minItems: 1, description: 'A tool\'s name and its input, each.',
           items: {
             type: 'object',
             properties: { name: { type: 'string' }, input: { type: 'object' } },
@@ -322,8 +322,8 @@ const TOOLS = [
       type: 'object',
       properties: {
         tabId,
-        text: { type: 'string' },
-        textGone: { type: 'string' },
+        text: { type: 'string', description: 'Wait for this to appear.' },
+        textGone: { type: 'string', description: 'Wait for this to go.' },
         timeout: { type: 'number', description: 'Seconds (default 10, max 30).' },
       },
       required: ['tabId'],
@@ -337,7 +337,7 @@ const TOOLS = [
   {
     name: 'select_browser',
     description: 'Work in another Safari profile, by deviceId or name. Call tabs_context afterwards: old tab ids do not carry over.',
-    inputSchema: { type: 'object', properties: { deviceId: { type: 'string' } }, required: ['deviceId'] },
+    inputSchema: { type: 'object', properties: { deviceId: { type: 'string', description: 'From list_connected_browsers, or the profile\'s name.' } }, required: ['deviceId'] },
   },
   {
     name: 'switch_browser',
@@ -346,7 +346,7 @@ const TOOLS = [
   },
   {
     name: 'safari_status',
-    description: 'Is the Safari extension connected? If not, the exact steps to fix it.',
+    description: 'Is the Safari extension connected? If not, the exact steps to fix it. For when a tool cannot reach Safari, not before every task.',
     inputSchema: { type: 'object', properties: { trace: { type: 'boolean', description: 'Include recent extension events, for troubleshooting.' } } },
   },
 ];
