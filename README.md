@@ -10,12 +10,12 @@ trademark.
 
 [![Claufari on Glama](https://glama.ai/mcp/servers/StopBanning/claufari/badges/score.svg)](https://glama.ai/mcp/servers/StopBanning/claufari)
 
-![Asked for Mount Fuji, Claude opens Apple Maps in Safari. A small Claufari window asks whether Claude may click and type on maps.apple.com, a person presses Always, and Claude searches for the mountain and shows it from above](docs/demo.webp)
+![Someone asks Claude Code to open their pull requests on GitHub, click the Claufari one and say whether anyone has replied. Safari opens GitHub, already signed in. A small Claufari window asks whether Claude may click and type on github.com. Claude clicks the pull request, then answers: No one has replied yet](docs/demo.webp)
 
-*Claufari asks before Claude acts on a new site.
-[Watch the full video](https://github.com/StopBanning/claufari/releases/download/v0.9.0/claufari-demo.mp4)
-(54 seconds, MP4, 18 MB, with music). Real websites, filmed in separate takes. The waits are shortened, the
-small window is enlarged, and the requests were added as captions afterwards.*
+*You ask Claude, it uses your Safari, and it tells you what it found.
+[Watch the video](https://github.com/StopBanning/claufari/releases/download/v0.9.1/claufari-video.mp4)
+(29 seconds, MP4, 7 MB, with music). Filmed for real in two takes: the question about the site comes from the
+second one. The waits are cut and the small window is enlarged.*
 
 ## Why
 
