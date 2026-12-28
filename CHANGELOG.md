@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (28 Dec 2026)
 
 - **Clearer tool descriptions.** Every setting now says what it does and what it defaults to, and tools that overlap point to each other: `navigate` or `tabs_create`, `get_page_text` or `read_page`, `upload_image` or `file_upload`. Nothing works differently. The descriptions grew from about 16,400 to 18,600 characters, and a test keeps them from growing further unnoticed.
 
